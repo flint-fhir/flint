@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
+### Added
+
+- **Native `flintd` TLS 1.2+ Listener & Strict HL7 Inferno CI with Official Java HL7 Validator ([#212](https://github.com/flint-fhir/flint/pull/212)) (`cmd/flintd/`, `deploy/inferno/`, `.github/workflows/inferno-strict.yml`)**:
+  - Added `--tls-cert-file` / `FLINT_TLS_CERT_FILE` and `--tls-key-file` / `FLINT_TLS_KEY_FILE` TLS 1.2+ termination to `cmd/flintd`.
+  - Added `.github/workflows/inferno-strict.yml` running `infernocommunity/inferno-resource-validator:latest` with `INFERNO_DISABLE_TLS_TEST=false` against live TLS `flintd` across `core-regulatory` and `cms-0057-f` suites with 0 failures on both PostgreSQL and SQLite.
+
+- **Full HL7 FHIR R4 Terminology Server Ecosystem Conformance — 20/20 Official `txTests` Suites ([#213](https://github.com/flint-fhir/flint/pull/213)) (`server/terminology.go`, `server/terminology_tx.go`, `server/terminology_tx_conformance_test.go`, `deploy/tx-tests/`, `.github/workflows/tx-conformance.yml`)**:
+  - Implemented full HL7 R4 Terminology Server `txTests` conformance (`$lookup`, `$validate-code`, `$expand`, `$translate`, `$batch-validate-code`, `$subsumes`, designation/language handling, inactive/experimental/unknown code semantics) passing **20/20** official `validator_cli.jar txTests` v7.0.8 suites with 0 failures.
+
+- **HL7 AU Patient Summary (`au_ps_v100`) & FAST Security (`fast_security`) Conformance — 41 Live HL7 Inferno Suites ([#214](https://github.com/flint-fhir/flint/pull/214)) (`server/`, `pkg/validation/`, `deploy/inferno/au_core/`)**:
+  - Added `Patient/{id}/$summary?profile=http://hl7.org.au/fhir/ps/StructureDefinition/au-ps-bundle` support (`Social History`, `custodian`, `attester`, `meta.profile`), 17 AU PS `supportedProfile` entries, and AU PS profile validation rules, passing **41** live HL7 Inferno suites with 0 failures across `au_core_v100`, `au_core_v200`, `au_ps_v100`, and `fast_security`.
+
+- **Legacy & Document Interop Conformance CI — HL7 C-CDA R2.1/4.0.0, Java HAPI HL7 v2.5.1 & IHE MHD v4.2.5 ([#215](https://github.com/flint-fhir/flint/pull/215)) (`deploy/legacy-conformance/`, `.github/workflows/legacy-interop-conformance.yml`)**:
+  - Added live CI validating `$ccda`/`$import-ccda` against `hl7.cda.us.ccda#4.0.0` + HL7 R4/US Core 7.0.0, `$ingest-hl7v2` ER7 `ACK`s with Java HAPI 2.5.1 `DefaultValidation`, and `$iti-65`/`$iti-67`/`$ihe-iti-68` against `ihe.iti.mhd#4.2.5`.
+
+- **AEGIS Touchstone Conformance Harness, CI Workflow & Expanded Connectathon `TestScript` Corpus ([#216](https://github.com/flint-fhir/flint/pull/216)) (`deploy/touchstone/`, `.github/workflows/touchstone-conformance.yml`, `server/testdata/testscripts-r4/ts-09..ts-12`)**:
+  - Added 4 strict HL7 FHIR R4 Connectathon `TestScript` suites (`ts-09`..`ts-12`: basic CRUD/search/`vread`/`_history`, terminology `$lookup`/`$validate-code`/`$expand`/`$translate`/`$batch-validate-code`, `$patch`/`$everything`/IPS+AU PS `$summary`/`$validate`, Subscription `$status`/`$shlink`/`ViewDefinition/$run`/`$ccda`), expanding `TestOfficialHL7R4TestScriptCorpus` to `>= 12` suites validated with HL7 `validator_cli.jar` v7.0.8.
+  - Added Python Touchstone Cloud & Local RESTful API runner (`deploy/touchstone/touchstone_client.py`), mock HTTP unit tests (`test_touchstone_client.py`), runnable conformance script (`run_touchstone_conformance.sh`), and CI workflow (`.github/workflows/touchstone-conformance.yml`).
+
+### Fixed
+
+- Fixed Apache Doris 4.1.x migration startup failure by using string literal `DEFAULT "false"` for `BOOLEAN` column defaults in `store/doris/schema.go` ([#217](https://github.com/flint-fhir/flint/pull/217)).
+- Fixed C-CDA R2.1 export/import section conformance (`pkg/ccda/`), HL7 v2.5.1 `v2-0003`/`HL70064` mapping (`pkg/hl7v2/mapper.go`), IHE MHD `$iti-67` `fullUrl` UUID handling (`server/plandef.go`), CarePlan narrative / Must-Support strict Java Validator findings (`cmd/seed/`, `server/`), and PostgreSQL test driver isolation (`server/uscore_patch_test.go`, `server/conformance_hl7_testscript_corpus_test.go`).
+
+### Changed
+
+- Synchronized runtime, container, OCI Helm chart (`deploy/helm/flint/Chart.yaml`), installer, analytics (`analytics/pyproject.toml` & `analytics/uv.lock`), Touchstone `TestScript`s, OpenAPI 3.1.0, `CapabilityStatement.software.version`, documentation, and public website version reporting to `0.8.0`.
+
 ## [0.7.3] - 2026-11-28
 
 ### Security
