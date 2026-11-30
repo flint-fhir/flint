@@ -26,6 +26,9 @@ import (
 //   - GET  /{resourceType}/{id}/_history/1 (200 OK, vread historical version 1)
 //   - DELETE /{resourceType}/{id} (204 No Content) + GET tombstone (410 Gone)
 func TestAll146R4Resources_FullCRUDHistoryAndSearchRoundTrip(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration/conformance test in -short mode")
+	}
 	db := openTestPostgres(t)
 	defer db.Close()
 

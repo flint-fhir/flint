@@ -22,4 +22,5 @@ pre-commit:
 pre-push:
   commands:
     go-test:
-      run: go test -short -timeout 20m ./...
+      glob: "{*.go,go.mod,go.sum}"
+      run: go test -short -timeout 5m ./...
