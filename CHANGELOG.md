@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed Apache Doris 4.1.x migration startup failure by using string literal `DEFAULT "false"` for `BOOLEAN` column defaults in `store/doris/schema.go` ([#217](https://github.com/flint-fhir/flint/pull/217)).
 - Fixed C-CDA R2.1 export/import section conformance (`pkg/ccda/`), HL7 v2.5.1 `v2-0003`/`HL70064` mapping (`pkg/hl7v2/mapper.go`), IHE MHD `$iti-67` `fullUrl` UUID handling (`server/plandef.go`), CarePlan narrative / Must-Support strict Java Validator findings (`cmd/seed/`, `server/`), and PostgreSQL test driver isolation (`server/uscore_patch_test.go`, `server/conformance_hl7_testscript_corpus_test.go`).
 
 ### Changed
