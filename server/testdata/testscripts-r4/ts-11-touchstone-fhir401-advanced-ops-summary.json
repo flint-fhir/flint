@@ -2,7 +2,7 @@
   "resourceType": "TestScript",
   "id": "ts-11-touchstone-fhir401-advanced-ops-summary",
   "url": "http://flint.fhir.org/TestScript/ts-11-touchstone-fhir401-advanced-ops-summary",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "name": "AEGISTouchstoneFHIR401AdvancedOpsAndSummary",
   "title": "AEGIS Touchstone FHIR4-0-1-Advanced: FHIRPath Patch, $everything, IPS & AU PS $summary, and $validate",
   "status": "active",

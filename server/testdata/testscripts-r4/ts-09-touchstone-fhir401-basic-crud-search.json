@@ -2,7 +2,7 @@
   "resourceType": "TestScript",
   "id": "ts-09-touchstone-fhir401-basic-crud-search",
   "url": "http://flint.fhir.org/TestScript/ts-09-touchstone-fhir401-basic-crud-search",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "name": "AEGISTouchstoneFHIR401BasicCRUDSearchHistory",
   "title": "AEGIS Touchstone FHIR4-0-1-Basic: Capabilities, CRUD Lifecycle, VRead, History, Search Modifiers & Delete/Gone",
   "status": "active",

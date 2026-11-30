@@ -1,6 +1,6 @@
 # Flint — Decoupled FHIR R4 API & Pluggable Clinical Storage Engine
 
-[![Release](https://img.shields.io/badge/Release-v0.7.3-f97316)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v0.8.0-f97316)](CHANGELOG.md)
 [![CI](https://github.com/flint-fhir/flint/actions/workflows/ci.yml/badge.svg)](https://github.com/flint-fhir/flint/actions/workflows/ci.yml)
 [![HL7 Inferno](https://github.com/flint-fhir/flint/actions/workflows/inferno.yml/badge.svg)](https://github.com/flint-fhir/flint/actions/workflows/inferno.yml)
 [![Conformance](https://img.shields.io/badge/%24certify-144%2F144%20Checks-22c55e)](pkg/certify/certify.go)
@@ -10,7 +10,7 @@
 [![Website](https://img.shields.io/badge/Website-flint--fhir.github.io-f97316?logo=github)](https://flint-fhir.github.io/flint/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-**Flint** (`v0.7.3`) is an open-source, high-throughput **HL7 FHIR R4 API and clinical interoperability engine** written in Go. Flint strictly separates its **storage-agnostic FHIR R4 API & Clinical Layer** ([`server/`](server/), [`pkg/`](pkg/)) from its **Pluggable Persistence & Analytical Plane** ([`store/`](store/)):
+**Flint** (`v0.8.0`) is an open-source, high-throughput **HL7 FHIR R4 API and clinical interoperability engine** written in Go. Flint strictly separates its **storage-agnostic FHIR R4 API & Clinical Layer** ([`server/`](server/), [`pkg/`](pkg/)) from its **Pluggable Persistence & Analytical Plane** ([`store/`](store/)):
 
 1. **Storage-Agnostic FHIR R4 API Layer (`server/`)**: Speaks standard FHIR JSON, **bidirectional HL7 FHIR R4 XML (`application/fhir+xml`, `_format=xml`)**, **HL7 v2.x ER7 & MLLP v1 (`$ingest-hl7v2`, `--mllp-addr`)**, **bidirectional C-CDA R2.1 CCD (`$import-ccda`, `Patient/$ccda`)**, NDJSON, CSV/TSV, **SMART-authorized Model Context Protocol (`POST|GET /fhir/r4/{tenant}/$mcp` & `flint-mcp` stdio)**, and **zero-JSON binary `google/fhir` Proto3 over HTTP** (`application/x-protobuf`, `application/fhir+protobuf`). Owns SMART on FHIR v2 OAuth2/PKCE/EHR Launch/OIDC/Backend Services/UDAP, **HL7 SMART Health Links (`Patient/{id}/$shlink`, `/shlink/{id}/manifest` with RFC 7516 `dir`+`A256GCM` JWE & SVG QR)**, **stateless multi-replica clustering**, **W3C `traceparent` OpenTelemetry (`OTLP/HTTP`) distributed tracing**, ASTM E2147 `AuditEvent` logging, `StructureDefinition`/`ValueSet`/FHIRPath R4 validation (including slicing discriminators, semantic type-checking & optional LRU/TTL cached **external terminology server federation** via `--tx-server-url` / `FLINT_TX_SERVER_URL`), startup/runtime **HL7 FHIR NPM (`.tgz`) IG package loading** (`--ig-package`, `POST /$install-ig`), ACID `Bundle` coordination, **real-time RFC 6455 WebSocket (`$subscriptions-ws`, `$bind-ws`) & CNCF CloudEvents v1.0 `Subscription` streaming**, UCUM unit normalization, **35+ National HL7 Implementation Guides (130+ `$` operations)**, **HL7 SQL-on-FHIR v2 (`ViewDefinition/$run`, `$export`, and multi-dialect `$sql` compiler)**, `TestScript/$evaluate`, and a built-in **144-check `$certify` conformance harness**—with zero SQL dialect or database driver coupling.
 2. **Pluggable Storage & Analytical Plane (`store.Store` + `store.AnalyticalStore`)**: Run the exact same `flintd` binary over **PostgreSQL 15+** (ACID OLTP + physical schema-per-tenant isolation), **Embedded SQLite WAL** (pure-Go `CGO_ENABLED=0`, zero external dependencies, `:memory:` or single file), **Apache Doris MPP** (Unique Key Merge-on-Write columnar + inverted indexes), or **Real-Time Hybrid OLTP + OLAP (`store.HybridStore`)** (`--store=postgres --analytics-store=doris|sqlite`) with **100% API and certification parity**.
@@ -25,7 +25,7 @@ All 146 FHIR R4 domain models and search index extractors are compiled directly 
 
 Traditional FHIR servers (e.g. HAPI FHIR, Medplum) entangle HTTP/clinical semantics directly with database-specific `JSONB` queries, incurring heavy runtime parsing overhead and locking deployments to a single database:
 
-| Dimension | Traditional FHIR Servers | Flint (`v0.7.3`) |
+| Dimension | Traditional FHIR Servers | Flint (`v0.8.0`) |
 |:----------|:-------------------------|:-----------------|
 | **Architectural Boundary** | HTTP handlers coupled to RDBMS-specific JSONB SQL (`->>`, `@>`) | **Strict two-plane split**: storage-agnostic FHIR R4 API (`server/`) over narrow `store.Store` & `store.AnalyticalStore` Go interfaces |
 | **Wire & At-Rest Format** | Text JSON over HTTP + heavy `JSONB` table sprawl | **JSON + FHIR XML + Binary Proto3 HTTP wire** & **100% Zero-JSON Proto3 storage** (**16× wire reduction**, 124B vs ~2KB) |
@@ -161,7 +161,7 @@ brew install flint-fhir/tap/flint
 curl -fsSL https://raw.githubusercontent.com/flint-fhir/flint/main/install.sh | sh
 
 # C) Install from source with Go 1.26+ (CGO_ENABLED=0)
-CGO_ENABLED=0 go install github.com/flint-fhir/flint/cmd/flintd@v0.7.3
+CGO_ENABLED=0 go install github.com/flint-fhir/flint/cmd/flintd@v0.8.0
 
 # Start flintd backed by embedded SQLite WAL (use :memory: for ephemeral sandboxes)
 flintd --store=sqlite --sqlite-dsn=flint.db
@@ -207,7 +207,7 @@ docker compose --profile seed up -d
 Once running, open:
 * **Interactive SMART v2 Sandbox & Clinical Recipe Runner (`$docs`)**: [http://localhost:8080/fhir/r4/demo/$docs](http://localhost:8080/fhir/r4/demo/$docs)
 * **Live 144-Check Conformance `TestReport` (`$certify`)**: [http://localhost:8080/fhir/r4/demo/$certify](http://localhost:8080/fhir/r4/demo/$certify)
-* **Proto-Compiled OpenAPI 3.1.0 Spec (`v0.7.3`)**: [http://localhost:8080/fhir/r4/demo/openapi.json](http://localhost:8080/fhir/r4/demo/openapi.json)
+* **Proto-Compiled OpenAPI 3.1.0 Spec (`v0.8.0`)**: [http://localhost:8080/fhir/r4/demo/openapi.json](http://localhost:8080/fhir/r4/demo/openapi.json)
 
 ### Option 3: Container Image (`ghcr.io/flint-fhir/flint`)
 
@@ -216,18 +216,18 @@ Run the prebuilt multi-arch container (`linux/amd64`, `linux/arm64`) over SQLite
 ```bash
 # A) Zero-dependency container with embedded SQLite WAL
 docker run --rm -p 8080:8080 \
-  ghcr.io/flint-fhir/flint:0.7.3 --store=sqlite --sqlite-dsn=/tmp/flint.db
+  ghcr.io/flint-fhir/flint:0.8.0 --store=sqlite --sqlite-dsn=/tmp/flint.db
 
 # B) Production PostgreSQL OLTP (auto-applies embedded migrations on startup)
 docker run --rm -p 8080:8080 \
   -e FLINT_POSTGRES_DSN="postgres://flint:flint@host.docker.internal:5432/flint?sslmode=disable" \
-  ghcr.io/flint-fhir/flint:0.7.3
+  ghcr.io/flint-fhir/flint:0.8.0
 
 # C) Hybrid OLTP (PostgreSQL) + MPP OLAP (Apache Doris)
 docker run --rm -p 8080:8080 \
   -e FLINT_POSTGRES_DSN="postgres://flint:flint@host.docker.internal:5432/flint?sslmode=disable" \
   -e FLINT_DORIS_DSN="root:@tcp(host.docker.internal:9030)/flint" \
-  ghcr.io/flint-fhir/flint:0.7.3 --store=postgres --analytics-store=doris
+  ghcr.io/flint-fhir/flint:0.8.0 --store=postgres --analytics-store=doris
 ```
 
 Seed the US Core `"demo"` cohort or run the 144-check certification CLI using the same container image:
@@ -235,16 +235,16 @@ Seed the US Core `"demo"` cohort or run the 144-check certification CLI using th
 ```bash
 # Seed the 62-resource US Core v6.1.0 & v7.0.0 + HL7 IPA cohort into tenant "demo"
 docker run --rm --entrypoint /usr/local/bin/seed \
-  ghcr.io/flint-fhir/flint:0.7.3 -url http://host.docker.internal:8080 -tenant demo
+  ghcr.io/flint-fhir/flint:0.8.0 -url http://host.docker.internal:8080 -tenant demo
 
 # Run the 144-check conformance certification suite (10 suites)
 docker run --rm --entrypoint /usr/local/bin/certify \
-  ghcr.io/flint-fhir/flint:0.7.3 -url http://host.docker.internal:8080 -tenant demo
+  ghcr.io/flint-fhir/flint:0.8.0 -url http://host.docker.internal:8080 -tenant demo
 ```
 
 ### Runtime Configuration (`flintd` CLI Flags & Environment Variables)
 
-CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=doris|sqlite|none`, `--sqlite-dsn=flint.db|:memory:`, `--tenant-isolation=schema|shared`, `--referential-integrity=lenient|strict`, `--ig-package=<path>`, `--ig-load-examples`, `--mllp-addr=<host:port>`, `--mllp-tenant=<slug>`, `--tx-server-url=<url>`, `--tx-timeout=5s`, `--tx-cache-ttl=15m`, `--tx-cache-max-entries=4096`, `--tx-auth-header=<hdr>`, `--tx-fail-open=true|false`.
+CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=doris|sqlite|none`, `--sqlite-dsn=flint.db|:memory:`, `--tenant-isolation=schema|shared`, `--referential-integrity=lenient|strict`, `--tls-cert-file=<pem>`, `--tls-key-file=<pem>`, `--ig-package=<path>`, `--ig-load-examples`, `--mllp-addr=<host:port>`, `--mllp-tenant=<slug>`, `--tx-server-url=<url>`, `--tx-timeout=5s`, `--tx-cache-ttl=15m`, `--tx-cache-max-entries=4096`, `--tx-auth-header=<hdr>`, `--tx-fail-open=true|false`.
 
 | Environment Variable | Default | Backend / Scope | Description |
 |:---------------------|:--------|:----------------|:------------|
@@ -623,11 +623,15 @@ Flint leverages [Hegel](https://hegel.dev) (`hegel.dev/go/hegel`) for type-drive
 
 Alongside generative Hegel tests and the built-in 144-check `$certify` suite, every commit is verified against upstream HL7 conformance vectors and official HL7 Inferno test kits:
 
-* **Official `FHIR/fhir-test-cases` R4 Wire, Validation, Patch & `TestScript` Corpus (`pkg/fhirxml/testdata/hl7-r4`, `pkg/validation/testdata/hl7-r4`, `server/testdata/patch-r4`, `server/testdata/testscripts-r4`)**: Executes vendored upstream HL7 R4 canonical `XML <-> JSON <-> Proto3` specimen vectors (including extreme `Decimal` precision, primitive `_field` extensions, contained resources, and XML comments), positive & negative R4 structural/choice `[x]`/invariant validation vectors, official RFC 6902 (`json-patch-tests.json`) & HL7 FHIRPath Patch (`fhir-patch-tests.xml`) suites, and declarative HL7 R4 `TestScript` conformance suites via `TestScript/$evaluate` across SQLite and PostgreSQL.
+* **Official `FHIR/fhir-test-cases` R4 Wire, Validation, Patch & `TestScript` Corpus (`pkg/fhirxml/testdata/hl7-r4`, `pkg/validation/testdata/hl7-r4`, `server/testdata/patch-r4`, `server/testdata/testscripts-r4`)**: Executes vendored upstream HL7 R4 canonical `XML <-> JSON <-> Proto3` specimen vectors (including extreme `Decimal` precision, primitive `_field` extensions, contained resources, and XML comments), positive & negative R4 structural/choice `[x]`/invariant validation vectors, official RFC 6902 (`json-patch-tests.json`) & HL7 FHIRPath Patch (`fhir-patch-tests.xml`) suites, and **12 declarative HL7 R4 `TestScript` suites (`ts-01`..`ts-12`)** via `TestScript/$evaluate` across SQLite and PostgreSQL.
 * **Official `FHIR/sql-on-fhir-v2` Test Vectors (`server/testdata/sql-on-fhir-v2`)**: 100% pass across all **22 official suites (144/144 test cases)** on `ViewDefinition/$run` across both **PostgreSQL and live SQLite**, plus live SQL execution equivalence of `ViewDefinition/$sql` (including `forEach`, `forEachOrNull`, `getReferenceKey`, and `unionAll`) on embedded SQLite and PostgreSQL.
 * **Official HL7 FHIRPath R4 `tests-fhir-r4.xml` Corpus (`server/testdata/fhirpath-r4`)**: Executes all **1,076 official HL7 FHIRPath R4 runtime & static semantic type-checking specification vectors (0 skips)** (navigation, polymorphic `.ofType()`/`.as()`/`.is()`, static `ElementDefinition` path & polymorphic choice validation, temporal arithmetic & boundaries, UCUM quantities, math, regex, aggregates, and three-valued logic) plus live HTTP `/$fhirpath` JSON, XML, and `?mode=inferno` checks.
 * **Synthea R4 US Core Multi-Topology Parity**: Verifies identical `Bundle` transaction ingestion, chained/reverse-chained/compartment search, `Patient/$everything`, `Observation/$stats`, `ViewDefinition/$run`, and `$export` across all **5 runtime topologies** (`postgres`, file-backed `modernc.org/sqlite` WAL, `doris`, `hybrid-postgres+doris`, and `hybrid-postgres+sqlite`).
-* **Headless HL7 Inferno CI — 39 Live Suites ([`.github/workflows/inferno.yml`](.github/workflows/inferno.yml), [`deploy/inferno/`](deploy/inferno/))**: Runs official **`us_core_test_kit` (`us_core_v501`, `us_core_v610`, `us_core_v700`, & `us_core_v800` / USCDI v5)**, **`au_core_test_kit` (`au_core_v100` & `au_core_v200` via isolated `deploy/inferno/au_core/`)**, **`service_base_url_test_kit` (`service_base_url` — ONC HTI-1 Service Base URLs)**, **`smart_app_launch_test_kit` (full `smart_stu2`, `smart_stu2_2` CORS, `smart_stu2_asymmetric` `ES384` `private_key_jwt`, & `smart_access_brands` SMART User-Access Brands)**, **`us_quality_core_test_kit` (`us_quality_core_v050` & `us_quality_core_v100_ballot` — USCDI+ Quality V1 & Draft V2 positive + negation profiles)**, **`onc_certification_g10_test_kit` (`g10_certification` — ONC § 170.315(g)(10) / HTI-1 Standardized API)**, **`udap_security_test_kit` (`udap_security`)**, **`smart_udap_harmonization_test_kit` (`smart_udap_harmonization` — SMART v2 Scopes, Launch Context, OIDC & Token Refresh over UDAP X.509 JWT Auth)**, **`smart_health_cards_test_kit` (`smart_health_cards`) & `shc_vaccination_test_kit` (`shc_vaccination` — `ES256` + `DEF` JWS, `.smart-health-card`, `$health-cards-issue` & `shc:/` QR)**, **`smart_scheduling_links_test_kit` (`smart_scheduling_links` — `$bulk-publish` NDJSON Slot/Schedule/Location Feeds)**, **`uds_plus_test_kit` (`uds_plus` — HRSA UDS+ v2.0.0 De-Identified Import Manifest & 16 NDJSON Streams)**, **`cancer_pathology_data_sharing_test_kit` (`cpds_data_access` & `cpds_report_generation` — US Core v5.0.1 & `$pathology-exchange-bundle`)**, **`cancer_registry_reporting_test_kit` (`ccrr_ehr` & `ccrr_v100_report_generation` — mCODE v3.0.0 EHR & `$cancer-registry-report` 15-Section Content Bundle)**, **`at_home_in_vitro_test_kit` (`at_home_test_kit` — `$home-lab-report` At-Home In-Vitro `R01` Message Bundle)**, **`davinci_crd_test_kit` (`crd_server` v2.0.1 & `crd_server_v221` v2.2.1)**, **`davinci_dtr_test_kit` (`dtr_payer_server` v2.0.1 & `dtr_payer_server_v220` v2.2.0)**, **`carin_for_blue_button_test_kit` (`c4bb_v110` & `c4bb_v200`)**, **`davinci_pdex_test_kit` (`pdex_payer_server`)**, **`davinci_pas_test_kit` (`davinci_pas_server_suite_v221`)**, **`davinci_plan_net_test_kit` (`davinci_plan_net_server_v110`)**, **`davinci_us_drug_formulary_test_kit` (`davinci_us_drug_formulary_v201`)**, **`ips_test_kit` (`ips_v110`)**, **`subscriptions_test_kit` (`subscriptions_r5_backport_r4_server`)**, **`ipa_test_kit` (`ipa_v100`)**, and **`bulk_data_test_kit` (`bulk_data_v200`)** against live `flintd` across both `--store=postgres` and `--store=sqlite` (`task certify-inferno-headless`).
+* **Headless HL7 Inferno CI — 41 Live Suites ([`.github/workflows/inferno.yml`](.github/workflows/inferno.yml), [`deploy/inferno/`](deploy/inferno/))**: Runs official **`us_core_test_kit` (`us_core_v501`, `us_core_v610`, `us_core_v700`, & `us_core_v800` / USCDI v5)**, **`au_core_test_kit` (`au_core_v100` & `au_core_v200`)**, **`au_ps_inferno` (`au_ps_v100` — HL7 AU Patient Summary)**, and **`fast_security_test_kit` (`fast_security`)** via isolated `deploy/inferno/au_core/`, **`service_base_url_test_kit` (`service_base_url` — ONC HTI-1 Service Base URLs)**, **`smart_app_launch_test_kit` (full `smart_stu2`, `smart_stu2_2` CORS, `smart_stu2_asymmetric` `ES384` `private_key_jwt`, & `smart_access_brands` SMART User-Access Brands)**, **`us_quality_core_test_kit` (`us_quality_core_v050` & `us_quality_core_v100_ballot` — USCDI+ Quality V1 & Draft V2 positive + negation profiles)**, **`onc_certification_g10_test_kit` (`g10_certification` — ONC § 170.315(g)(10) / HTI-1 Standardized API)**, **`udap_security_test_kit` (`udap_security`)**, **`smart_udap_harmonization_test_kit` (`smart_udap_harmonization` — SMART v2 Scopes, Launch Context, OIDC & Token Refresh over UDAP X.509 JWT Auth)**, **`smart_health_cards_test_kit` (`smart_health_cards`) & `shc_vaccination_test_kit` (`shc_vaccination` — `ES256` + `DEF` JWS, `.smart-health-card`, `$health-cards-issue` & `shc:/` QR)**, **`smart_scheduling_links_test_kit` (`smart_scheduling_links` — `$bulk-publish` NDJSON Slot/Schedule/Location Feeds)**, **`uds_plus_test_kit` (`uds_plus` — HRSA UDS+ v2.0.0 De-Identified Import Manifest & 16 NDJSON Streams)**, **`cancer_pathology_data_sharing_test_kit` (`cpds_data_access` & `cpds_report_generation` — US Core v5.0.1 & `$pathology-exchange-bundle`)**, **`cancer_registry_reporting_test_kit` (`ccrr_ehr` & `ccrr_v100_report_generation` — mCODE v3.0.0 EHR & `$cancer-registry-report` 15-Section Content Bundle)**, **`at_home_in_vitro_test_kit` (`at_home_test_kit` — `$home-lab-report` At-Home In-Vitro `R01` Message Bundle)**, **`davinci_crd_test_kit` (`crd_server` v2.0.1 & `crd_server_v221` v2.2.1)**, **`davinci_dtr_test_kit` (`dtr_payer_server` v2.0.1 & `dtr_payer_server_v220` v2.2.0)**, **`carin_for_blue_button_test_kit` (`c4bb_v110` & `c4bb_v200`)**, **`davinci_pdex_test_kit` (`pdex_payer_server`)**, **`davinci_pas_test_kit` (`davinci_pas_server_suite_v221`)**, **`davinci_plan_net_test_kit` (`davinci_plan_net_server_v110`)**, **`davinci_us_drug_formulary_test_kit` (`davinci_us_drug_formulary_v201`)**, **`ips_test_kit` (`ips_v110`)**, **`subscriptions_test_kit` (`subscriptions_r5_backport_r4_server`)**, **`ipa_test_kit` (`ipa_v100`)**, and **`bulk_data_test_kit` (`bulk_data_v200`)** against live `flintd` across both `--store=postgres` and `--store=sqlite` (`task certify-inferno-headless`).
+* **Strict HL7 Inferno CI (Official Java HL7 Validator + Live TLS) ([`.github/workflows/inferno-strict.yml`](.github/workflows/inferno-strict.yml), [`deploy/inferno/`](deploy/inferno/))**: Validates live resources against `infernocommunity/inferno-resource-validator:latest` with `INFERNO_DISABLE_TLS_TEST=false` against `flintd --tls-cert-file/--tls-key-file` across `core-regulatory` and `cms-0057-f`.
+* **HL7 FHIR R4 Terminology Ecosystem Conformance (`validator_cli.jar txTests`) ([`.github/workflows/tx-conformance.yml`](.github.workflows/tx-conformance.yml), [`deploy/tx-tests/`](deploy/tx-tests/))**: Passes **20/20** official HL7 `txTests` conformance suites (`0` failures).
+* **Legacy & Document Interop Conformance CI ([`.github/workflows/legacy-interop-conformance.yml`](.github/workflows/legacy-interop-conformance.yml), [`deploy/legacy-conformance/`](deploy/legacy-conformance/))**: Validates `$ccda`/`$import-ccda` against `hl7.cda.us.ccda#4.0.0`, `$ingest-hl7v2` ER7 `ACK`s with Java HAPI 2.5.1 `DefaultValidation`, and `$iti-65`/`$iti-67`/`$ihe-iti-68` against `ihe.iti.mhd#4.2.5`.
+* **AEGIS Touchstone Conformance & Connectathon `TestScript` Corpus ([`.github/workflows/touchstone-conformance.yml`](.github/workflows/touchstone-conformance.yml), [`deploy/touchstone/`](deploy/touchstone/))**: Executes all **12** strict HL7 R4 `TestScript` suites (`ts-01`..`ts-12`) validated with `validator_cli.jar` alongside the AEGIS Touchstone Cloud/Local REST API harness.
 
 ---
 
@@ -685,9 +689,12 @@ flint/
 │   └── architecture.md   # Deep-dive on Decoupled FHIR R4 API Layer vs. Pluggable Storage Plane
 ├── deploy/
 │   ├── helm/flint/       # Production OCI Helm chart (HPA, PDB, OTel, ServiceMonitor, existingSecret, kubeconform-verified)
-│   ├── inferno/          # Official HL7 Inferno (39 live suites across PostgreSQL & SQLite) runner
+│   ├── inferno/          # Official HL7 Inferno (41 live suites + Java HL7 Validator & live TLS) runner
 │   ├── k3d/              # Local k3d cluster configuration
-│   └── k8s/              # Kubernetes manifests (Core: postgres.yaml, flintd.yaml; Add-Ons: worker, temporal, automq, garage, iceberg-rest)
+│   ├── k8s/              # Kubernetes manifests (Core: postgres.yaml, flintd.yaml; Add-Ons: worker, temporal, automq, garage, iceberg-rest)
+│   ├── legacy-conformance/ # Live C-CDA 4.0.0, Java HAPI HL7 v2.5.1, & IHE MHD 4.2.5 validation harness
+│   ├── touchstone/       # AEGIS Touchstone Cloud & Local RESTful API conformance harness
+│   └── tx-tests/         # HL7 FHIR R4 Terminology Ecosystem txTests runner (20/20 suites)
 ├── examples/
 │   └── embedded-sqlite/  # Pure-Go CGO_ENABLED=0 embedded SQLite library SDK example
 ├── fhir/r4/              # Machine-readable HL7 FHIR R4 SearchParameter definitions
@@ -724,7 +731,7 @@ flint/
 ├── ingest/               # [Add-On] Temporal IngestFHIRBundle workflow & activities
 ├── analytics/            # [Add-On] SQLMesh clinical dimensional lakehouse models & DuckDB unit tests
 ├── install.sh            # Zero-dependency SHA-256 verified POSIX binary installer
-├── CHANGELOG.md          # Release history (v0.1.0 -> v0.7.3)
+├── CHANGELOG.md          # Release history (v0.1.0 -> v0.8.0)
 ├── flake.nix             # Hermetic Nix development environment (Go 1.26, Buf, Atlas, golangci-lint)
 ├── lefthook.yml          # Git pre-commit & pre-push hooks
 └── Taskfile.yaml         # Project workflow automation tasks
