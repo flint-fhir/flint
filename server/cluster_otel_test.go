@@ -730,6 +730,9 @@ func TestCluster_StatelessCrossReplicaContinuity_SQLiteAndPostgres(t *testing.T)
 }
 
 func TestCluster_RoundRobinLoadBalancerFull144CheckCertify(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration/conformance test in -short mode")
+	}
 	t.Run("SQLiteWAL_RoundRobin144Checks", func(t *testing.T) {
 		stA, stB := newSQLiteClusterStores(t)
 		rig := newClusterRig(t, stA, stB)

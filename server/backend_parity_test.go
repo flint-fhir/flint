@@ -22,6 +22,9 @@ import (
 )
 
 func TestAllBackends_82CheckCertifyParity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration/conformance test in -short mode")
+	}
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 

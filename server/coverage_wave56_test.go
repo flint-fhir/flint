@@ -60,6 +60,9 @@ func doReq(t *testing.T, handler http.Handler, method, target string, body strin
 }
 
 func TestWave56ServerCoverageHardening(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration/conformance test in -short mode")
+	}
 	db := openTestPostgres(t)
 	defer db.Close()
 	store := postgres.New(db)

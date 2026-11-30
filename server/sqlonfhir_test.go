@@ -377,6 +377,9 @@ func TestSQLOnFHIRv2_ViewDefinitionCRUD_Run_Export_And_SyncAnalytics(t *testing.
 }
 
 func TestProto3WireHTTPTransport_CreateUpdateReadVReadAndSearch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration/conformance test in -short mode")
+	}
 	db := openMemPostgres(t)
 	defer db.Close()
 
