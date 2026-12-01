@@ -13,6 +13,10 @@ on:
         description: Optional live AEGIS Touchstone Test Setup name (--mode cloud)
         required: false
         default: ''
+      hold_seconds:
+        description: Optional seconds to keep the Tailscale Funnel sandbox live (e.g. 180 for one-time Touchstone UI Test System registration)
+        required: false
+        default: '0'
 
 permissions:
   contents: read
@@ -100,28 +104,203 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run live AEGIS Touchstone Cloud Test Setup
+      - name: Determine Touchstone Cloud & Funnel execution mode
+        id: gate
         env:
           TOUCHSTONE_API_KEY: ${{ secrets.TOUCHSTONE_API_KEY }}
           TOUCHSTONE_USERNAME: ${{ secrets.TOUCHSTONE_USERNAME }}
           TOUCHSTONE_PASSWORD: ${{ secrets.TOUCHSTONE_PASSWORD }}
           TOUCHSTONE_TEST_SETUP: ${{ inputs.test_setup || vars.TOUCHSTONE_TEST_SETUP }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+          TS_FUNNEL_HOSTNAME: ${{ vars.TS_FUNNEL_HOSTNAME || 'flint-touchstone' }}
+          TS_FUNNEL_TAG: ${{ vars.TS_FUNNEL_TAG || 'tag:touchstone-ci' }}
           EVENT_NAME: ${{ github.event_name }}
           EXPLICIT_TEST_SETUP: ${{ inputs.test_setup }}
+          HOLD_SECONDS: ${{ inputs.hold_seconds || '0' }}
+        run: |
+          if ! [[ "${HOLD_SECONDS}" =~ ^[0-9]+$ ]] || (( HOLD_SECONDS > 900 )); then
+            echo "ERROR: hold_seconds must be an integer between 0 and 900 (got '${HOLD_SECONDS}')." >&2
+            exit 1
+          fi
+
+          if [[ -n "${TOUCHSTONE_TEST_SETUP}" ]] && { [[ -n "${TOUCHSTONE_API_KEY}" ]] || { [[ -n "${TOUCHSTONE_USERNAME}" ]] && [[ -n "${TOUCHSTONE_PASSWORD}" ]]; }; }; then
+            run_cloud="true"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${EXPLICIT_TEST_SETUP}" ]]; then
+            echo "ERROR: test_setup input '${EXPLICIT_TEST_SETUP}' was provided, but TOUCHSTONE_API_KEY (or TOUCHSTONE_USERNAME + TOUCHSTONE_PASSWORD) is not configured." >&2
+            exit 1
+          else
+            run_cloud="false"
+          fi
+
+          if [[ -n "${TS_OAUTH_CLIENT_ID}" && -n "${TS_OAUTH_SECRET}" ]]; then
+            has_ts_creds="true"
+          else
+            has_ts_creds="false"
+          fi
+
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${HOLD_SECONDS}" -gt 0 && "${has_ts_creds}" != "true" ]]; then
+            echo "ERROR: hold_seconds='${HOLD_SECONDS}' was provided, but TS_OAUTH_CLIENT_ID and TS_OAUTH_SECRET are not configured." >&2
+            exit 1
+          fi
+
+          if [[ "${has_ts_creds}" == "true" ]] && { [[ "${run_cloud}" == "true" ]] || (( HOLD_SECONDS > 0 )); }; then
+            run_funnel="true"
+          else
+            run_funnel="false"
+          fi
+
+          if [[ "${run_cloud}" != "true" && "${run_funnel}" != "true" ]]; then
+            echo "==> Skipping Touchstone Cloud API run (TOUCHSTONE_TEST_SETUP / credentials not configured)"
+          fi
+
+          {
+            echo "run_cloud=${run_cloud}"
+            echo "run_funnel=${run_funnel}"
+            echo "hold_seconds=${HOLD_SECONDS}"
+            echo "ts_hostname=${TS_FUNNEL_HOSTNAME}"
+            echo "ts_tag=${TS_FUNNEL_TAG}"
+            echo "ym=$(date -u +%Y-%m)"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Go for ephemeral Funnel sandbox
+        if: steps.gate.outputs.run_funnel == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Build flintd and seed binaries
+        if: steps.gate.outputs.run_funnel == 'true'
+        run: |
+          mkdir -p bin /tmp/flint-touchstone-cloud/out /tmp/tailscale-state /tmp/ts-funnel-certs
+          CGO_ENABLED=0 go build -o bin/flintd ./cmd/flintd
+          CGO_ENABLED=0 go build -o bin/seed ./cmd/seed
+
+      - name: Restore encrypted Tailscale Funnel cert cache
+        id: restore_ts_certs
+        if: steps.gate.outputs.run_funnel == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ts-funnel-certs
+          key: ts-funnel-certs-${{ steps.gate.outputs.ts_hostname }}-${{ steps.gate.outputs.ym }}
+
+      - name: Decrypt cached Tailscale Funnel certs into state directory
+        if: steps.gate.outputs.run_funnel == 'true'
+        env:
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+        run: |
+          mkdir -p /tmp/tailscale-state/certs
+          chmod 0700 /tmp/tailscale-state /tmp/tailscale-state/certs
+          if [[ -f /tmp/ts-funnel-certs/certs.tar.enc ]]; then
+            (
+              set -o pipefail
+              openssl enc -d -aes-256-cbc -pbkdf2 -in /tmp/ts-funnel-certs/certs.tar.enc -pass env:TS_OAUTH_SECRET \
+                | tar -xf - -C /tmp/tailscale-state
+            ) || echo "WARN: failed to decrypt cached Tailscale certs; will request fresh certificate"
+            chmod 0700 /tmp/tailscale-state/certs || true
+          fi
+
+      - name: Connect to Tailscale
+        if: steps.gate.outputs.run_funnel == 'true'
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: ${{ steps.gate.outputs.ts_tag }}
+          hostname: ${{ steps.gate.outputs.ts_hostname }}
+          statedir: /tmp/tailscale-state
+
+      - name: Run Flint Funnel sandbox and live AEGIS Touchstone Cloud Test Setup
+        if: steps.gate.outputs.run_cloud == 'true' || steps.gate.outputs.run_funnel == 'true'
+        env:
+          RUN_CLOUD: ${{ steps.gate.outputs.run_cloud }}
+          RUN_FUNNEL: ${{ steps.gate.outputs.run_funnel }}
+          HOLD_SECONDS: ${{ steps.gate.outputs.hold_seconds }}
+          TOUCHSTONE_API_KEY: ${{ secrets.TOUCHSTONE_API_KEY }}
+          TOUCHSTONE_USERNAME: ${{ secrets.TOUCHSTONE_USERNAME }}
+          TOUCHSTONE_PASSWORD: ${{ secrets.TOUCHSTONE_PASSWORD }}
+          TOUCHSTONE_TEST_SETUP: ${{ inputs.test_setup || vars.TOUCHSTONE_TEST_SETUP }}
         run: |
           mkdir -p /tmp/flint-touchstone-cloud/out
-          if [[ -n "${TOUCHSTONE_TEST_SETUP}" ]] && { [[ -n "${TOUCHSTONE_API_KEY}" ]] || { [[ -n "${TOUCHSTONE_USERNAME}" ]] && [[ -n "${TOUCHSTONE_PASSWORD}" ]]; }; }; then
+
+          FLINTD_PID=""
+          TS_BIN=""
+          cleanup() {
+            if [[ -n "${FLINTD_PID}" ]]; then
+              kill "${FLINTD_PID}" 2>/dev/null || true
+            fi
+            if [[ -n "${TS_BIN}" ]]; then
+              sudo "${TS_BIN}" funnel reset >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
+          if [[ "${RUN_FUNNEL}" == "true" ]]; then
+            TS_BIN="$(command -v tailscale)"
+            FLINT_ADDR="127.0.0.1:18080" ./bin/flintd --store=sqlite --sqlite-dsn=/tmp/flint-touchstone-cloud.db > /tmp/flint-touchstone-cloud/flintd.log 2>&1 &
+            FLINTD_PID=$!
+
+            for i in $(seq 1 40); do
+              if curl -fsS "http://127.0.0.1:18080/readyz" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 0.5
+            done
+            curl -fsS "http://127.0.0.1:18080/readyz"
+
+            ./bin/seed -url http://127.0.0.1:18080 -tenant demo
+            sudo "${TS_BIN}" funnel --bg 18080
+
+            TS_FQDN="$("${TS_BIN}" status --json | python3 -c "import json,sys; print(json.load(sys.stdin)['Self']['DNSName'].rstrip('.'))")"
+            for i in $(seq 1 45); do
+              if curl -fsS "https://${TS_FQDN}/readyz" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 2
+            done
+            curl -fsS "https://${TS_FQDN}/readyz"
+            curl -fsS "https://${TS_FQDN}/fhir/r4/demo/metadata" >/dev/null
+
+            echo "==> Public Flint R4 Sandbox URL: https://${TS_FQDN}/fhir/r4/demo"
+            {
+              echo "### Public Flint R4 Sandbox (Ephemeral Tailscale Funnel)"
+              echo "- FHIR Base URL: \`https://${TS_FQDN}/fhir/r4/demo\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+
+            if (( HOLD_SECONDS > 0 )); then
+              echo "==> Holding Tailscale Funnel sandbox live for ${HOLD_SECONDS}s for Touchstone UI Test System registration"
+              sleep "${HOLD_SECONDS}"
+            fi
+          fi
+
+          if [[ "${RUN_CLOUD}" == "true" ]]; then
             echo "==> Executing live AEGIS Touchstone Cloud Test Setup: ${TOUCHSTONE_TEST_SETUP}"
             python3 deploy/touchstone/touchstone_client.py \
               --mode cloud \
               --test-setup "${TOUCHSTONE_TEST_SETUP}" \
               --out-dir /tmp/flint-touchstone-cloud/out
-          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${EXPLICIT_TEST_SETUP}" ]]; then
-            echo "ERROR: test_setup input '${EXPLICIT_TEST_SETUP}' was provided, but TOUCHSTONE_API_KEY (or TOUCHSTONE_USERNAME + TOUCHSTONE_PASSWORD) is not configured." >&2
-            exit 1
-          else
-            echo "==> Skipping Touchstone Cloud API run (TOUCHSTONE_TEST_SETUP / credentials not configured)"
           fi
+
+      - name: Encrypt Tailscale Funnel certs for caching
+        id: pack_ts_certs
+        if: always() && steps.gate.outputs.run_funnel == 'true' && steps.restore_ts_certs.outputs.cache-hit != 'true'
+        env:
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+        run: |
+          if sudo sh -c 'test -d /tmp/tailscale-state/certs && ls /tmp/tailscale-state/certs/*.crt >/dev/null 2>&1'; then
+            sudo tar -cf - -C /tmp/tailscale-state certs \
+              | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:TS_OAUTH_SECRET -out /tmp/ts-funnel-certs/certs.tar.enc
+            echo "ready=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Save encrypted Tailscale Funnel cert cache
+        if: always() && steps.pack_ts_certs.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ts-funnel-certs
+          key: ts-funnel-certs-${{ steps.gate.outputs.ts_hostname }}-${{ steps.gate.outputs.ym }}
 
       - name: Upload Touchstone Cloud Reports
         if: always()
