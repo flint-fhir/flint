@@ -24,4 +24,4 @@ Flint integrates with **AEGIS Touchstone** in two modes via [`touchstone_client.
    3. Configure repository secrets/variables on GitHub (`Settings -> Secrets and variables -> Actions`):
       - Secrets: `TOUCHSTONE_API_KEY` (or `TOUCHSTONE_USERNAME` + `TOUCHSTONE_PASSWORD`)
       - Variable (or `workflow_dispatch` input): `TOUCHSTONE_TEST_SETUP`
-   4. Trigger `.github/workflows/touchstone-conformance.yml` (or set those variables locally before running `run_touchstone_conformance.sh`).
+   4. Trigger `.github/workflows/touchstone-conformance.yml` (or set those variables locally before running `run_touchstone_conformance.sh`). In GitHub Actions, `--mode local` runs on every PR and `push` to `main`, while `--mode cloud` runs in a serialized `aegis-touchstone-cloud` concurrency group gated to `push` on `main`, `workflow_dispatch`, and the nightly `schedule` (`0 6 * * *`).

@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       test_setup:
@@ -64,10 +66,6 @@ jobs:
           FLINT_ADDR: "127.0.0.1:18080"
           FLINT_BASE_URL: "http://127.0.0.1:18080"
           USE_DOCKER: "false"
-          TOUCHSTONE_API_KEY: ${{ secrets.TOUCHSTONE_API_KEY }}
-          TOUCHSTONE_USERNAME: ${{ secrets.TOUCHSTONE_USERNAME }}
-          TOUCHSTONE_PASSWORD: ${{ secrets.TOUCHSTONE_PASSWORD }}
-          TOUCHSTONE_TEST_SETUP: ${{ inputs.test_setup || vars.TOUCHSTONE_TEST_SETUP }}
         run: |
           ./bin/flintd --store=sqlite --sqlite-dsn=/tmp/flint-touchstone-ci.db > /tmp/flint-touchstone/flintd.log 2>&1 &
           FLINTD_PID=$!
@@ -89,4 +87,47 @@ jobs:
         with:
           name: aegis-touchstone-conformance-reports
           path: /tmp/flint-touchstone/out/
+          retention-days: 14
+
+  touchstone-cloud:
+    name: AEGIS Touchstone Cloud Conformance
+    needs: touchstone-conformance
+    if: github.event_name != 'pull_request'
+    concurrency:
+      group: aegis-touchstone-cloud
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run live AEGIS Touchstone Cloud Test Setup
+        env:
+          TOUCHSTONE_API_KEY: ${{ secrets.TOUCHSTONE_API_KEY }}
+          TOUCHSTONE_USERNAME: ${{ secrets.TOUCHSTONE_USERNAME }}
+          TOUCHSTONE_PASSWORD: ${{ secrets.TOUCHSTONE_PASSWORD }}
+          TOUCHSTONE_TEST_SETUP: ${{ inputs.test_setup || vars.TOUCHSTONE_TEST_SETUP }}
+          EVENT_NAME: ${{ github.event_name }}
+          EXPLICIT_TEST_SETUP: ${{ inputs.test_setup }}
+        run: |
+          mkdir -p /tmp/flint-touchstone-cloud/out
+          if [[ -n "${TOUCHSTONE_TEST_SETUP}" ]] && { [[ -n "${TOUCHSTONE_API_KEY}" ]] || { [[ -n "${TOUCHSTONE_USERNAME}" ]] && [[ -n "${TOUCHSTONE_PASSWORD}" ]]; }; }; then
+            echo "==> Executing live AEGIS Touchstone Cloud Test Setup: ${TOUCHSTONE_TEST_SETUP}"
+            python3 deploy/touchstone/touchstone_client.py \
+              --mode cloud \
+              --test-setup "${TOUCHSTONE_TEST_SETUP}" \
+              --out-dir /tmp/flint-touchstone-cloud/out
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${EXPLICIT_TEST_SETUP}" ]]; then
+            echo "ERROR: test_setup input '${EXPLICIT_TEST_SETUP}' was provided, but TOUCHSTONE_API_KEY (or TOUCHSTONE_USERNAME + TOUCHSTONE_PASSWORD) is not configured." >&2
+            exit 1
+          else
+            echo "==> Skipping Touchstone Cloud API run (TOUCHSTONE_TEST_SETUP / credentials not configured)"
+          fi
+
+      - name: Upload Touchstone Cloud Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-touchstone-cloud-reports
+          path: /tmp/flint-touchstone-cloud/out/
+          if-no-files-found: ignore
           retention-days: 14
