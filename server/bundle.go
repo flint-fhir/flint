@@ -136,6 +136,7 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 				method = strings.ToUpper(strings.TrimSpace(entry.Request.Method))
 			}
 			cleanURL := strings.Trim(entry.Request.URL, "/")
+			cleanURL = strings.TrimPrefix(cleanURL, "fhir/r4/"+tenant+"/")
 			if cleanURL != "" {
 				pathPart, _, _ := strings.Cut(cleanURL, "?")
 				parts := strings.SplitN(strings.Trim(pathPart, "/"), "/", 2)
@@ -174,8 +175,10 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(bodyID, "urn:uuid:") {
 			bodyID = ""
 		}
-		if existingID := s.conditionalCreateMatchID(r, tenant, resType, method, entry.Request); existingID != "" {
-			resID = existingID
+		if resID == "" {
+			if existingID := s.conditionalMatchID(r, tenant, resType, method, entry.Request); existingID != "" {
+				resID = existingID
+			}
 		}
 		if resID == "" {
 			resID = bodyID
@@ -1349,14 +1352,32 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(responseBundle)
 }
 
-// conditionalCreateMatchID returns the id of the single stored resource that a POST entry's
-// ifNoneExist matches, so urn:uuid: references to that entry resolve to the stored resource
-// instead of an id that the conditional create will never write.
-func (s *Server) conditionalCreateMatchID(r *http.Request, tenant, resType, method string, req *bundleEntryRequest) string {
-	if s.store == nil || method != "POST" || req == nil || strings.TrimSpace(req.IfNoneExist) == "" {
+// conditionalMatchID returns the id of the single stored resource matched by a conditional
+// POST (ifNoneExist) or conditional PUT (Type?searchParams) entry, so urn:uuid: references to
+// that entry resolve to the stored resource instead of an unused or new generated id.
+func (s *Server) conditionalMatchID(r *http.Request, tenant, resType, method string, req *bundleEntryRequest) string {
+	if s.store == nil || req == nil {
 		return ""
 	}
-	params, err := store.ParseIfNoneExist(tenant, resType, req.IfNoneExist)
+	var rawQuery string
+	switch method {
+	case "POST":
+		rawQuery = strings.TrimSpace(req.IfNoneExist)
+	case "PUT":
+		cleanURL := strings.Trim(req.URL, "/")
+		cleanURL = strings.TrimPrefix(cleanURL, "fhir/r4/"+tenant+"/")
+		pathPart, qPart, hasQuery := strings.Cut(cleanURL, "?")
+		pathPart = strings.Trim(pathPart, "/")
+		if hasQuery && strings.TrimSpace(qPart) != "" && pathPart != "" && !strings.Contains(pathPart, "/") {
+			rawQuery = strings.TrimSpace(qPart)
+		}
+	default:
+		return ""
+	}
+	if rawQuery == "" {
+		return ""
+	}
+	params, err := store.ParseIfNoneExist(tenant, resType, rawQuery)
 	if err != nil {
 		return ""
 	}
