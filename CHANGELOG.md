@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
+### Added
+
+- **Prometheus HTTP Latency Histograms, Go Runtime & SQL DB Pool Metrics ([#226](https://github.com/flint-fhir/flint/pull/226)) (`server/observability.go`, `store/`)**:
+  - Added `flint_http_request_duration_seconds` histogram (with low-cardinality `operation` labels excluding operational probes), `flint_http_requests_by_operation_total`, `flint_http_requests_in_flight`, Go runtime gauges/counters (`flint_go_*`), and storage-agnostic `store.DBPoolStats` / `store.DBStatsProvider` connection pool metrics (`flint_db_pool_*`) across PostgreSQL, SQLite, and Apache Doris.
+- **Apache Doris 4.x DDL Grammar & Constraint Regression Tests ([#220](https://github.com/flint-fhir/flint/pull/220)) (`store/doris/`)**:
+  - Added DDL grammar and constraint regression tests protecting Doris 4.x schema migrations.
+
+### Fixed
+
+- **Bundle `urn:uuid` Reference Resolution on Conditional Create & Update ([#224](https://github.com/flint-fhir/flint/pull/224), [#225](https://github.com/flint-fhir/flint/pull/225)) (`server/`)**:
+  - Resolved `urn:uuid` references to the existing resource matched by conditional `POST` (`If-None-Exist`) and conditional `PUT` bundle entries, and skipped no-op hybrid replication when an entry matches unchanged.
+
+### Changed
+
+- **Touchstone Cloud Conformance CI & README Conformance Scoreboard ([#221](https://github.com/flint-fhir/flint/pull/221), [#222](https://github.com/flint-fhir/flint/pull/222), [#223](https://github.com/flint-fhir/flint/pull/223)) (`.github/workflows/touchstone-conformance.yml`, `README.md`)**:
+  - Gated Touchstone Cloud conformance runs to `main`, `workflow_dispatch`, and nightly schedules, added optional ephemeral Tailscale Funnel sandbox wiring, and surfaced the full conformance scoreboard and CI workflow badges in `README.md`.
+- Synchronized runtime, container, OCI Helm chart (`deploy/helm/flint/Chart.yaml`), installer, analytics (`analytics/pyproject.toml` & `analytics/uv.lock`), Touchstone `TestScript`s, OpenAPI 3.1.0, `CapabilityStatement.software.version`, documentation, and public website version reporting to `0.8.1`.
+
 ## [0.8.0] - 2026-11-30
 
 ### Added
