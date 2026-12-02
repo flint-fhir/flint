@@ -408,9 +408,13 @@ func (h *HybridStore) ExecuteTransactionBundle(ctx context.Context, ops []Bundle
 				continue
 			}
 			if i < len(results) && results[i].Record != nil {
-				base := op.Input
 				if op.IfNoneExist != nil && !results[i].Created {
-					// The primary kept the stored resource: index the replica from that record, not from the unwritten input.
+					// Primary kept the existing resource (no-op conditional create); avoid rewriting the replica.
+					continue
+				}
+				base := op.Input
+				if op.ConditionalParams != nil && results[i].Record.ResID != op.Input.ResID {
+					// Conditional update resolved to a matched stored ID; re-extract indexes from the committed record.
 					base.SearchIndexes = nil
 				}
 				h.replicateRecord(ctx, base, results[i].Record)
