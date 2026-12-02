@@ -119,6 +119,22 @@ func (s *Store) BackendName() string {
 	return string(store.BackendSQLite)
 }
 
+// DBStats returns SQLite connection pool statistics for Prometheus scraping.
+func (s *Store) DBStats() (store.DBPoolStats, bool) {
+	if s == nil || s.db == nil {
+		return store.DBPoolStats{}, false
+	}
+	st := s.db.Stats()
+	return store.DBPoolStats{
+		MaxOpenConnections: st.MaxOpenConnections,
+		OpenConnections:    st.OpenConnections,
+		InUse:              st.InUse,
+		Idle:               st.Idle,
+		WaitCount:          st.WaitCount,
+		WaitDuration:       st.WaitDuration,
+	}, true
+}
+
 // JournalMode returns the configured SQLite journal_mode.
 func (s *Store) JournalMode() JournalMode {
 	if s == nil || s.journalMode == "" {

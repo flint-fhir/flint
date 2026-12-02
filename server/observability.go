@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +15,8 @@ import (
 
 	"github.com/flint-fhir/flint/store"
 )
+
+var httpDurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 func (s *Server) storageBackendLabel() string {
 	if s.store == nil {
@@ -46,9 +50,34 @@ func (s *Server) attachStorageTopology(payload map[string]any) {
 	}
 }
 
+type durationHistogram struct {
+	buckets    [12]uint64 // 11 finite bounds in httpDurationBuckets + 1 (+Inf)
+	sumSeconds float64
+	count      uint64
+}
+
+func (h *durationHistogram) observe(durSeconds float64) {
+	if durSeconds < 0 {
+		durSeconds = 0
+	}
+	idx := len(httpDurationBuckets)
+	for i, bound := range httpDurationBuckets {
+		if durSeconds <= bound {
+			idx = i
+			break
+		}
+	}
+	h.buckets[idx]++
+	h.sumSeconds += durSeconds
+	h.count++
+}
+
 type serverMetrics struct {
 	mu                              sync.Mutex
 	requestsByMethodStatus          map[string]uint64
+	requestsByOpStatus              map[string]uint64
+	durationHistByOp                map[string]*durationHistogram
+	requestsInFlight                atomic.Int64
 	requestCountTotal               atomic.Uint64
 	durationMicrosTotal             atomic.Uint64
 	cdcPublishedTotal               atomic.Uint64
@@ -67,31 +96,151 @@ type serverMetrics struct {
 func newServerMetrics() *serverMetrics {
 	return &serverMetrics{
 		requestsByMethodStatus: make(map[string]uint64),
+		requestsByOpStatus:     make(map[string]uint64),
+		durationHistByOp:       make(map[string]*durationHistogram),
 	}
 }
 
-func (m *serverMetrics) recordRequest(method string, status int, dur time.Duration) {
+func statusClassLabel(status int) string {
+	switch {
+	case status >= 200 && status < 300:
+		return "2xx"
+	case status >= 300 && status < 400:
+		return "3xx"
+	case status >= 400 && status < 500:
+		return "4xx"
+	case status >= 500 && status < 600:
+		return "5xx"
+	default:
+		return "other"
+	}
+}
+
+func classifyDollarOp(seg string) string {
+	switch seg {
+	case "$export", "$everything", "$validate", "$certify", "$sql", "$run", "$mcp", "$ingest-hl7v2", "$import-ccda", "$ccda":
+		return seg
+	default:
+		return "$operation"
+	}
+}
+
+func classifyMetricOperation(method, rawPath string) string {
+	trimmed := strings.Trim(rawPath, "/")
+	if trimmed == "" {
+		return "other"
+	}
+	parts := strings.Split(trimmed, "/")
+	switch parts[0] {
+	case "healthz", "readyz", "metrics":
+		return "probe"
+	case ".well-known", "oauth2":
+		return "smart"
+	case "cds-services":
+		return "cds"
+	}
+	if len(parts) < 2 || parts[0] != "fhir" || parts[1] != "r4" {
+		return "other"
+	}
+	tail := parts[2:]
+	if len(tail) == 0 {
+		if method == http.MethodPost {
+			return "bundle"
+		}
+		return "other"
+	}
+	// Strip optional {tenant} segment (tenant slugs are lowercase; resource types begin with uppercase ASCII).
+	first := tail[0]
+	isFHIRType := len(first) > 0 && first[0] >= 'A' && first[0] <= 'Z'
+	if !isFHIRType && !strings.HasPrefix(first, "$") && first != "metadata" && first != "healthz" && first != "readyz" && first != "metrics" && first != ".well-known" && first != "cds-services" && first != "_history" && first != "openapi.json" {
+		tail = tail[1:]
+		if len(tail) == 0 {
+			if method == http.MethodPost {
+				return "bundle"
+			}
+			return "other"
+		}
+	}
+	if len(tail) == 1 && (tail[0] == "healthz" || tail[0] == "readyz" || tail[0] == "metrics") {
+		return "probe"
+	}
+	if tail[0] == "metadata" || tail[0] == "openapi.json" {
+		return "metadata"
+	}
+	if tail[0] == ".well-known" {
+		return "smart"
+	}
+	if tail[0] == "cds-services" {
+		return "cds"
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		if strings.HasPrefix(tail[i], "$") {
+			return classifyDollarOp(tail[i])
+		}
+	}
+	if slices.Contains(tail, "_history") {
+		return "history"
+	}
+	if method == http.MethodPost && tail[len(tail)-1] == "_search" {
+		return "search"
+	}
+	if method == http.MethodGet && len(tail) == 1 {
+		return "search"
+	}
+	if method == http.MethodGet || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete {
+		return "crud"
+	}
+	return "other"
+}
+
+func (m *serverMetrics) recordRequestWithOp(method, op string, status int, dur time.Duration) {
 	if m == nil {
 		return
+	}
+	if op == "" {
+		op = "other"
 	}
 	m.requestCountTotal.Add(1)
 	if micros := dur.Microseconds(); micros > 0 {
 		m.durationMicrosTotal.Add(uint64(micros))
 	}
-	key := method + ":" + strconv.Itoa(status)
+	statusKey := method + ":" + strconv.Itoa(status)
+	opStatusKey := method + "|" + op + "|" + statusClassLabel(status)
+	opHistKey := method + "|" + op
+
 	m.mu.Lock()
-	m.requestsByMethodStatus[key]++
+	m.requestsByMethodStatus[statusKey]++
+	if m.requestsByOpStatus == nil {
+		m.requestsByOpStatus = make(map[string]uint64)
+	}
+	m.requestsByOpStatus[opStatusKey]++
+	if op != "probe" {
+		if m.durationHistByOp == nil {
+			m.durationHistByOp = make(map[string]*durationHistogram)
+		}
+		h, ok := m.durationHistByOp[opHistKey]
+		if !ok {
+			h = &durationHistogram{}
+			m.durationHistByOp[opHistKey] = h
+		}
+		h.observe(dur.Seconds())
+	}
 	m.mu.Unlock()
 }
 
-// metricsMiddleware instruments HTTP requests with Prometheus-compatible request counters and durations.
+// metricsMiddleware instruments HTTP requests with Prometheus-compatible request counters, latency histograms, and in-flight concurrency.
 func (s *Server) metricsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		op := classifyMetricOperation(r.Method, r.URL.Path)
+		if s.metrics != nil && op != "probe" {
+			s.metrics.requestsInFlight.Add(1)
+			defer s.metrics.requestsInFlight.Add(-1)
+		}
 		start := time.Now()
 		mrw := &auditResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 		next.ServeHTTP(mrw, r)
 		if s.metrics != nil {
-			s.metrics.recordRequest(r.Method, mrw.statusCode, time.Since(start))
+			s.metrics.recordRequestWithOp(r.Method, op, mrw.statusCode, time.Since(start))
 		}
 	})
 }
@@ -133,6 +282,127 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+type durationHistogramSnapshot struct {
+	buckets    [12]uint64
+	sumSeconds float64
+	count      uint64
+}
+
+type dbPoolMetricSample struct {
+	role    string
+	backend string
+	stats   store.DBPoolStats
+}
+
+func unwrapBaseStore(v any) any {
+	for v != nil {
+		u, ok := v.(interface{ Unwrap() store.Store })
+		if !ok {
+			break
+		}
+		next := u.Unwrap()
+		if next == nil || any(next) == v {
+			break
+		}
+		v = next
+	}
+	return v
+}
+
+func storeBackendName(raw any) string {
+	if ab, ok := raw.(interface{ BackendName() string }); ok && !store.IsNil(raw) {
+		return ab.BackendName()
+	}
+	return string(store.BackendPostgres)
+}
+
+func (s *Server) resolveDBPoolSamples() []dbPoolMetricSample {
+	if s == nil {
+		return nil
+	}
+	var primRaw, anaRaw any
+	if hyb := s.hybridStore(); hyb != nil {
+		primRaw = unwrapBaseStore(hyb.Primary())
+		anaRaw = unwrapBaseStore(hyb.Replica())
+	} else {
+		primRaw = unwrapBaseStore(s.store)
+		anaRaw = unwrapBaseStore(s.analyticalStore)
+	}
+
+	var samples []dbPoolMetricSample
+	if primRaw != nil && !store.IsNil(primRaw) {
+		if dp, ok := primRaw.(store.DBStatsProvider); ok {
+			if st, active := dp.DBStats(); active {
+				samples = append(samples, dbPoolMetricSample{
+					role:    "primary",
+					backend: storeBackendName(primRaw),
+					stats:   st,
+				})
+			}
+		}
+	}
+	if anaRaw != nil && !store.IsNil(anaRaw) && any(anaRaw) != any(primRaw) {
+		if dp, ok := anaRaw.(store.DBStatsProvider); ok {
+			if st, active := dp.DBStats(); active {
+				samples = append(samples, dbPoolMetricSample{
+					role:    "analytics",
+					backend: storeBackendName(anaRaw),
+					stats:   st,
+				})
+			}
+		}
+	}
+	return samples
+}
+
+func writeGoRuntimeMetrics(b *strings.Builder) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	goroutines := runtime.NumGoroutine()
+
+	runtimeMetrics := []struct {
+		name  string
+		mtype string
+		help  string
+		val   string
+	}{
+		{"flint_go_goroutines", "gauge", "Current number of active goroutines.", strconv.Itoa(goroutines)},
+		{"flint_go_memstats_alloc_bytes", "gauge", "Number of bytes allocated and still in use.", strconv.FormatUint(ms.Alloc, 10)},
+		{"flint_go_memstats_heap_inuse_bytes", "gauge", "Number of bytes in in-use heap spans.", strconv.FormatUint(ms.HeapInuse, 10)},
+		{"flint_go_memstats_sys_bytes", "gauge", "Total bytes of memory obtained from the OS.", strconv.FormatUint(ms.Sys, 10)},
+		{"flint_go_gc_cycles_total", "counter", "Total number of completed garbage collection cycles.", strconv.FormatUint(uint64(ms.NumGC), 10)},
+		{"flint_go_gc_pause_seconds_total", "counter", "Cumulative garbage collection stop-the-world pause duration in seconds.", fmt.Sprintf("%.6f", float64(ms.PauseTotalNs)/1e9)},
+	}
+	for _, rm := range runtimeMetrics {
+		fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n%s %s\n", rm.name, rm.help, rm.name, rm.mtype, rm.name, rm.val)
+	}
+}
+
+func writeDBPoolMetrics(b *strings.Builder, samples []dbPoolMetricSample) {
+	if len(samples) == 0 {
+		return
+	}
+	specs := []struct {
+		name  string
+		mtype string
+		help  string
+		val   func(store.DBPoolStats) string
+	}{
+		{"flint_db_connections_max_open", "gauge", "Maximum number of open connections configured on the SQL pool.", func(st store.DBPoolStats) string { return strconv.Itoa(st.MaxOpenConnections) }},
+		{"flint_db_connections_open", "gauge", "Current number of established connections (in-use + idle).", func(st store.DBPoolStats) string { return strconv.Itoa(st.OpenConnections) }},
+		{"flint_db_connections_in_use", "gauge", "Current number of SQL connections currently in use.", func(st store.DBPoolStats) string { return strconv.Itoa(st.InUse) }},
+		{"flint_db_connections_idle", "gauge", "Current number of idle SQL connections in the pool.", func(st store.DBPoolStats) string { return strconv.Itoa(st.Idle) }},
+		{"flint_db_wait_count_total", "counter", "Total number of connections waited for on the SQL pool.", func(st store.DBPoolStats) string { return strconv.FormatInt(st.WaitCount, 10) }},
+		{"flint_db_wait_duration_seconds_total", "counter", "Total time blocked waiting for a new SQL connection in seconds.", func(st store.DBPoolStats) string { return fmt.Sprintf("%.6f", st.WaitDuration.Seconds()) }},
+	}
+	for _, sp := range specs {
+		fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n", sp.name, sp.help, sp.name, sp.mtype)
+		for _, sample := range samples {
+			fmt.Fprintf(b, "%s{role=%q,backend=%q} %s\n", sp.name, sample.role, sample.backend, sp.val(sample.stats))
+		}
+	}
+}
+
 // handleMetrics serves GET /metrics and GET /fhir/r4/{tenant}/metrics in Prometheus exposition format.
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	var b strings.Builder
@@ -153,18 +423,20 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprintf(&b, "flint_bulk_export_jobs_in_memory %d\n", inMemJobs)
 
 	var (
-		reqCount       uint64
-		durMicros      uint64
+		inFlight       int64
 		cdcPub         uint64
 		cdcErr         uint64
 		subDelivered   uint64
 		subDeliveryErr uint64
 		methodStatuses []string
 		countsByKey    map[string]uint64
+		opStatusKeys   []string
+		opStatusCounts map[string]uint64
+		histKeys       []string
+		histSnapshots  map[string]durationHistogramSnapshot
 	)
 	if s.metrics != nil {
-		reqCount = s.metrics.requestCountTotal.Load()
-		durMicros = s.metrics.durationMicrosTotal.Load()
+		inFlight = s.metrics.requestsInFlight.Load()
 		cdcPub = s.metrics.cdcPublishedTotal.Load()
 		cdcErr = s.metrics.cdcPublishErrorsTotal.Load()
 		subDelivered = s.metrics.subscriptionsDeliveredTotal.Load()
@@ -176,9 +448,29 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 			countsByKey[k] = v
 			methodStatuses = append(methodStatuses, k)
 		}
+		opStatusCounts = make(map[string]uint64, len(s.metrics.requestsByOpStatus))
+		for k, v := range s.metrics.requestsByOpStatus {
+			opStatusCounts[k] = v
+			opStatusKeys = append(opStatusKeys, k)
+		}
+		histSnapshots = make(map[string]durationHistogramSnapshot, len(s.metrics.durationHistByOp))
+		for k, h := range s.metrics.durationHistByOp {
+			histSnapshots[k] = durationHistogramSnapshot{
+				buckets:    h.buckets,
+				sumSeconds: h.sumSeconds,
+				count:      h.count,
+			}
+			histKeys = append(histKeys, k)
+		}
 		s.metrics.mu.Unlock()
 		sort.Strings(methodStatuses)
+		sort.Strings(opStatusKeys)
+		sort.Strings(histKeys)
 	}
+
+	b.WriteString("# HELP flint_http_requests_in_flight Current number of in-flight FHIR API HTTP requests.\n")
+	b.WriteString("# TYPE flint_http_requests_in_flight gauge\n")
+	fmt.Fprintf(&b, "flint_http_requests_in_flight %d\n", inFlight)
 
 	b.WriteString("# HELP flint_http_requests_total Total number of HTTP requests processed by method and status.\n")
 	b.WriteString("# TYPE flint_http_requests_total counter\n")
@@ -189,13 +481,34 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 
-	b.WriteString("# HELP flint_http_request_duration_seconds_sum Total time spent serving HTTP requests in seconds.\n")
-	b.WriteString("# TYPE flint_http_request_duration_seconds_sum counter\n")
-	fmt.Fprintf(&b, "flint_http_request_duration_seconds_sum %.6f\n", float64(durMicros)/1e6)
+	b.WriteString("# HELP flint_http_requests_by_operation_total Total number of HTTP requests processed by method, FHIR operation, and status class.\n")
+	b.WriteString("# TYPE flint_http_requests_by_operation_total counter\n")
+	for _, k := range opStatusKeys {
+		parts := strings.SplitN(k, "|", 3)
+		if len(parts) == 3 {
+			fmt.Fprintf(&b, "flint_http_requests_by_operation_total{method=%q,operation=%q,status_class=%q} %d\n", parts[0], parts[1], parts[2], opStatusCounts[k])
+		}
+	}
 
-	b.WriteString("# HELP flint_http_request_duration_seconds_count Total number of timed HTTP requests.\n")
-	b.WriteString("# TYPE flint_http_request_duration_seconds_count counter\n")
-	fmt.Fprintf(&b, "flint_http_request_duration_seconds_count %d\n", reqCount)
+	b.WriteString("# HELP flint_http_request_duration_seconds HTTP request latency distribution for FHIR API requests (excluding operational probes).\n")
+	b.WriteString("# TYPE flint_http_request_duration_seconds histogram\n")
+	for _, k := range histKeys {
+		parts := strings.SplitN(k, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		snap := histSnapshots[k]
+		var cumulative uint64
+		for bi, bound := range httpDurationBuckets {
+			cumulative += snap.buckets[bi]
+			le := strconv.FormatFloat(bound, 'g', -1, 64)
+			fmt.Fprintf(&b, "flint_http_request_duration_seconds_bucket{method=%q,operation=%q,le=%q} %d\n", parts[0], parts[1], le, cumulative)
+		}
+		cumulative += snap.buckets[len(httpDurationBuckets)]
+		fmt.Fprintf(&b, "flint_http_request_duration_seconds_bucket{method=%q,operation=%q,le=\"+Inf\"} %d\n", parts[0], parts[1], cumulative)
+		fmt.Fprintf(&b, "flint_http_request_duration_seconds_sum{method=%q,operation=%q} %.6f\n", parts[0], parts[1], snap.sumSeconds)
+		fmt.Fprintf(&b, "flint_http_request_duration_seconds_count{method=%q,operation=%q} %d\n", parts[0], parts[1], snap.count)
+	}
 
 	b.WriteString("# HELP flint_cdc_events_published_total Total number of FHIR CDC events published to AutoMQ.\n")
 	b.WriteString("# TYPE flint_cdc_events_published_total counter\n")
@@ -302,6 +615,9 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("# HELP flint_ccda_operations_errors_total Total number of C-CDA R2.1 import/export errors.\n")
 	b.WriteString("# TYPE flint_ccda_operations_errors_total counter\n")
 	fmt.Fprintf(&b, "flint_ccda_operations_errors_total %d\n", ccdaErr)
+
+	writeGoRuntimeMetrics(&b)
+	writeDBPoolMetrics(&b, s.resolveDBPoolSamples())
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

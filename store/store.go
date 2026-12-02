@@ -196,6 +196,22 @@ type AnalyticalStore interface {
 	EvaluateCohortCounts(ctx context.Context, tenantID string, resourceTypes []string) (map[string]int, error)
 }
 
+// DBPoolStats holds database connection pool statistics for Prometheus /metrics scraping.
+type DBPoolStats struct {
+	MaxOpenConnections int
+	OpenConnections    int
+	InUse              int
+	Idle               int
+	WaitCount          int64
+	WaitDuration       time.Duration
+}
+
+// DBStatsProvider is optionally implemented by SQL-backed stores to expose
+// connection pool statistics for Prometheus /metrics scraping.
+type DBStatsProvider interface {
+	DBStats() (DBPoolStats, bool)
+}
+
 // IsNil safely reports whether a Store or AnalyticalStore interface is nil or wraps a typed-nil pointer.
 func IsNil(v any) bool {
 	if v == nil {

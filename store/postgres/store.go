@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flint-fhir/flint/store"
 	"github.com/lib/pq"
 )
 
@@ -48,6 +49,22 @@ func (s *Store) Ping(ctx context.Context) error {
 		return nil
 	}
 	return s.db.PingContext(ctx)
+}
+
+// DBStats returns PostgreSQL connection pool statistics for Prometheus scraping.
+func (s *Store) DBStats() (store.DBPoolStats, bool) {
+	if s == nil || s.db == nil {
+		return store.DBPoolStats{}, false
+	}
+	st := s.db.Stats()
+	return store.DBPoolStats{
+		MaxOpenConnections: st.MaxOpenConnections,
+		OpenConnections:    st.OpenConnections,
+		InUse:              st.InUse,
+		Idle:               st.Idle,
+		WaitCount:          st.WaitCount,
+		WaitDuration:       st.WaitDuration,
+	}, true
 }
 
 // WriteResource writes a single resource in a single transaction:
