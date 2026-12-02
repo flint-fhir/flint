@@ -2,7 +2,7 @@
   "resourceType": "TestScript",
   "id": "ts-10-touchstone-fhir401-terminology-tx",
   "url": "http://flint.fhir.org/TestScript/ts-10-touchstone-fhir401-terminology-tx",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "name": "AEGISTouchstoneFHIR401TerminologyServices",
   "title": "AEGIS Touchstone FHIR4-0-1-Terminology: CodeSystem ($lookup, $validate-code, $batch-validate-code), ValueSet ($expand, $validate-code) & ConceptMap/$translate",
   "status": "active",
