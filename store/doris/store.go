@@ -190,6 +190,22 @@ func (s *Store) BackendName() string {
 	return string(store.BackendDoris)
 }
 
+// DBStats returns Apache Doris connection pool statistics for Prometheus scraping.
+func (s *Store) DBStats() (store.DBPoolStats, bool) {
+	if s == nil || s.db == nil {
+		return store.DBPoolStats{}, false
+	}
+	st := s.db.Stats()
+	return store.DBPoolStats{
+		MaxOpenConnections: st.MaxOpenConnections,
+		OpenConnections:    st.OpenConnections,
+		InUse:              st.InUse,
+		Idle:               st.Idle,
+		WaitCount:          st.WaitCount,
+		WaitDuration:       st.WaitDuration,
+	}, true
+}
+
 // GroupCommit returns the configured Doris group_commit mode.
 func (s *Store) GroupCommit() GroupCommitMode {
 	if s == nil || s.groupCommit == "" {
