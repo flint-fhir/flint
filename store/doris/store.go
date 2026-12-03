@@ -1688,7 +1688,29 @@ func matchTokenInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, raw
 			continue
 		}
 		if parts := strings.SplitN(item, "|", 2); len(parts) == 2 {
-			target := baseName + "=" + parts[0] + "|" + parts[1]
+			sys, code := parts[0], parts[1]
+			if sys != "" && code == "" {
+				prefix := baseName + "=" + sys + "|"
+				for _, ct := range row.CodeTokens {
+					if strings.HasPrefix(ct, prefix) {
+						matched = true
+						break
+					}
+				}
+				if !matched && idx != nil {
+					for _, t := range idx.Tokens {
+						if t.SpName == baseName && t.SpSystem == sys {
+							matched = true
+							break
+						}
+					}
+				}
+				if matched {
+					break
+				}
+				continue
+			}
+			target := baseName + "=" + sys + "|" + code
 			if slices.Contains(row.CodeTokens, target) {
 				matched = true
 				break

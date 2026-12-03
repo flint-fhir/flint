@@ -1247,3 +1247,290 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 	_, err = nodeB.ReadResourceWithMeta(ctx, "t-cov", "Observation", "obs-cov-1")
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }
+
+func TestDirectSQL_SearchPushdowns(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTestDorisSQLiteDB(t, "search_pushdowns")
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+	require.True(t, ds.DirectSQL())
+
+	pat1Proto, err := proto.Marshal(&patpb.Patient{Id: &dtpb.Id{Value: "pat-push-1"}})
+	require.NoError(t, err)
+	pat2Proto, err := proto.Marshal(&patpb.Patient{Id: &dtpb.Id{Value: "pat-push-2"}})
+	require.NoError(t, err)
+	obs1Proto, err := proto.Marshal(&obspb.Observation{Id: &dtpb.Id{Value: "obs-push-1"}})
+	require.NoError(t, err)
+	obs2Proto, err := proto.Marshal(&obspb.Observation{Id: &dtpb.Id{Value: "obs-push-2"}})
+	require.NoError(t, err)
+
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-push",
+		ResType:       "Patient",
+		ResID:         "pat-push-1",
+		CreateOnly:    true,
+		ResourceProto: pat1Proto,
+		SearchIndexes: &store.SearchIndexes{
+			Strings: []store.SpidxString{
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-1", SpName: "family", SpValue: "Nightingale"},
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-1", SpName: "given", SpValue: "Florence"},
+			},
+			Tokens: []store.SpidxToken{
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-1", SpName: "gender", SpSystem: "http://hl7.org/fhir/administrative-gender", SpValue: "female"},
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-1", SpName: "identifier:of-type", SpSystem: "http://terminology.hl7.org/CodeSystem/v2-0203|MR", SpValue: "MRN-1"},
+			},
+			URIs: []store.SpidxURI{
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-1", SpName: "_profile", SpValue: "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"},
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-1", SpName: "_profile", SpValue: "http://example.org/StructureDefinition/vip-patient"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-push",
+		ResType:       "Patient",
+		ResID:         "pat-push-2",
+		CreateOnly:    true,
+		ResourceProto: pat2Proto,
+		SearchIndexes: &store.SearchIndexes{
+			Strings: []store.SpidxString{
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-2", SpName: "family", SpValue: "Nightingale"},
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-2", SpName: "given", SpValue: "Clara"},
+			},
+			Tokens: []store.SpidxToken{
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-2", SpName: "gender", SpSystem: "http://hl7.org/fhir/administrative-gender", SpValue: "other"},
+			},
+			URIs: []store.SpidxURI{
+				{TenantID: "t-push", ResType: "Patient", ResID: "pat-push-2", SpName: "_profile", SpValue: "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	obs1Rec, err := ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-push",
+		ResType:       "Observation",
+		ResID:         "obs-push-1",
+		CreateOnly:    true,
+		ResourceProto: obs1Proto,
+		SearchIndexes: &store.SearchIndexes{
+			Tokens: []store.SpidxToken{
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-1", SpName: "code", SpSystem: "http://loinc.org", SpValue: "8867-4"},
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-1", SpName: "status", SpValue: "final"},
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-1", SpName: "category", SpSystem: "http://terminology.hl7.org/CodeSystem/observation-category", SpValue: "vital-signs"},
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-1", SpName: "category", SpSystem: "http://example.org/cat", SpValue: "triage"},
+			},
+			References: []store.SpidxReference{
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-1", SpName: "subject", TargetType: "Patient", TargetID: "pat-push-1"},
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-1", SpName: "performer", TargetType: "Practitioner", TargetID: "prac-1"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-push",
+		ResType:       "Observation",
+		ResID:         "obs-push-2",
+		CreateOnly:    true,
+		ResourceProto: obs2Proto,
+		SearchIndexes: &store.SearchIndexes{
+			Tokens: []store.SpidxToken{
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-2", SpName: "code", SpSystem: "http://snomed.info/sct", SpValue: "8867-4"},
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-2", SpName: "status", SpValue: "preliminary"},
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-2", SpName: "category", SpSystem: "http://terminology.hl7.org/CodeSystem/observation-category", SpValue: "vital-signs"},
+			},
+			References: []store.SpidxReference{
+				{TenantID: "t-push", ResType: "Observation", ResID: "obs-push-2", SpName: "subject", TargetType: "Patient", TargetID: "pat-push-1"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	lastSQL := func(prevLen int) (string, int) {
+		stmts := ds.ExecutedStatements()
+		require.Greater(t, len(stmts), prevLen)
+		return stmts[len(stmts)-1], len(stmts)
+	}
+	prevLen := len(ds.ExecutedStatements())
+
+	// 1. Bare token searches + enum upper/lower case
+	sr, err := ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		Tokens:   map[string]string{"code": "8867-4"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, sr.Total)
+	sqlStmt, prevLen := lastSQL(prevLen)
+	assert.Contains(t, sqlStmt, "array_contains(code_tokens, ?)")
+
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Patient",
+		Tokens:   map[string]string{"gender": "FEMALE"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sr.Total)
+	assert.Equal(t, "pat-push-1", sr.Matches[0].ResID)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.Contains(t, sqlStmt, "array_contains(code_tokens, ?)")
+
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		Tokens:   map[string]string{"status": "final"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sr.Total)
+	assert.Equal(t, "obs-push-1", sr.Matches[0].ResID)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.Contains(t, sqlStmt, "array_contains(code_tokens, ?)")
+
+	// 2. Repeated AND filters across TokenFilters, ReferenceFilters, URIFilters, StringFilters (:exact)
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		TokenFilters: map[string][]string{
+			"category": {"vital-signs", "triage"},
+		},
+		ReferenceFilters: map[string][]string{
+			"subject":   {"Patient/pat-push-1"},
+			"performer": {"Practitioner/prac-1"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sr.Total)
+	assert.Equal(t, "obs-push-1", sr.Matches[0].ResID)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.GreaterOrEqual(t, strings.Count(sqlStmt, "array_contains(code_tokens, ?)"), 2)
+	assert.GreaterOrEqual(t, strings.Count(sqlStmt, "array_contains(reference_tokens, ?)"), 2)
+
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Patient",
+		URIFilters: map[string][]string{
+			"_profile": {
+				"http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient",
+				"http://example.org/StructureDefinition/vip-patient",
+			},
+		},
+		StringFilters: map[string][]string{
+			"family:exact": {"Nightingale"},
+			"given:exact":  {"Florence"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sr.Total)
+	assert.Equal(t, "pat-push-1", sr.Matches[0].ResID)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.Equal(t, 2, strings.Count(sqlStmt, "array_contains(uri_tokens, ?)"))
+	assert.Equal(t, 2, strings.Count(sqlStmt, "array_contains(string_tokens, ?)"))
+
+	// 3. :of-type token pushdown
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Patient",
+		Tokens:   map[string]string{"identifier:of-type": "http://terminology.hl7.org/CodeSystem/v2-0203|MR|MRN-1"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sr.Total)
+	assert.Equal(t, "pat-push-1", sr.Matches[0].ResID)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.Contains(t, sqlStmt, "array_contains(code_tokens, ?)")
+
+	// 4. System-only token ("http://loinc.org|") and :not modifier (no false negatives)
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		Tokens:   map[string]string{"code": "http://loinc.org|"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sr.Total)
+	assert.Equal(t, "obs-push-1", sr.Matches[0].ResID)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.NotContains(t, sqlStmt, "array_contains(code_tokens, ?)")
+
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		Tokens:   map[string]string{"status:not": "preliminary"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sr.Total)
+	assert.Equal(t, "obs-push-1", sr.Matches[0].ResID)
+	_, prevLen = lastSQL(prevLen)
+
+	// 5. _lastUpdated SQL pushdown (ge, lt, day-precision eq, ne)
+	obsDay := obs1Rec.LastUpdated.UTC().Truncate(24 * time.Hour)
+	_, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		LastUpdated: []store.DateOp{
+			{Prefix: "ge", Value: obsDay},
+			{Prefix: "lt", Value: obsDay.Add(48 * time.Hour)},
+		},
+	})
+	require.NoError(t, err)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.Contains(t, sqlStmt, "last_updated >= ?")
+	assert.Contains(t, sqlStmt, "last_updated < ?")
+
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		LastUpdated: []store.DateOp{
+			{Prefix: "eq", Value: obsDay, High: obsDay.Add(24 * time.Hour)},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, sr.Total)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.Contains(t, sqlStmt, "(last_updated >= ? AND last_updated < ?)")
+
+	sr, err = ds.Search(ctx, store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		LastUpdated: []store.DateOp{
+			{Prefix: "ne", Value: obsDay, High: obsDay.Add(24 * time.Hour)},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, sr.Total)
+	sqlStmt, prevLen = lastSQL(prevLen)
+	assert.Contains(t, sqlStmt, "(last_updated < ? OR last_updated >= ?)")
+
+	// 6. Deterministic SQL ordering across repeated multi-filter calls
+	detParams := store.SearchParams{
+		TenantID: "t-push",
+		ResType:  "Observation",
+		TokenFilters: map[string][]string{
+			"status":   {"final"},
+			"code":     {"8867-4"},
+			"category": {"vital-signs"},
+		},
+		ReferenceFilters: map[string][]string{
+			"subject":   {"Patient/pat-push-1"},
+			"performer": {"Practitioner/prac-1"},
+		},
+	}
+	var baselineSQL string
+	for i := range 5 {
+		sr, err = ds.Search(ctx, detParams)
+		require.NoError(t, err)
+		assert.Equal(t, 1, sr.Total)
+		sqlStmt, prevLen = lastSQL(prevLen)
+		if i == 0 {
+			baselineSQL = sqlStmt
+		} else {
+			assert.Equal(t, baselineSQL, sqlStmt)
+		}
+	}
+}
