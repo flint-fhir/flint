@@ -2,6 +2,8 @@ package doris_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -345,23 +347,39 @@ func validateDorisCreateTableDDL(ddl string) error {
 }
 
 func TestDoris4xDDLHardConstraints(t *testing.T) {
-	opts := doris.SchemaOptions{ReplicationNum: 3}
+	opts := doris.SchemaOptions{
+		ReplicationNum:        3,
+		TenantBuckets:         8,
+		ColocateGroup:         "azra_patient_group",
+		GroupCommitIntervalMs: 200,
+	}
+
+	coreDDLs := doris.CoreResourceTableDDLsWithOptions(opts)
+	childSharedDDLs := doris.ChildAndSharedTableDDLsWithOptions(opts)
+	tenantDDLs := doris.TenantSchemaDDL(opts)
+	clusterDDLs := doris.ClusterSchemaDDL(opts)
+	allDDLs := doris.SchemaDDL()
+
+	assert.Len(t, coreDDLs, 29, "expected 29 typed core tables (24 patient-scoped + 5 directory)")
+	assert.Len(t, childSharedDDLs, 6, "expected 6 child/shared tables")
+	assert.Len(t, tenantDDLs, 37, "expected 37 tenant tables (29 core + 6 child/shared + 2 aux)")
+	assert.Len(t, clusterDDLs, 2, "expected 2 cluster tables")
+	assert.Len(t, allDDLs, 39, "expected 39 total tables in SchemaDDL()")
+
+	reForbiddenZeroBlob := regexp.MustCompile(`(?is)\b(?:resource_proto_hex|JSONB?|VARIANT|STRUCT)\b`)
 
 	var ddls []string
-	ddls = append(ddls, doris.SchemaDDL()...)
-	ddls = append(ddls, doris.TenantSchemaDDL(opts)...)
-	ddls = append(ddls, doris.ClusterSchemaDDL(opts)...)
-	ddls = append(ddls,
-		doris.GenerateResourceTableDDL(""),
-		doris.GenerateResourceTableDDL("Observation"),
-		doris.GenerateResourceTableDDL("Binary"),
-	)
+	ddls = append(ddls, allDDLs...)
+	ddls = append(ddls, tenantDDLs...)
+	ddls = append(ddls, clusterDDLs...)
 
 	qualifiedCount := 0
 	booleanColChecks := 0
+	colocatedPatientTables := 0
 	for i, ddl := range ddls {
 		require.NoError(t, validateDorisCreateTableDDL(ddl), "ddl[%d] failed Doris 4.x validation:\n%s", i, ddl)
 		assert.False(t, reDefaultUnquoted.MatchString(ddl), "ddl[%d] must not contain unquoted DEFAULT TRUE/FALSE:\n%s", i, ddl)
+		assert.False(t, reForbiddenZeroBlob.MatchString(ddl), "ddl[%d] must be 100%% zero-blob/zero-JSON/flat-scalar:\n%s", i, ddl)
 
 		if strings.Contains(strings.ToUpper(ddl), "BOOLEAN") {
 			booleanColChecks++
@@ -374,8 +392,42 @@ func TestDoris4xDDLHardConstraints(t *testing.T) {
 		qualifiedCount++
 	}
 
+	// Verify all 30 colocated tables in TenantSchemaDDL(opts) share uniform HASH(patient_id) contract.
+	for _, ddl := range tenantDDLs {
+		headLoc := reCreateTableHead.FindStringIndex(ddl)
+		require.NotNil(t, headLoc)
+		colsBody, colsCloseIdx, ok := extractBalancedBlock(ddl, headLoc[1]-1)
+		require.True(t, ok)
+		cols, _, err := parseDorisColumns(colsBody)
+		require.NoError(t, err)
+		tail := ddl[colsCloseIdx+1:]
+		props, err := parseDorisProperties(tail)
+		require.NoError(t, err)
+
+		if props["colocate_with"] == "azra_patient_group" {
+			colocatedPatientTables++
+			assert.Contains(t, ddl, "DISTRIBUTED BY HASH(patient_id) BUCKETS 8")
+			assert.Equal(t, "3", props["replication_num"])
+			assert.Equal(t, "200", props["group_commit_interval_ms"])
+			require.NotEmpty(t, cols)
+			assert.Equal(t, "patient_id", cols[0].name)
+			assert.Equal(t, "VARCHAR(64)", cols[0].colType)
+			assert.True(t, cols[0].notNull)
+		}
+	}
+	assert.Equal(t, 30, colocatedPatientTables, "expected 24 patient-scoped core + 2 hot child + 4 shared = 30 colocated tables")
 	assert.Equal(t, len(ddls), qualifiedCount)
 	assert.Greater(t, booleanColChecks, 0, "expected boolean columns across Doris schemas to be verified")
+
+	// Also verify generated Iceberg v2 DDL files are zero-blob / zero-JSON / zero-STRUCT.
+	for _, rel := range []string{
+		filepath.Join("..", "..", "gen", "doris", "proto", "flint", "doris", "v1", "core_tables_iceberg.sql"),
+		filepath.Join("..", "..", "gen", "doris", "proto", "flint", "doris", "v1", "child_and_shared_iceberg.sql"),
+	} {
+		raw, err := os.ReadFile(rel)
+		require.NoError(t, err, "read %s", rel)
+		assert.False(t, reForbiddenZeroBlob.MatchString(string(raw)), "iceberg DDL %s contains forbidden blob/JSON/STRUCT token", rel)
+	}
 }
 
 func TestDoris4xDDLValidatorRejectsKnownGotchas(t *testing.T) {

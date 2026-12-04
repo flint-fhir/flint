@@ -258,13 +258,16 @@ func (s *Server) handlePatientMatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload map[string]any
+	var templateProto []byte
 	if isProtoContentType(r) {
+		templateProto = append([]byte(nil), body...)
 		if m, pErr := s.protoToFHIRMapWithMeta("Parameters", body, 0, time.Time{}); pErr == nil && m != nil {
 			if rawParams, ok := m["parameter"].([]any); ok && len(rawParams) > 0 {
 				if firstMap, ok := rawParams[0].(map[string]any); ok {
 					if name, _ := firstMap["name"].(string); name != "" {
 						m["resourceType"] = "Parameters"
 						payload = m
+						templateProto = nil
 					}
 				}
 			}
@@ -345,28 +348,29 @@ func (s *Server) handlePatientMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var candIdentifiers []string
-	for _, idKey := range targetDemo.identifiers {
-		if idKey.code != "" {
-			candIdentifiers = append(candIdentifiers, idKey.code)
-		}
-	}
-	candParams := store.PatientMatchCandidateParams{
-		TenantID:    tenant,
-		Identifiers: candIdentifiers,
-		Families:    targetDemo.families,
-		Givens:      targetDemo.givens,
-		BirthDate:   targetDemo.birthDate,
-		Limit:       500,
-	}
-	if secCtx, ok := auth.FromContext(r.Context()); ok && auth.IsPatientRestricted(secCtx) {
-		candParams.RestrictedPatientID = cleanID(secCtx.GetPatientId())
+	restrictedPatID := ""
+	secCtx, hasSecCtx := auth.FromContext(r.Context())
+	if hasSecCtx && auth.IsPatientRestricted(secCtx) {
+		restrictedPatID = cleanID(secCtx.GetPatientId())
 	}
 
-	candidates, err := s.store.SearchPatientMatchCandidates(r.Context(), candParams)
+	rawCandidates, err := s.effectivePatientMatcher().MatchPatients(r.Context(), PatientMatchRequest{
+		TenantID:            tenant,
+		TemplatePatient:     templatePatient,
+		PatientProto:        templateProto,
+		OnlyCertainMatches:  onlyCertain,
+		Count:               maxCount,
+		RestrictedPatientID: restrictedPatID,
+	})
 	if err != nil {
-		s.logger.Error("patient $match search failed", "error", err, "tenant", tenant)
-		writeOperationOutcome(w, http.StatusInternalServerError, "exception", "failed to evaluate Patient/$match candidates")
+		s.logger.Error("patient $match failed", "error", err, "tenant", tenant)
+		statusCode := http.StatusInternalServerError
+		msg := "failed to evaluate Patient/$match candidates"
+		if errors.Is(err, ErrPatientMatcherUnavailable) {
+			statusCode = http.StatusBadGateway
+			msg = "external Patient/$match service unavailable"
+		}
+		writeOperationOutcome(w, statusCode, "exception", msg)
 		return
 	}
 
@@ -378,30 +382,78 @@ func (s *Server) handlePatientMatch(w http.ResponseWriter, r *http.Request) {
 		rec      store.SearchResult
 	}
 	var matches []scoredCandidate
+	seenID := make(map[string]bool, len(rawCandidates))
 
-	secCtx, hasSecCtx := auth.FromContext(r.Context())
-	for _, rec := range candidates {
-		if hasSecCtx && !s.resourceAllowedByGranularScope(secCtx, tenant, "Patient", rec.ResID, rec.ResourceProto) {
+	for _, c := range rawCandidates {
+		if onlyCertain && c.Score < 0.80 {
 			continue
 		}
-		candMap, err := s.protoToFHIRMapWithMeta("Patient", rec.ResourceProto, rec.ResVersion, rec.LastUpdated)
-		if err != nil {
+		if restrictedPatID != "" && c.PatientID != "" && c.PatientID != restrictedPatID {
 			continue
 		}
-		candDemo := extractPatientDemographics(candMap)
-		score := scorePatientCandidate(targetDemo, candDemo)
-		if score < 0.20 {
+
+		resID := strings.TrimPrefix(strings.TrimSpace(c.PatientID), "Patient/")
+		protoBytes := c.ResourceProto
+		resVersion := c.ResVersion
+		lastUpdated := c.LastUpdated
+
+		if len(protoBytes) == 0 {
+			if resID != "" {
+				rec, rErr := s.store.ReadResourceWithMeta(r.Context(), tenant, "Patient", resID)
+				if rErr != nil || rec == nil || rec.IsDeleted {
+					continue
+				}
+				protoBytes = rec.ResourceProto
+				resVersion = rec.ResVersion
+				lastUpdated = rec.LastUpdated
+			} else if c.APID != "" {
+				sr, sErr := s.store.Search(r.Context(), store.SearchParams{
+					TenantID: tenant,
+					ResType:  "Patient",
+					Tokens:   map[string]string{"identifier": "urn:azra:apid|" + c.APID},
+					Count:    1,
+				})
+				if sErr != nil || sr == nil || len(sr.Matches) == 0 {
+					continue
+				}
+				m0 := sr.Matches[0]
+				resID = m0.ResID
+				protoBytes = m0.ResourceProto
+				resVersion = m0.ResVersion
+				lastUpdated = m0.LastUpdated
+			}
+		}
+
+		if resID == "" || seenID[resID] || len(protoBytes) == 0 {
 			continue
 		}
-		if onlyCertain && score < 0.80 {
+		if restrictedPatID != "" && resID != restrictedPatID {
 			continue
+		}
+		if hasSecCtx && !s.resourceAllowedByGranularScope(secCtx, tenant, "Patient", resID, protoBytes) {
+			continue
+		}
+		candMap, mErr := s.protoToFHIRMapWithMeta("Patient", protoBytes, resVersion, lastUpdated)
+		if mErr != nil {
+			continue
+		}
+		seenID[resID] = true
+		grade := strings.TrimSpace(c.MatchGrade)
+		if grade == "" {
+			grade = matchGradeForScore(c.Score)
 		}
 		matches = append(matches, scoredCandidate{
-			id:       rec.ResID,
-			score:    score,
-			grade:    matchGradeForScore(score),
+			id:       resID,
+			score:    c.Score,
+			grade:    grade,
 			resource: candMap,
-			rec:      rec,
+			rec: store.SearchResult{
+				ResType:       "Patient",
+				ResID:         resID,
+				ResVersion:    resVersion,
+				LastUpdated:   lastUpdated,
+				ResourceProto: protoBytes,
+			},
 		})
 	}
 

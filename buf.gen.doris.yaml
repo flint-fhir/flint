@@ -1,0 +1,47 @@
+version: v2
+
+managed:
+  enabled: true
+  override:
+    - file_option: go_package
+      path: proto/proto2type/options.proto
+      value: github.com/flint-fhir/flint/gen/go/proto2type;proto2type
+
+plugins:
+  - local: protoc-gen-go
+    out: .
+    opt:
+      - module=github.com/flint-fhir/flint
+  - local: protoc-gen-proto2type
+    out: gen/go/dorisschema
+    opt:
+      - lang=go
+      - backend=doris
+      - doris_mode=go
+      - output_file=doris_tables.go
+      - go_package=github.com/flint-fhir/flint/gen/go/dorisschema;dorisschema
+      - domain=false
+  - local: protoc-gen-proto2type
+    out: gen/doris
+    opt:
+      - paths=source_relative
+      - lang=go
+      - backend=doris
+      - doris_mode=ddl
+      - domain=false
+  - local: protoc-gen-proto2type
+    out: gen/doris
+    opt:
+      - paths=source_relative
+      - lang=go
+      - backend=doris
+      - doris_mode=hcl
+      - domain=false
+
+inputs:
+  - directory: .
+    paths:
+      - proto/proto2type/options.proto
+      - proto/flint/doris/v1/common.proto
+      - proto/flint/doris/v1/core_tables.proto
+      - proto/flint/doris/v1/child_and_shared.proto

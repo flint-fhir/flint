@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flint-fhir/flint/gen/go/dorisschema"
 	"github.com/flint-fhir/flint/store"
 )
 
@@ -124,9 +125,72 @@ func WithWriteRetry(maxAttempts int, baseDelay time.Duration) Option {
 	}
 }
 
+// WithTenantBuckets configures the uniform bucket count for all azra_patient_group tables (default: 16).
+func WithTenantBuckets(n int) Option {
+	return func(s *Store) {
+		if n > 0 {
+			s.tenantBuckets = n
+		}
+	}
+}
+
+// WithColocateGroup configures the Apache Doris colocation group name (default: "azra_patient_group").
+func WithColocateGroup(group string) Option {
+	return func(s *Store) {
+		if trimmed := strings.TrimSpace(group); trimmed != "" {
+			s.colocateGroup = trimmed
+		}
+	}
+}
+
+// WithStorageVaultName configures the optional Doris cloud storage_vault_name table property.
+func WithStorageVaultName(vault string) Option {
+	return func(s *Store) {
+		if trimmed := strings.TrimSpace(vault); trimmed != "" {
+			s.storageVaultName = trimmed
+		}
+	}
+}
+
+// WithGroupCommitIntervalMs sets the optional Doris table property `group_commit_interval_ms`
+// (for example 200ms in AzraOne) on auto-provisioned tenant tables.
+func WithGroupCommitIntervalMs(ms int) Option {
+	return func(s *Store) {
+		if ms > 0 {
+			s.groupCommitIntervalMs = ms
+		}
+	}
+}
+
 type storedEntry struct {
-	row     DorisResourceRow
-	indexes *store.SearchIndexes
+	stub     rowStub
+	encoded  *EncodedResource
+	indexes  *store.SearchIndexes
+	rawProto []byte
+}
+
+func (e storedEntry) protoBytes() []byte {
+	if e.stub.isDeleted {
+		return nil
+	}
+	if len(e.rawProto) > 0 {
+		return append([]byte(nil), e.rawProto...)
+	}
+	if e.encoded != nil {
+		b, err := DecodeResourceFromDoris(
+			e.stub.resType,
+			e.encoded.CoreRow,
+			e.encoded.IndexRow,
+			e.encoded.ObsComponents,
+			e.encoded.PatientIdentifiers,
+			e.encoded.Extensions,
+			e.encoded.Elements,
+		)
+		if err == nil {
+			return b
+		}
+	}
+	return nil
 }
 
 // Store implements store.Store and store.AnalyticalStore on Apache Doris.
@@ -144,6 +208,10 @@ type Store struct {
 	tenantIsolation              TenantIsolationMode
 	autoProvision                bool
 	replicationNum               int
+	tenantBuckets                int
+	colocateGroup                string
+	storageVaultName             string
+	groupCommitIntervalMs        int
 	resourceLimits               ResourceLimits
 	rowLocker                    RowLocker
 	lockTTL                      time.Duration
@@ -180,7 +248,7 @@ var (
 	_ store.AnalyticalStore = (*Store)(nil)
 )
 
-// New creates a new Zero-JSON Apache Doris store.
+// New creates a new Zero-JSON, Zero-Blob Apache Doris store.
 func New(db *sql.DB, opts ...Option) *Store {
 	s := &Store{
 		db:                  db,
@@ -188,6 +256,8 @@ func New(db *sql.DB, opts ...Option) *Store {
 		groupCommit:         GroupCommitSync,
 		tenantIsolation:     TenantIsolationShared,
 		replicationNum:      1,
+		tenantBuckets:       DefaultTenantBuckets,
+		colocateGroup:       DefaultColocateGroup,
 		lockTTL:             defaultRowLockTTL,
 		directSQL:           db != nil,
 		writeMaxAttempts:    defaultWriteMaxAttempts,
@@ -349,7 +419,13 @@ func (s *Store) EnsureTenantDatabase(ctx context.Context, tenantID string) (stri
 	if err := s.execDorisSQL(ctx, createDBStmt); err != nil {
 		return "", fmt.Errorf("doris auto-provision database %s: %w", dbName, err)
 	}
-	for i, ddl := range TenantSchemaDDL(SchemaOptions{ReplicationNum: s.replicationNum}) {
+	for i, ddl := range TenantSchemaDDL(SchemaOptions{
+		ReplicationNum:        s.replicationNum,
+		TenantBuckets:         s.tenantBuckets,
+		ColocateGroup:         s.colocateGroup,
+		StorageVaultName:      s.storageVaultName,
+		GroupCommitIntervalMs: s.groupCommitIntervalMs,
+	}) {
 		qStmt, err := QualifyCreateTableDDL(ddl, dbName)
 		if err != nil {
 			return "", fmt.Errorf("doris auto-provision table[%d] in %s: %w", i, dbName, err)
@@ -488,57 +564,6 @@ func nullableTimeArg(t *time.Time) any {
 	return t.UTC()
 }
 
-func nullableFloat64Arg(f *float64) any {
-	if f == nil {
-		return nil
-	}
-	return *f
-}
-
-func buildDorisArrayLiteral(tokens []string) (string, []any) {
-	if len(tokens) == 0 {
-		return "[]", nil
-	}
-	ph := make([]string, len(tokens))
-	args := make([]any, len(tokens))
-	for i, tok := range tokens {
-		ph[i] = "?"
-		args[i] = tok
-	}
-	return "[" + strings.Join(ph, ", ") + "]", args
-}
-
-func buildInsertResourceSQL(tableRef string, rows []DorisResourceRow) (string, []any) {
-	tuples := make([]string, 0, len(rows))
-	args := make([]any, 0, len(rows)*17)
-	for _, row := range rows {
-		strExpr, strArgs := buildDorisArrayLiteral(row.StringTokens)
-		codeExpr, codeArgs := buildDorisArrayLiteral(row.CodeTokens)
-		refExpr, refArgs := buildDorisArrayLiteral(row.ReferenceTokens)
-		uriExpr, uriArgs := buildDorisArrayLiteral(row.URITokens)
-		tuples = append(tuples, fmt.Sprintf(
-			"(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, %s, %s, %s, %s)",
-			strExpr, codeExpr, refExpr, uriExpr,
-		))
-		args = append(args,
-			row.TenantID, row.ResType, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated,
-			row.IdempotencyKey, row.PatientID, row.EncounterID, row.PrimaryCodeSys, row.PrimaryCode,
-			nullableTimeArg(row.PrimaryDateLow), nullableTimeArg(row.PrimaryDateHigh),
-			nullableFloat64Arg(row.PrimaryQuantity), row.PrimaryUnitSys, row.PrimaryUnitCode,
-			row.ResourceProtoHex,
-		)
-		args = append(args, strArgs...)
-		args = append(args, codeArgs...)
-		args = append(args, refArgs...)
-		args = append(args, uriArgs...)
-	}
-	stmt := fmt.Sprintf(
-		"INSERT INTO %s (tenant_id, res_type, res_id, res_version, is_deleted, last_updated, idempotency_key, patient_id, encounter_id, primary_code_sys, primary_code, primary_date_low, primary_date_high, primary_quantity, primary_unit_sys, primary_unit_code, resource_proto_hex, string_tokens, code_tokens, reference_tokens, uri_tokens) VALUES %s",
-		tableRef, strings.Join(tuples, ", "),
-	)
-	return stmt, args
-}
-
 // Ping verifies connectivity to the underlying Apache Doris cluster.
 func (s *Store) Ping(ctx context.Context) error {
 	if s == nil || s.db == nil {
@@ -573,6 +598,24 @@ func (s *Store) WriteResourceWithMeta(ctx context.Context, input store.ResourceI
 	return s.writeUnlocked(ctx, input)
 }
 
+func (s *Store) resolveInMemoryCanonicalAPIDLocked(tenantID, resType, resID string, protoBytes []byte, idx *store.SearchIndexes) string {
+	if strings.EqualFold(resType, "Patient") {
+		apid := ExtractCanonicalAPID(protoBytes)
+		if apid == "" {
+			apid = resID
+		}
+		return apid
+	}
+	patRefID, _ := extractPrimaryRefs(resType, resID, idx, nil)
+	if patRefID == "" {
+		return ""
+	}
+	if patEntry, ok := s.resources[resKey(tenantID, "Patient", patRefID)]; ok && patEntry.stub.patientID != "" {
+		return patEntry.stub.patientID
+	}
+	return patRefID
+}
+
 func (s *Store) writeUnlocked(ctx context.Context, input store.ResourceInput) (*store.ResourceRecord, error) {
 	if s.DirectSQL() {
 		return s.writeUnlockedSQL(ctx, input, nil)
@@ -583,9 +626,15 @@ func (s *Store) writeUnlocked(ctx context.Context, input store.ResourceInput) (*
 	existing, exists := s.resources[key]
 	curVersion := 0
 	curDeleted := false
+	prevOrigin := ""
+	var prevPubGen int64
+	prevPatientID := ""
 	if exists {
-		curVersion = existing.row.ResVersion
-		curDeleted = existing.row.IsDeleted
+		curVersion = int(existing.stub.resVersion)
+		curDeleted = existing.stub.isDeleted
+		prevOrigin = existing.stub.originSourceRecordID
+		prevPubGen = existing.stub.publicationGeneration
+		prevPatientID = existing.stub.patientID
 	}
 
 	created := false
@@ -610,54 +659,46 @@ func (s *Store) writeUnlocked(ctx context.Context, input store.ResourceInput) (*
 
 	newVersion := curVersion + 1
 	now := time.Now().UTC()
-	row := ExtractRow(input, newVersion, now, false)
+	newPubGen := ComputePublicationGeneration(input.PublicationGeneration, prevPubGen, now)
+	canonicalAPID := s.resolveInMemoryCanonicalAPIDLocked(input.TenantID, input.ResType, input.ResID, input.ResourceProto, input.SearchIndexes)
+
+	enc, err := EncodeResourceToDoris(input, newVersion, now, false, "ACTIVE", canonicalAPID, prevOrigin, newPubGen)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	rawCopy := append([]byte(nil), input.ResourceProto...)
+	enc.RawProto = nil // never store raw proto blob on encoded entry
 	rec := store.ResourceRecord{
 		TenantID:      input.TenantID,
 		ResType:       input.ResType,
 		ResID:         input.ResID,
 		ResVersion:    newVersion,
 		LastUpdated:   now,
-		ResourceProto: append([]byte(nil), input.ResourceProto...),
+		ResourceProto: rawCopy,
 		IsDeleted:     false,
 		Created:       created,
 	}
 
 	s.resources[key] = storedEntry{
-		row:     row,
+		stub:    stubFromEncodedResource(enc),
+		encoded: enc,
 		indexes: cloneSearchIndexes(input.SearchIndexes),
 	}
 	s.history[key] = append(s.history[key], rec)
 	s.mu.Unlock()
 
-	resTbl, err := s.tenantTableRef(ctx, row.TenantID, "fhir_resource")
-	if err != nil {
-		return nil, err
-	}
-	histTbl, err := s.tenantTableRef(ctx, row.TenantID, "fhir_resource_history")
-	if err != nil {
-		return nil, err
-	}
-	upsertStmt, upsertArgs := buildInsertResourceSQL(resTbl, []DorisResourceRow{row})
-	if err := s.execDorisSQL(ctx, upsertStmt, upsertArgs...); err != nil {
-		return nil, fmt.Errorf("doris upsert resource: %w", err)
-	}
-
-	histStmt := fmt.Sprintf(`INSERT INTO %s (tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto_hex) VALUES (?, ?, ?, ?, ?, ?, ?)`, histTbl)
-	if err := s.execDorisSQL(ctx, histStmt,
-		row.TenantID, row.ResType, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated, row.ResourceProtoHex,
-	); err != nil {
-		return nil, fmt.Errorf("doris insert history: %w", err)
-	}
-
-	if coreTblName, ok := CoreResourceTableName(row.ResType); ok {
-		coreTbl, err := s.tenantTableRef(ctx, row.TenantID, coreTblName)
-		if err != nil {
-			return nil, err
+	if s.db != nil {
+		if exists && !curDeleted {
+			_ = s.archiveCoreStubToElementsSQL(ctx, input.TenantID, existing.stub, newPubGen)
 		}
-		if coreStmt, coreArgs, ok := ProjectCoreResourceUpsertSQLQualified(coreTbl, row); ok {
-			if err := s.execDorisSQL(ctx, coreStmt, coreArgs...); err != nil {
-				return nil, fmt.Errorf("doris project core resource %s: %w", row.ResType, err)
+		if prevPatientID != "" && prevPatientID != enc.PatientID && strings.EqualFold(input.ResType, "Patient") {
+			if err := s.persistPatientAPIDTombstoneSQL(ctx, input.TenantID, prevPatientID, input.ResID, prevOrigin, int32(newVersion), now, newPubGen); err != nil {
+				return nil, err
 			}
+		}
+		if err := s.flushEncodedBatchSQL(ctx, input.TenantID, []*EncodedResource{enc}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -700,19 +741,31 @@ func (s *Store) WriteBatch(ctx context.Context, inputs []store.ResourceInput) er
 	}
 
 	now := time.Now().UTC()
-	rows := make([]DorisResourceRow, 0, len(inputs))
+	encoded := make([]*EncodedResource, 0, len(inputs))
 
 	s.mu.Lock()
 	for _, input := range inputs {
 		key := resKey(input.TenantID, input.ResType, input.ResID)
 		existing, exists := s.resources[key]
 		curVersion := 0
+		prevOrigin := ""
+		var prevPubGen int64
 		if exists {
-			curVersion = existing.row.ResVersion
+			curVersion = int(existing.stub.resVersion)
+			prevOrigin = existing.stub.originSourceRecordID
+			prevPubGen = existing.stub.publicationGeneration
 		}
-		created := !exists || existing.row.IsDeleted
+		created := !exists || existing.stub.isDeleted
 		newVersion := curVersion + 1
-		row := ExtractRow(input, newVersion, now, false)
+		newPubGen := ComputePublicationGeneration(input.PublicationGeneration, prevPubGen, now)
+		canonicalAPID := s.resolveInMemoryCanonicalAPIDLocked(input.TenantID, input.ResType, input.ResID, input.ResourceProto, input.SearchIndexes)
+
+		enc, err := EncodeResourceToDoris(input, newVersion, now, false, "ACTIVE", canonicalAPID, prevOrigin, newPubGen)
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		enc.RawProto = nil
 		rec := store.ResourceRecord{
 			TenantID:      input.TenantID,
 			ResType:       input.ResType,
@@ -724,94 +777,18 @@ func (s *Store) WriteBatch(ctx context.Context, inputs []store.ResourceInput) er
 			Created:       created,
 		}
 		s.resources[key] = storedEntry{
-			row:     row,
+			stub:    stubFromEncodedResource(enc),
+			encoded: enc,
 			indexes: cloneSearchIndexes(input.SearchIndexes),
 		}
 		s.history[key] = append(s.history[key], rec)
-		rows = append(rows, row)
+		encoded = append(encoded, enc)
 	}
 	s.mu.Unlock()
 
-	resTbl, err := s.tenantTableRef(ctx, inputs[0].TenantID, "fhir_resource")
-	if err != nil {
-		return err
+	if s.db != nil {
+		return s.flushEncodedBatchSQL(ctx, inputs[0].TenantID, encoded)
 	}
-	histTbl, err := s.tenantTableRef(ctx, inputs[0].TenantID, "fhir_resource_history")
-	if err != nil {
-		return err
-	}
-	return s.flushBatchSQL(ctx, inputs[0].TenantID, resTbl, histTbl, rows)
-}
-
-func (s *Store) flushBatchSQL(ctx context.Context, tenantID, resTbl, histTbl string, rows []DorisResourceRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	coreByTbl := make(map[string][]DorisResourceRow)
-	var coreOrder []string
-	for _, row := range rows {
-		if tbl, ok := CoreResourceTableName(row.ResType); ok {
-			if _, seen := coreByTbl[tbl]; !seen {
-				coreOrder = append(coreOrder, tbl)
-			}
-			coreByTbl[tbl] = append(coreByTbl[tbl], row)
-		}
-	}
-	slices.Sort(coreOrder)
-
-	for start := 0; start < len(rows); start += dorisInsertBatchChunkSize {
-		chunk := rows[start:min(start+dorisInsertBatchChunkSize, len(rows))]
-		batchUpsertStmt, resArgs := buildInsertResourceSQL(resTbl, chunk)
-		if err := s.execDorisSQL(ctx, batchUpsertStmt, resArgs...); err != nil {
-			return fmt.Errorf("doris batch upsert resource: %w", err)
-		}
-
-		histTuples := make([]string, 0, len(chunk))
-		histArgs := make([]any, 0, len(chunk)*7)
-		for _, row := range chunk {
-			histTuples = append(histTuples, "(?, ?, ?, ?, ?, ?, ?)")
-			histArgs = append(histArgs,
-				row.TenantID, row.ResType, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated, row.ResourceProtoHex,
-			)
-		}
-		batchHistStmt := fmt.Sprintf(
-			"INSERT INTO %s (tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto_hex) VALUES %s",
-			histTbl, strings.Join(histTuples, ", "),
-		)
-		if err := s.execDorisSQL(ctx, batchHistStmt, histArgs...); err != nil {
-			return fmt.Errorf("doris batch insert history: %w", err)
-		}
-	}
-
-	for _, tbl := range coreOrder {
-		tblRows := coreByTbl[tbl]
-		coreTbl, err := s.tenantTableRef(ctx, tenantID, tbl)
-		if err != nil {
-			return err
-		}
-		for start := 0; start < len(tblRows); start += dorisInsertBatchChunkSize {
-			chunk := tblRows[start:min(start+dorisInsertBatchChunkSize, len(tblRows))]
-			coreTuples := make([]string, 0, len(chunk))
-			coreArgs := make([]any, 0, len(chunk)*14)
-			for _, row := range chunk {
-				coreTuples = append(coreTuples, "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-				coreArgs = append(coreArgs,
-					row.TenantID, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated,
-					row.PatientID, row.EncounterID, row.PrimaryCodeSys, row.PrimaryCode,
-					nullableTimeArg(row.PrimaryDateLow), nullableTimeArg(row.PrimaryDateHigh),
-					nullableFloat64Arg(row.PrimaryQuantity), row.PrimaryUnitSys, row.PrimaryUnitCode,
-				)
-			}
-			coreStmt := fmt.Sprintf(
-				"INSERT INTO %s (tenant_id, res_id, res_version, is_deleted, last_updated, patient_id, encounter_id, code_system, code, effective_start, effective_end, value_quantity, value_unit_sys, value_unit_code) VALUES %s",
-				coreTbl, strings.Join(coreTuples, ", "),
-			)
-			if err := s.execDorisSQL(ctx, coreStmt, coreArgs...); err != nil {
-				return fmt.Errorf("doris batch project core resource %s: %w", tbl, err)
-			}
-		}
-	}
-
 	return nil
 }
 
@@ -1020,33 +997,38 @@ func (s *Store) ExecuteTransactionBundle(ctx context.Context, ops []store.Bundle
 		s.mu.Unlock()
 
 		for k, cur := range currentResources {
-			resTbl, _ := s.tenantTableRef(ctx, cur.row.TenantID, "fhir_resource")
-			histTbl, _ := s.tenantTableRef(ctx, cur.row.TenantID, "fhir_resource_history")
-			prev, hadPrev := snapResources[k]
-			if !hadPrev {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, resTbl), cur.row.TenantID, cur.row.ResType, cur.row.ResID)
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), cur.row.TenantID, cur.row.ResType, cur.row.ResID)
-				if tbl, ok := CoreResourceTableName(cur.row.ResType); ok {
-					coreTbl, _ := s.tenantTableRef(ctx, cur.row.TenantID, tbl)
-					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, coreTbl), cur.row.TenantID, cur.row.ResID)
-				}
+			if cur.stub.tenantID == "" {
 				continue
 			}
-			if cur.row.ResVersion != prev.row.ResVersion || cur.row.IsDeleted != prev.row.IsDeleted {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, histTbl), prev.row.TenantID, prev.row.ResType, prev.row.ResID, prev.row.ResVersion)
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, resTbl), prev.row.TenantID, prev.row.ResType, prev.row.ResID)
-				upsertStmt, upsertArgs := buildInsertResourceSQL(resTbl, []DorisResourceRow{prev.row})
-				_ = s.execDorisSQL(ctx, upsertStmt, upsertArgs...)
-				if tbl, ok := CoreResourceTableName(prev.row.ResType); ok {
-					coreTbl, _ := s.tenantTableRef(ctx, prev.row.TenantID, tbl)
-					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, coreTbl), prev.row.TenantID, prev.row.ResID)
-					if prev.row.IsDeleted {
-						if coreDelStmt, coreDelArgs, ok := ProjectCoreResourceDeleteSQLQualified(coreTbl, prev.row.TenantID, prev.row.ResType, prev.row.ResID, prev.row.ResVersion, prev.row.LastUpdated); ok {
-							_ = s.execDorisSQL(ctx, coreDelStmt, coreDelArgs...)
-						}
-					} else if coreStmt, coreArgs, ok := ProjectCoreResourceUpsertSQLQualified(coreTbl, prev.row); ok {
-						_ = s.execDorisSQL(ctx, coreStmt, coreArgs...)
-					}
+			histTbl, _ := s.tenantTableRef(ctx, cur.stub.tenantID, "fhir_resource_history")
+			extTbl, _ := s.tenantTableRef(ctx, cur.stub.tenantID, "fhir_extension")
+			elemTbl, _ := s.tenantTableRef(ctx, cur.stub.tenantID, "fhir_resource_element")
+			primTblName, isCore := ResolveTableForResourceType(cur.stub.resType)
+			primTbl, _ := s.tenantTableRef(ctx, cur.stub.tenantID, primTblName)
+
+			prev, hadPrev := snapResources[k]
+			if !hadPrev {
+				if isCore {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), cur.stub.tenantID, cur.stub.resID)
+				} else {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), cur.stub.tenantID, cur.stub.resType, cur.stub.resID)
+				}
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), cur.stub.tenantID, cur.stub.resType, cur.stub.resID)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl), cur.stub.tenantID, cur.stub.resType, cur.stub.resID)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl), cur.stub.tenantID, cur.stub.resType, cur.stub.resID)
+				continue
+			}
+			if cur.stub.resVersion != prev.stub.resVersion || cur.stub.isDeleted != prev.stub.isDeleted {
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, histTbl), prev.stub.tenantID, prev.stub.resType, prev.stub.resID, prev.stub.resVersion)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, extTbl), prev.stub.tenantID, prev.stub.resType, prev.stub.resID, prev.stub.resVersion)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, elemTbl), prev.stub.tenantID, prev.stub.resType, prev.stub.resID, prev.stub.resVersion)
+				if isCore {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), prev.stub.tenantID, prev.stub.resID)
+				} else {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), prev.stub.tenantID, prev.stub.resType, prev.stub.resID)
+				}
+				if prev.encoded != nil {
+					_ = s.flushEncodedBatchSQL(ctx, prev.stub.tenantID, []*EncodedResource{prev.encoded})
 				}
 			}
 		}
@@ -1206,13 +1188,13 @@ func (s *Store) ReadResourceWithMeta(ctx context.Context, tenantID, resType, res
 		return nil, sql.ErrNoRows
 	}
 	rec := &store.ResourceRecord{
-		TenantID:      entry.row.TenantID,
-		ResType:       entry.row.ResType,
-		ResID:         entry.row.ResID,
-		ResVersion:    entry.row.ResVersion,
-		LastUpdated:   entry.row.LastUpdated,
-		ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
-		IsDeleted:     entry.row.IsDeleted,
+		TenantID:      entry.stub.tenantID,
+		ResType:       entry.stub.resType,
+		ResID:         entry.stub.resID,
+		ResVersion:    int(entry.stub.resVersion),
+		LastUpdated:   entry.stub.lastUpdated,
+		ResourceProto: entry.protoBytes(),
+		IsDeleted:     entry.stub.isDeleted,
 	}
 	if rec.IsDeleted {
 		return rec, store.ErrResourceDeleted
@@ -1355,32 +1337,44 @@ func (s *Store) deleteUnlocked(ctx context.Context, tenantID, resType, resID str
 		}
 		return nil, sql.ErrNoRows
 	}
-	if expectedVersion > 0 && (existing.row.IsDeleted || existing.row.ResVersion != expectedVersion) {
+	if expectedVersion > 0 && (existing.stub.isDeleted || int(existing.stub.resVersion) != expectedVersion) {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("%w: expected version %d, current version %d", store.ErrVersionConflict, expectedVersion, existing.row.ResVersion)
+		return nil, fmt.Errorf("%w: expected version %d, current version %d", store.ErrVersionConflict, expectedVersion, existing.stub.resVersion)
 	}
-	if existing.row.IsDeleted {
+	if existing.stub.isDeleted {
 		rec := store.ResourceRecord{
 			TenantID:    tenantID,
 			ResType:     resType,
 			ResID:       resID,
-			ResVersion:  existing.row.ResVersion,
-			LastUpdated: existing.row.LastUpdated,
+			ResVersion:  int(existing.stub.resVersion),
+			LastUpdated: existing.stub.lastUpdated,
 			IsDeleted:   true,
 		}
 		s.mu.Unlock()
 		return &rec, nil
 	}
 
-	newVersion := existing.row.ResVersion + 1
+	newVersion := int(existing.stub.resVersion) + 1
 	now := time.Now().UTC()
-	tombstoneRow := DorisResourceRow{
-		TenantID:    tenantID,
-		ResType:     resType,
-		ResID:       resID,
-		ResVersion:  newVersion,
-		IsDeleted:   true,
-		LastUpdated: now,
+	newPubGen := ComputePublicationGeneration(0, existing.stub.publicationGeneration, now)
+	tombEnc, err := EncodeResourceToDoris(
+		store.ResourceInput{
+			TenantID:             tenantID,
+			ResType:              resType,
+			ResID:                resID,
+			OriginSourceRecordID: existing.stub.originSourceRecordID,
+		},
+		newVersion,
+		now,
+		true,
+		"DELETED",
+		existing.stub.patientID,
+		existing.stub.originSourceRecordID,
+		newPubGen,
+	)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
 	}
 	tombstoneRec := store.ResourceRecord{
 		TenantID:    tenantID,
@@ -1390,35 +1384,17 @@ func (s *Store) deleteUnlocked(ctx context.Context, tenantID, resType, resID str
 		LastUpdated: now,
 		IsDeleted:   true,
 	}
-	s.resources[key] = storedEntry{row: tombstoneRow}
+	s.resources[key] = storedEntry{
+		stub:    stubFromEncodedResource(tombEnc),
+		encoded: tombEnc,
+	}
 	s.history[key] = append(s.history[key], tombstoneRec)
 	s.mu.Unlock()
 
-	resTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_resource")
-	if err != nil {
-		return nil, err
-	}
-	histTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_resource_history")
-	if err != nil {
-		return nil, err
-	}
-	delStmt, delArgs := buildInsertResourceSQL(resTbl, []DorisResourceRow{tombstoneRow})
-	if err := s.execDorisSQL(ctx, delStmt, delArgs...); err != nil {
-		return nil, fmt.Errorf("doris tombstone upsert: %w", err)
-	}
-	histDelStmt := fmt.Sprintf(`INSERT INTO %s (tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto_hex) VALUES (?, ?, ?, ?, TRUE, ?, '')`, histTbl)
-	if err := s.execDorisSQL(ctx, histDelStmt, tenantID, resType, resID, newVersion, now); err != nil {
-		return nil, fmt.Errorf("doris tombstone history: %w", err)
-	}
-	if coreTblName, ok := CoreResourceTableName(resType); ok {
-		coreTbl, err := s.tenantTableRef(ctx, tenantID, coreTblName)
-		if err != nil {
-			return nil, err
-		}
-		if coreDelStmt, coreDelArgs, ok := ProjectCoreResourceDeleteSQLQualified(coreTbl, tenantID, resType, resID, newVersion, now); ok {
-			if err := s.execDorisSQL(ctx, coreDelStmt, coreDelArgs...); err != nil {
-				return nil, fmt.Errorf("doris tombstone core %s: %w", resType, err)
-			}
+	if s.db != nil {
+		_ = s.archiveCoreStubToElementsSQL(ctx, tenantID, existing.stub, newPubGen)
+		if err := s.flushEncodedBatchSQL(ctx, tenantID, []*EncodedResource{tombEnc}); err != nil {
+			return nil, fmt.Errorf("doris tombstone upsert: %w", err)
 		}
 	}
 
@@ -1444,34 +1420,46 @@ func (s *Store) Reindex(ctx context.Context, params store.ReindexParams) (*store
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted {
 			continue
 		}
-		if params.ResType != "" && entry.row.ResType != params.ResType {
+		if params.ResType != "" && entry.stub.resType != params.ResType {
 			continue
 		}
-		if params.ResID != "" && entry.row.ResID != params.ResID {
+		if params.ResID != "" && entry.stub.resID != params.ResID {
 			continue
 		}
-		extractor := params.Extractors[entry.row.ResType]
+		extractor := params.Extractors[entry.stub.resType]
 		if extractor == nil {
 			continue
 		}
-		idx, err := extractor(params.TenantID, entry.row.ResID, entry.row.ResourceProto)
+		protoBytes := entry.protoBytes()
+		idx, err := extractor(params.TenantID, entry.stub.resID, protoBytes)
 		if err != nil {
 			return nil, err
 		}
+		now := time.Now().UTC()
+		newPubGen := ComputePublicationGeneration(0, entry.stub.publicationGeneration, now)
+		canonicalAPID := s.resolveInMemoryCanonicalAPIDLocked(params.TenantID, entry.stub.resType, entry.stub.resID, protoBytes, idx)
+		enc, err := EncodeResourceToDoris(store.ResourceInput{
+			TenantID:             params.TenantID,
+			ResType:              entry.stub.resType,
+			ResID:                entry.stub.resID,
+			IdempotencyKey:       entry.stub.idempotencyKey,
+			OriginSourceRecordID: entry.stub.originSourceRecordID,
+			ResourceProto:        protoBytes,
+			SearchIndexes:        idx,
+		}, int(entry.stub.resVersion), entry.stub.lastUpdated, false, "ACTIVE", canonicalAPID, entry.stub.originSourceRecordID, newPubGen)
+		if err != nil {
+			return nil, err
+		}
+		enc.RawProto = nil
+		entry.stub = stubFromEncodedResource(enc)
+		entry.encoded = enc
 		entry.indexes = idx
-		entry.row = ExtractRow(store.ResourceInput{
-			TenantID:      params.TenantID,
-			ResType:       entry.row.ResType,
-			ResID:         entry.row.ResID,
-			ResourceProto: entry.row.ResourceProto,
-			SearchIndexes: idx,
-		}, entry.row.ResVersion, entry.row.LastUpdated, false)
 		s.resources[k] = entry
 		out.ReindexedResources++
-		out.ByResourceType[entry.row.ResType]++
+		out.ByResourceType[entry.stub.resType]++
 	}
 	return out, nil
 }
@@ -1491,11 +1479,11 @@ func (s *Store) Search(ctx context.Context, params store.SearchParams) (*store.S
 			continue
 		}
 		matches = append(matches, store.SearchResult{
-			ResType:       entry.row.ResType,
-			ResID:         entry.row.ResID,
-			ResVersion:    entry.row.ResVersion,
-			LastUpdated:   entry.row.LastUpdated,
-			ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+			ResType:       entry.stub.resType,
+			ResID:         entry.stub.resID,
+			ResVersion:    int(entry.stub.resVersion),
+			LastUpdated:   entry.stub.lastUpdated,
+			ResourceProto: entry.protoBytes(),
 		})
 	}
 	store.SortSearchResults(params.TenantID, matches, params.Sort, s.lookupIndexedViewLocked)
@@ -1546,32 +1534,32 @@ func (s *Store) Search(ctx context.Context, params store.SearchParams) (*store.S
 
 func toIndexedView(entry storedEntry) store.IndexedResourceView {
 	return store.IndexedResourceView{
-		TenantID:      entry.row.TenantID,
-		ResType:       entry.row.ResType,
-		ResID:         entry.row.ResID,
-		ResVersion:    entry.row.ResVersion,
-		LastUpdated:   entry.row.LastUpdated,
-		PatientID:     entry.row.PatientID,
-		EncounterID:   entry.row.EncounterID,
-		ResourceProto: entry.row.ResourceProto,
+		TenantID:      entry.stub.tenantID,
+		ResType:       entry.stub.resType,
+		ResID:         entry.stub.resID,
+		ResVersion:    int(entry.stub.resVersion),
+		LastUpdated:   entry.stub.lastUpdated,
+		PatientID:     entry.stub.patientID,
+		EncounterID:   entry.stub.encounterID,
+		ResourceProto: entry.protoBytes(),
 		Indexes:       entry.indexes,
 	}
 }
 
 func (s *Store) lookupIndexedViewLocked(tenantID, resType, resID string) (store.IndexedResourceView, bool) {
 	if resType != "" {
-		if entry, ok := s.resources[resKey(tenantID, resType, resID)]; ok && !entry.row.IsDeleted {
+		if entry, ok := s.resources[resKey(tenantID, resType, resID)]; ok && !entry.stub.isDeleted {
 			return toIndexedView(entry), true
 		}
 		for _, entry := range s.resources {
-			if entry.row.TenantID == tenantID && !entry.row.IsDeleted && entry.row.ResID == resID && strings.EqualFold(entry.row.ResType, resType) {
+			if entry.stub.tenantID == tenantID && !entry.stub.isDeleted && entry.stub.resID == resID && strings.EqualFold(entry.stub.resType, resType) {
 				return toIndexedView(entry), true
 			}
 		}
 		return store.IndexedResourceView{}, false
 	}
 	for _, entry := range s.resources {
-		if entry.row.TenantID == tenantID && !entry.row.IsDeleted && entry.row.ResID == resID {
+		if entry.stub.tenantID == tenantID && !entry.stub.isDeleted && entry.stub.resID == resID {
 			return toIndexedView(entry), true
 		}
 	}
@@ -1581,7 +1569,7 @@ func (s *Store) lookupIndexedViewLocked(tenantID, resType, resID string) (store.
 func (s *Store) listTenantViewsLocked(tenantID string) []store.IndexedResourceView {
 	out := make([]store.IndexedResourceView, 0, len(s.resources))
 	for _, entry := range s.resources {
-		if entry.row.TenantID == tenantID && !entry.row.IsDeleted {
+		if entry.stub.tenantID == tenantID && !entry.stub.isDeleted {
 			out = append(out, toIndexedView(entry))
 		}
 	}
@@ -1597,44 +1585,44 @@ func (s *Store) appendIncludeByTargetLocked(tenantID, targetType, targetID strin
 		if seen[key] {
 			return
 		}
-		if entry, ok := s.resources[key]; ok && !entry.row.IsDeleted {
+		if entry, ok := s.resources[key]; ok && !entry.stub.isDeleted {
 			seen[key] = true
 			*includes = append(*includes, store.SearchResult{
-				ResType:       entry.row.ResType,
-				ResID:         entry.row.ResID,
-				ResVersion:    entry.row.ResVersion,
-				LastUpdated:   entry.row.LastUpdated,
-				ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+				ResType:       entry.stub.resType,
+				ResID:         entry.stub.resID,
+				ResVersion:    int(entry.stub.resVersion),
+				LastUpdated:   entry.stub.lastUpdated,
+				ResourceProto: entry.protoBytes(),
 			})
 		}
 		return
 	}
 	for key, entry := range s.resources {
-		if entry.row.TenantID == tenantID && !entry.row.IsDeleted && entry.row.ResID == targetID && !seen[key] {
+		if entry.stub.tenantID == tenantID && !entry.stub.isDeleted && entry.stub.resID == targetID && !seen[key] {
 			seen[key] = true
 			*includes = append(*includes, store.SearchResult{
-				ResType:       entry.row.ResType,
-				ResID:         entry.row.ResID,
-				ResVersion:    entry.row.ResVersion,
-				LastUpdated:   entry.row.LastUpdated,
-				ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+				ResType:       entry.stub.resType,
+				ResID:         entry.stub.resID,
+				ResVersion:    int(entry.stub.resVersion),
+				LastUpdated:   entry.stub.lastUpdated,
+				ResourceProto: entry.protoBytes(),
 			})
 		}
 	}
 }
 
 func (s *Store) matchesSearchParams(entry storedEntry, params store.SearchParams) bool {
-	row := entry.row
-	if row.TenantID != params.TenantID || row.IsDeleted {
+	stub := entry.stub
+	if stub.tenantID != params.TenantID || stub.isDeleted {
 		return false
 	}
-	if params.ResType != "" && !strings.EqualFold(row.ResType, params.ResType) {
+	if params.ResType != "" && !strings.EqualFold(stub.resType, params.ResType) {
 		return false
 	}
 	if len(params.ResTypes) > 0 {
 		found := false
 		for _, rt := range params.ResTypes {
-			if strings.EqualFold(row.ResType, rt) {
+			if strings.EqualFold(stub.resType, rt) {
 				found = true
 				break
 			}
@@ -1650,7 +1638,7 @@ func (s *Store) matchesSearchParams(entry storedEntry, params store.SearchParams
 			if slash := strings.LastIndexByte(cleaned, '/'); slash != -1 {
 				cleaned = cleaned[slash+1:]
 			}
-			if cleaned == row.ResID {
+			if cleaned == stub.resID {
 				matchedID = true
 				break
 			}
@@ -1661,49 +1649,49 @@ func (s *Store) matchesSearchParams(entry storedEntry, params store.SearchParams
 	}
 
 	for spName, val := range params.Tokens {
-		if !matchTokenInRow(row, entry.indexes, spName, val) {
+		if !matchTokenInStub(stub, entry.indexes, spName, val) {
 			return false
 		}
 	}
 	for spName, vals := range params.TokenFilters {
 		for _, v := range vals {
-			if !matchTokenInRow(row, entry.indexes, spName, v) {
+			if !matchTokenInStub(stub, entry.indexes, spName, v) {
 				return false
 			}
 		}
 	}
 	for spName, ref := range params.References {
-		if !s.matchRefInRow(params.TenantID, entry, spName, ref) {
+		if !s.matchRefInStub(params.TenantID, entry, spName, ref) {
 			return false
 		}
 	}
 	for spName, refs := range params.ReferenceFilters {
 		for _, r := range refs {
-			if !s.matchRefInRow(params.TenantID, entry, spName, r) {
+			if !s.matchRefInStub(params.TenantID, entry, spName, r) {
 				return false
 			}
 		}
 	}
 	for spName, strVal := range params.Strings {
-		if !matchStringInRow(row, spName, strVal) && !store.MatchIndexString(entry.indexes, spName, strVal) {
+		if !matchStringInStub(stub, spName, strVal) && !store.MatchIndexString(entry.indexes, spName, strVal) {
 			return false
 		}
 	}
 	for spName, strVals := range params.StringFilters {
 		for _, sv := range strVals {
-			if !matchStringInRow(row, spName, sv) && !store.MatchIndexString(entry.indexes, spName, sv) {
+			if !matchStringInStub(stub, spName, sv) && !store.MatchIndexString(entry.indexes, spName, sv) {
 				return false
 			}
 		}
 	}
 	for spName, uriVal := range params.URIs {
-		if !matchURIInRow(row, entry.indexes, spName, uriVal) {
+		if !matchURIInStub(stub, entry.indexes, spName, uriVal) {
 			return false
 		}
 	}
 	for spName, uriVals := range params.URIFilters {
 		for _, uv := range uriVals {
-			if !matchURIInRow(row, entry.indexes, spName, uv) {
+			if !matchURIInStub(stub, entry.indexes, spName, uv) {
 				return false
 			}
 		}
@@ -1711,11 +1699,11 @@ func (s *Store) matchesSearchParams(entry storedEntry, params store.SearchParams
 	return store.EvaluateAdvancedSearchParams(toIndexedView(entry), params, s.lookupIndexedViewLocked, s.listTenantViewsLocked)
 }
 
-func matchURIInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, rawURI string) bool {
+func matchURIInStub(stub rowStub, idx *store.SearchIndexes, spName, rawURI string) bool {
 	baseName, mod, _ := strings.Cut(spName, ":")
 	for item := range strings.SplitSeq(rawURI, ",") {
 		want := strings.TrimSpace(item)
-		if mod == "" && slices.Contains(row.URITokens, baseName+"="+want) {
+		if mod == "" && slices.Contains(stub.uriTokens, baseName+"="+want) {
 			return true
 		}
 		if idx == nil {
@@ -1744,7 +1732,7 @@ func matchURIInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, rawUR
 	return false
 }
 
-func matchTokenInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, rawVal string) bool {
+func matchTokenInStub(stub rowStub, idx *store.SearchIndexes, spName, rawVal string) bool {
 	baseName := spName
 	negate := false
 	if strings.HasSuffix(baseName, ":not") {
@@ -1759,7 +1747,7 @@ func matchTokenInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, raw
 			if parts := strings.SplitN(item, "|", 3); len(parts) == 3 {
 				sys := parts[0] + "|" + parts[1]
 				code := parts[2]
-				if slices.Contains(row.CodeTokens, baseName+"="+sys+"|"+code) {
+				if slices.Contains(stub.codeTokens, baseName+"="+sys+"|"+code) {
 					matched = true
 					break
 				}
@@ -1781,7 +1769,7 @@ func matchTokenInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, raw
 			sys, code := parts[0], parts[1]
 			if sys != "" && code == "" {
 				prefix := baseName + "=" + sys + "|"
-				for _, ct := range row.CodeTokens {
+				for _, ct := range stub.codeTokens {
 					if strings.HasPrefix(ct, prefix) {
 						matched = true
 						break
@@ -1801,13 +1789,13 @@ func matchTokenInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, raw
 				continue
 			}
 			target := baseName + "=" + sys + "|" + code
-			if slices.Contains(row.CodeTokens, target) {
+			if slices.Contains(stub.codeTokens, target) {
 				matched = true
 				break
 			}
 		} else {
 			target := baseName + "=|" + item
-			if slices.Contains(row.CodeTokens, target) {
+			if slices.Contains(stub.codeTokens, target) {
 				matched = true
 				break
 			}
@@ -1827,10 +1815,10 @@ func matchTokenInRow(row DorisResourceRow, idx *store.SearchIndexes, spName, raw
 	return matched
 }
 
-func (s *Store) matchRefInRow(tenantID string, entry storedEntry, spName, rawRef string) bool {
-	row := entry.row
+func (s *Store) matchRefInStub(tenantID string, entry storedEntry, spName, rawRef string) bool {
+	stub := entry.stub
 	if strings.HasSuffix(spName, ":identifier") {
-		if matchTokenInRow(row, entry.indexes, spName, rawRef) {
+		if matchTokenInStub(stub, entry.indexes, spName, rawRef) {
 			return true
 		}
 		baseName := strings.TrimSuffix(spName, ":identifier")
@@ -1842,15 +1830,15 @@ func (s *Store) matchRefInRow(tenantID string, entry storedEntry, spName, rawRef
 				continue
 			}
 			if r.TargetType != "" {
-				if target, ok := s.resources[resKey(tenantID, r.TargetType, r.TargetID)]; ok && !target.row.IsDeleted {
-					if matchTokenInRow(target.row, target.indexes, "identifier", rawRef) {
+				if target, ok := s.resources[resKey(tenantID, r.TargetType, r.TargetID)]; ok && !target.stub.isDeleted {
+					if matchTokenInStub(target.stub, target.indexes, "identifier", rawRef) {
 						return true
 					}
 				}
 			} else {
 				for _, target := range s.resources {
-					if target.row.TenantID == tenantID && !target.row.IsDeleted && target.row.ResID == r.TargetID {
-						if matchTokenInRow(target.row, target.indexes, "identifier", rawRef) {
+					if target.stub.tenantID == tenantID && !target.stub.isDeleted && target.stub.resID == r.TargetID {
+						if matchTokenInStub(target.stub, target.indexes, "identifier", rawRef) {
 							return true
 						}
 					}
@@ -1861,11 +1849,11 @@ func (s *Store) matchRefInRow(tenantID string, entry storedEntry, spName, rawRef
 	}
 	for item := range strings.SplitSeq(rawRef, ",") {
 		item = strings.TrimSpace(item)
-		if slices.Contains(row.ReferenceTokens, spName+"="+item) {
+		if slices.Contains(stub.referenceTokens, spName+"="+item) {
 			return true
 		}
 		if slash := strings.LastIndexByte(item, '/'); slash != -1 {
-			if slices.Contains(row.ReferenceTokens, spName+"="+item[slash+1:]) {
+			if slices.Contains(stub.referenceTokens, spName+"="+item[slash+1:]) {
 				return true
 			}
 		}
@@ -1873,7 +1861,7 @@ func (s *Store) matchRefInRow(tenantID string, entry storedEntry, spName, rawRef
 	return false
 }
 
-func matchStringInRow(row DorisResourceRow, spName, rawStr string) bool {
+func matchStringInStub(stub rowStub, spName, rawStr string) bool {
 	baseName := strings.Split(spName, ":")[0]
 	exact := strings.HasSuffix(spName, ":exact")
 	contains := strings.HasSuffix(spName, ":contains") || strings.HasSuffix(spName, ":text")
@@ -1882,7 +1870,7 @@ func matchStringInRow(row DorisResourceRow, spName, rawStr string) bool {
 		needle := strings.ToLower(strings.TrimSpace(store.UnescapeFHIRSearchString(item)))
 		prefix := baseName + "="
 		textPrefix := baseName + ":text="
-		for _, tok := range row.StringTokens {
+		for _, tok := range stub.stringTokens {
 			var val string
 			switch {
 			case strings.HasPrefix(tok, prefix):
@@ -1981,10 +1969,10 @@ func (s *Store) PatientEverything(ctx context.Context, params store.PatientEvery
 		}
 	}
 	for key, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted || entry.row.ResType == "Patient" {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || entry.stub.resType == "Patient" {
 			continue
 		}
-		if entry.row.PatientID == params.PatientID {
+		if entry.stub.patientID == params.PatientID || entry.stub.fhirPatientRefID == params.PatientID {
 			compKeys[key] = true
 			if entry.indexes != nil {
 				for _, ref := range entry.indexes.References {
@@ -1996,14 +1984,14 @@ func (s *Store) PatientEverything(ctx context.Context, params store.PatientEvery
 		}
 	}
 	for key, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted || compKeys[key] || entry.row.ResType == "Patient" {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || compKeys[key] || entry.stub.resType == "Patient" {
 			continue
 		}
 		if refTargets[key] {
 			compKeys[key] = true
 			continue
 		}
-		if entry.row.ResType == "Provenance" && entry.indexes != nil {
+		if entry.stub.resType == "Provenance" && entry.indexes != nil {
 			for _, ref := range entry.indexes.References {
 				if compKeys[resKey(params.TenantID, ref.TargetType, ref.TargetID)] {
 					compKeys[key] = true
@@ -2015,18 +2003,18 @@ func (s *Store) PatientEverything(ctx context.Context, params store.PatientEvery
 	var includes []store.SearchResult
 	for key := range compKeys {
 		entry, ok := s.resources[key]
-		if !ok || entry.row.ResType == "Patient" {
+		if !ok || entry.stub.resType == "Patient" {
 			continue
 		}
-		if !matchesEverythingFilters(entry.row.ResType, entry.row.LastUpdated, params.ResourceTypes, params.Since, params.Until) {
+		if !matchesEverythingFilters(entry.stub.resType, entry.stub.lastUpdated, params.ResourceTypes, params.Since, params.Until) {
 			continue
 		}
 		includes = append(includes, store.SearchResult{
-			ResType:       entry.row.ResType,
-			ResID:         entry.row.ResID,
-			ResVersion:    entry.row.ResVersion,
-			LastUpdated:   entry.row.LastUpdated,
-			ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+			ResType:       entry.stub.resType,
+			ResID:         entry.stub.resID,
+			ResVersion:    int(entry.stub.resVersion),
+			LastUpdated:   entry.stub.lastUpdated,
+			ResourceProto: entry.protoBytes(),
 		})
 	}
 	s.mu.RUnlock()
@@ -2069,10 +2057,10 @@ func (s *Store) EncounterEverything(ctx context.Context, params store.EncounterE
 		}
 	}
 	for key, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted || key == focalKey {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || key == focalKey {
 			continue
 		}
-		if entry.row.EncounterID == params.EncounterID {
+		if entry.stub.encounterID == params.EncounterID {
 			compKeys[key] = true
 			if entry.indexes != nil {
 				for _, ref := range entry.indexes.References {
@@ -2084,7 +2072,7 @@ func (s *Store) EncounterEverything(ctx context.Context, params store.EncounterE
 		}
 	}
 	for key, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted || compKeys[key] {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || compKeys[key] {
 			continue
 		}
 		if refTargets[key] {
@@ -2097,15 +2085,15 @@ func (s *Store) EncounterEverything(ctx context.Context, params store.EncounterE
 			continue
 		}
 		entry, ok := s.resources[key]
-		if !ok || !matchesEverythingFilters(entry.row.ResType, entry.row.LastUpdated, params.ResourceTypes, params.Since, params.Until) {
+		if !ok || !matchesEverythingFilters(entry.stub.resType, entry.stub.lastUpdated, params.ResourceTypes, params.Since, params.Until) {
 			continue
 		}
 		includes = append(includes, store.SearchResult{
-			ResType:       entry.row.ResType,
-			ResID:         entry.row.ResID,
-			ResVersion:    entry.row.ResVersion,
-			LastUpdated:   entry.row.LastUpdated,
-			ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+			ResType:       entry.stub.resType,
+			ResID:         entry.stub.resID,
+			ResVersion:    int(entry.stub.resVersion),
+			LastUpdated:   entry.stub.lastUpdated,
+			ResourceProto: entry.protoBytes(),
 		})
 	}
 	s.mu.RUnlock()
@@ -2143,19 +2131,19 @@ func (s *Store) GroupEverything(ctx context.Context, params store.GroupEverythin
 	s.mu.RLock()
 	var includes []store.SearchResult
 	for _, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted || entry.row.ResType == "Group" {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || entry.stub.resType == "Group" {
 			continue
 		}
-		inCohort := params.AllPatients || patientSet[entry.row.PatientID] || (entry.row.ResType == "Patient" && patientSet[entry.row.ResID])
-		if !inCohort || !matchesEverythingFilters(entry.row.ResType, entry.row.LastUpdated, params.ResourceTypes, params.Since, params.Until) {
+		inCohort := params.AllPatients || patientSet[entry.stub.patientID] || patientSet[entry.stub.fhirPatientRefID] || (entry.stub.resType == "Patient" && patientSet[entry.stub.resID])
+		if !inCohort || !matchesEverythingFilters(entry.stub.resType, entry.stub.lastUpdated, params.ResourceTypes, params.Since, params.Until) {
 			continue
 		}
 		includes = append(includes, store.SearchResult{
-			ResType:       entry.row.ResType,
-			ResID:         entry.row.ResID,
-			ResVersion:    entry.row.ResVersion,
-			LastUpdated:   entry.row.LastUpdated,
-			ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+			ResType:       entry.stub.resType,
+			ResID:         entry.stub.resID,
+			ResVersion:    int(entry.stub.resVersion),
+			LastUpdated:   entry.stub.lastUpdated,
+			ResourceProto: entry.protoBytes(),
 		})
 	}
 	s.mu.RUnlock()
@@ -2185,7 +2173,7 @@ func (s *Store) BelongsToPatientCompartment(ctx context.Context, tenantID, resTy
 	if !ok {
 		return false, nil
 	}
-	return entry.row.PatientID == patientID, nil
+	return entry.stub.patientID == patientID || entry.stub.fhirPatientRefID == patientID, nil
 }
 
 // SearchPatientMatchCandidates returns candidate Patient resources for $match and $member-match.
@@ -2197,18 +2185,18 @@ func (s *Store) SearchPatientMatchCandidates(ctx context.Context, params store.P
 	defer s.mu.RUnlock()
 	var out []store.SearchResult
 	for _, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted || entry.row.ResType != "Patient" {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || entry.stub.resType != "Patient" {
 			continue
 		}
-		if params.RestrictedPatientID != "" && entry.row.ResID != params.RestrictedPatientID {
+		if params.RestrictedPatientID != "" && entry.stub.resID != params.RestrictedPatientID {
 			continue
 		}
 		out = append(out, store.SearchResult{
 			ResType:       "Patient",
-			ResID:         entry.row.ResID,
-			ResVersion:    entry.row.ResVersion,
-			LastUpdated:   entry.row.LastUpdated,
-			ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+			ResID:         entry.stub.resID,
+			ResVersion:    int(entry.stub.resVersion),
+			LastUpdated:   entry.stub.lastUpdated,
+			ResourceProto: entry.protoBytes(),
 		})
 	}
 	return out, nil
@@ -2239,11 +2227,11 @@ func (s *Store) ResourceGraph(ctx context.Context, params store.ResourceGraphPar
 		}
 	}
 	for key, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID || entry.row.IsDeleted || seen[key] {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || seen[key] {
 			continue
 		}
-		linked := (strings.EqualFold(params.ResourceType, "Patient") && entry.row.PatientID == params.ResourceID) ||
-			(strings.EqualFold(params.ResourceType, "Encounter") && entry.row.EncounterID == params.ResourceID)
+		linked := (strings.EqualFold(params.ResourceType, "Patient") && (entry.stub.patientID == params.ResourceID || entry.stub.fhirPatientRefID == params.ResourceID)) ||
+			(strings.EqualFold(params.ResourceType, "Encounter") && entry.stub.encounterID == params.ResourceID)
 		if !linked && entry.indexes != nil {
 			for _, ref := range entry.indexes.References {
 				if ref.TargetID == params.ResourceID && (ref.TargetType == "" || strings.EqualFold(ref.TargetType, params.ResourceType)) {
@@ -2255,11 +2243,11 @@ func (s *Store) ResourceGraph(ctx context.Context, params store.ResourceGraphPar
 		if linked {
 			seen[key] = true
 			matches = append(matches, store.SearchResult{
-				ResType:       entry.row.ResType,
-				ResID:         entry.row.ResID,
-				ResVersion:    entry.row.ResVersion,
-				LastUpdated:   entry.row.LastUpdated,
-				ResourceProto: append([]byte(nil), entry.row.ResourceProto...),
+				ResType:       entry.stub.resType,
+				ResID:         entry.stub.resID,
+				ResVersion:    int(entry.stub.resVersion),
+				LastUpdated:   entry.stub.lastUpdated,
+				ResourceProto: entry.protoBytes(),
 			})
 		}
 	}
@@ -2282,10 +2270,10 @@ func (s *Store) AggregateMeta(ctx context.Context, tenantID, resType string) (*s
 
 	s.mu.RLock()
 	for _, entry := range s.resources {
-		if entry.row.TenantID != tenantID || entry.row.IsDeleted {
+		if entry.stub.tenantID != tenantID || entry.stub.isDeleted {
 			continue
 		}
-		if resType != "" && entry.row.ResType != resType {
+		if resType != "" && entry.stub.resType != resType {
 			continue
 		}
 		if entry.indexes == nil {
@@ -2337,11 +2325,6 @@ func (s *Store) StreamAnalyticalExport(ctx context.Context, params store.ExportP
 	if s.DirectSQL() {
 		return s.streamAnalyticalExportSQL(ctx, params, emit)
 	}
-	_ = s.execDorisSQL(ctx,
-		`SELECT res_type, res_id, res_version, last_updated, resource_proto_hex FROM fhir_resource WHERE tenant_id = ? AND is_deleted = FALSE ORDER BY res_type ASC, res_id ASC`,
-		params.TenantID,
-	)
-
 	typeFilter := make(map[string]bool, len(params.ResourceTypes))
 	for _, rt := range params.ResourceTypes {
 		typeFilter[rt] = true
@@ -2363,28 +2346,28 @@ func (s *Store) StreamAnalyticalExport(ctx context.Context, params store.ExportP
 	s.mu.RLock()
 	var results []store.SearchResult
 	for _, entry := range s.resources {
-		row := entry.row
-		if row.TenantID != params.TenantID || row.IsDeleted {
+		stub := entry.stub
+		if stub.tenantID != params.TenantID || stub.isDeleted {
 			continue
 		}
-		if len(typeFilter) > 0 && !typeFilter[row.ResType] {
+		if len(typeFilter) > 0 && !typeFilter[stub.resType] {
 			continue
 		}
-		if len(patFilter) > 0 && !patFilter[row.PatientID] {
+		if len(patFilter) > 0 && !patFilter[stub.patientID] && !patFilter[stub.fhirPatientRefID] {
 			continue
 		}
-		if params.Since != nil && row.LastUpdated.Before(*params.Since) {
+		if params.Since != nil && stub.lastUpdated.Before(*params.Since) {
 			continue
 		}
-		if params.Until != nil && row.LastUpdated.After(*params.Until) {
+		if params.Until != nil && stub.lastUpdated.After(*params.Until) {
 			continue
 		}
 		results = append(results, store.SearchResult{
-			ResType:       row.ResType,
-			ResID:         row.ResID,
-			ResVersion:    row.ResVersion,
-			LastUpdated:   row.LastUpdated,
-			ResourceProto: append([]byte(nil), row.ResourceProto...),
+			ResType:       stub.resType,
+			ResID:         stub.resID,
+			ResVersion:    int(stub.resVersion),
+			LastUpdated:   stub.lastUpdated,
+			ResourceProto: entry.protoBytes(),
 		})
 	}
 	s.mu.RUnlock()
@@ -2423,32 +2406,32 @@ func (s *Store) EvaluateObservationStats(ctx context.Context, params store.Obser
 
 	s.mu.RLock()
 	for _, entry := range s.resources {
-		row := entry.row
-		if row.TenantID != params.TenantID || row.IsDeleted || row.ResType != "Observation" || row.PrimaryQuantity == nil {
+		stub := entry.stub
+		if stub.tenantID != params.TenantID || stub.isDeleted || stub.resType != "Observation" || stub.valueQuantity == nil {
 			continue
 		}
-		if params.PatientID != "" && row.PatientID != params.PatientID {
+		if params.PatientID != "" && stub.patientID != params.PatientID && stub.fhirPatientRefID != params.PatientID {
 			continue
 		}
-		if params.Code != "" && row.PrimaryCode != params.Code {
+		if params.Code != "" && stub.code != params.Code {
 			continue
 		}
-		if params.System != "" && row.PrimaryCodeSys != params.System {
+		if params.System != "" && stub.codeSystem != params.System {
 			continue
 		}
-		if params.Start != nil && row.PrimaryDateLow != nil && row.PrimaryDateLow.Before(*params.Start) {
+		if params.Start != nil && stub.effectiveStart != nil && stub.effectiveStart.Before(*params.Start) {
 			continue
 		}
-		if params.End != nil && row.PrimaryDateHigh != nil && row.PrimaryDateHigh.After(*params.End) {
+		if params.End != nil && stub.effectiveEnd != nil && stub.effectiveEnd.After(*params.End) {
 			continue
 		}
-		k := row.PrimaryCodeSys + "|" + row.PrimaryCode + "|" + row.PrimaryUnitCode
+		k := stub.codeSystem + "|" + stub.code + "|" + stub.valueUnitCode
 		b, ok := groups[k]
 		if !ok {
-			b = &bucket{sys: row.PrimaryCodeSys, code: row.PrimaryCode, unit: row.PrimaryUnitCode}
+			b = &bucket{sys: stub.codeSystem, code: stub.code, unit: stub.valueUnitCode}
 			groups[k] = b
 		}
-		b.values = append(b.values, *row.PrimaryQuantity)
+		b.values = append(b.values, *stub.valueQuantity)
 	}
 	s.mu.RUnlock()
 
@@ -2501,10 +2484,6 @@ func (s *Store) EvaluateCohortCounts(ctx context.Context, tenantID string, resou
 	if s.DirectSQL() {
 		return s.evaluateCohortCountsSQL(ctx, tenantID, resourceTypes)
 	}
-	_ = s.execDorisSQL(ctx,
-		`SELECT res_type, COUNT(*) FROM fhir_resource WHERE tenant_id = ? AND is_deleted = FALSE GROUP BY res_type`,
-		tenantID,
-	)
 	allowed := make(map[string]bool, len(resourceTypes))
 	for _, rt := range resourceTypes {
 		allowed[rt] = true
@@ -2512,13 +2491,13 @@ func (s *Store) EvaluateCohortCounts(ctx context.Context, tenantID string, resou
 	counts := make(map[string]int)
 	s.mu.RLock()
 	for _, entry := range s.resources {
-		if entry.row.TenantID != tenantID || entry.row.IsDeleted {
+		if entry.stub.tenantID != tenantID || entry.stub.isDeleted {
 			continue
 		}
-		if len(allowed) > 0 && !allowed[entry.row.ResType] {
+		if len(allowed) > 0 && !allowed[entry.stub.resType] {
 			continue
 		}
-		counts[entry.row.ResType]++
+		counts[entry.stub.resType]++
 	}
 	s.mu.RUnlock()
 	return counts, nil
@@ -2531,79 +2510,102 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 	}
 	s.txMu.RLock()
 	defer s.txMu.RUnlock()
-	if _, err := s.ReadResourceWithMeta(ctx, tenantID, "Patient", patientID); err != nil {
+	patRec, err := s.ReadResourceWithMeta(ctx, tenantID, "Patient", patientID)
+	if err != nil {
 		if !errors.Is(err, store.ErrResourceDeleted) || !hardExpunge {
 			return nil, err
 		}
 	}
+	canonicalPatID := patientID
+	if patRec != nil && len(patRec.ResourceProto) > 0 {
+		if apid := ExtractCanonicalAPID(patRec.ResourceProto); apid != "" {
+			canonicalPatID = apid
+		}
+	}
+
 	s.mu.Lock()
 	var purged []store.ResourceRecord
+	type purgeOp struct {
+		rec      store.ResourceRecord
+		prevStub rowStub
+		tombEnc  *EncodedResource
+	}
+	var ops []purgeOp
 	for k, entry := range s.resources {
-		if entry.row.TenantID != tenantID {
+		if entry.stub.tenantID != tenantID {
 			continue
 		}
-		if entry.row.PatientID != patientID {
+		inComp := entry.stub.patientID == patientID || entry.stub.patientID == canonicalPatID ||
+			entry.stub.fhirPatientRefID == patientID || (entry.stub.resType == "Patient" && entry.stub.resID == patientID)
+		if !inComp {
 			continue
 		}
 		if hardExpunge {
 			delete(s.resources, k)
 			delete(s.history, k)
-			purged = append(purged, store.ResourceRecord{
-				TenantID:    tenantID,
-				ResType:     entry.row.ResType,
-				ResID:       entry.row.ResID,
-				ResVersion:  entry.row.ResVersion,
-				LastUpdated: time.Now().UTC(),
-				IsDeleted:   true,
-			})
-		} else if !entry.row.IsDeleted {
-			entry.row.IsDeleted = true
-			entry.row.ResVersion++
-			entry.row.LastUpdated = time.Now().UTC()
-			s.resources[k] = entry
 			rec := store.ResourceRecord{
 				TenantID:    tenantID,
-				ResType:     entry.row.ResType,
-				ResID:       entry.row.ResID,
-				ResVersion:  entry.row.ResVersion,
-				LastUpdated: entry.row.LastUpdated,
+				ResType:     entry.stub.resType,
+				ResID:       entry.stub.resID,
+				ResVersion:  int(entry.stub.resVersion),
+				LastUpdated: time.Now().UTC(),
+				IsDeleted:   true,
+			}
+			purged = append(purged, rec)
+			ops = append(ops, purgeOp{rec: rec, prevStub: entry.stub})
+		} else if !entry.stub.isDeleted {
+			now := time.Now().UTC()
+			newVer := int(entry.stub.resVersion) + 1
+			newPubGen := ComputePublicationGeneration(0, entry.stub.publicationGeneration, now)
+			tombEnc, err := EncodeResourceToDoris(store.ResourceInput{
+				TenantID:             tenantID,
+				ResType:              entry.stub.resType,
+				ResID:                entry.stub.resID,
+				OriginSourceRecordID: entry.stub.originSourceRecordID,
+			}, newVer, now, true, "DELETED", entry.stub.patientID, entry.stub.originSourceRecordID, newPubGen)
+			if err != nil {
+				s.mu.Unlock()
+				return nil, err
+			}
+			s.resources[k] = storedEntry{
+				stub:    stubFromEncodedResource(tombEnc),
+				encoded: tombEnc,
+			}
+			rec := store.ResourceRecord{
+				TenantID:    tenantID,
+				ResType:     entry.stub.resType,
+				ResID:       entry.stub.resID,
+				ResVersion:  newVer,
+				LastUpdated: now,
 				IsDeleted:   true,
 			}
 			s.history[k] = append(s.history[k], rec)
 			purged = append(purged, rec)
+			ops = append(ops, purgeOp{rec: rec, prevStub: entry.stub, tombEnc: tombEnc})
 		}
 	}
 	s.mu.Unlock()
 
-	resTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_resource")
-	if err != nil {
-		return nil, err
-	}
-	histTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_resource_history")
-	if err != nil {
-		return nil, err
-	}
-	for _, rec := range purged {
-		if hardExpunge {
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, resTbl), tenantID, rec.ResType, rec.ResID)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), tenantID, rec.ResType, rec.ResID)
-			if tbl, ok := CoreResourceTableName(rec.ResType); ok {
-				coreTbl, _ := s.tenantTableRef(ctx, tenantID, tbl)
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, coreTbl), tenantID, rec.ResID)
-			}
-		} else {
-			tombRow := DorisResourceRow{
-				TenantID: tenantID, ResType: rec.ResType, ResID: rec.ResID,
-				ResVersion: rec.ResVersion, IsDeleted: true, LastUpdated: rec.LastUpdated,
-			}
-			tStmt, tArgs := buildInsertResourceSQL(resTbl, []DorisResourceRow{tombRow})
-			_ = s.execDorisSQL(ctx, tStmt, tArgs...)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`INSERT INTO %s (tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto_hex) VALUES (?, ?, ?, ?, TRUE, ?, '')`, histTbl),
-				tenantID, rec.ResType, rec.ResID, rec.ResVersion, rec.LastUpdated)
-			if tbl, ok := CoreResourceTableName(rec.ResType); ok {
-				coreTbl, _ := s.tenantTableRef(ctx, tenantID, tbl)
-				if cStmt, cArgs, ok := ProjectCoreResourceDeleteSQLQualified(coreTbl, tenantID, rec.ResType, rec.ResID, rec.ResVersion, rec.LastUpdated); ok {
-					_ = s.execDorisSQL(ctx, cStmt, cArgs...)
+	if s.db != nil {
+		histTbl, _ := s.tenantTableRef(ctx, tenantID, "fhir_resource_history")
+		extTbl, _ := s.tenantTableRef(ctx, tenantID, "fhir_extension")
+		elemTbl, _ := s.tenantTableRef(ctx, tenantID, "fhir_resource_element")
+		for _, op := range ops {
+			if hardExpunge {
+				tblName, isCore := ResolveTableForResourceType(op.rec.ResType)
+				primTbl, _ := s.tenantTableRef(ctx, tenantID, tblName)
+				if isCore {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), tenantID, op.rec.ResID)
+				} else {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), tenantID, op.rec.ResType, op.rec.ResID)
+				}
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), tenantID, op.rec.ResType, op.rec.ResID)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl), tenantID, op.rec.ResType, op.rec.ResID)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl), tenantID, op.rec.ResType, op.rec.ResID)
+			} else if op.tombEnc != nil {
+				_ = s.archiveCoreStubToElementsSQL(ctx, tenantID, op.prevStub, op.tombEnc.PublicationGeneration)
+				if err := s.flushEncodedBatchSQL(ctx, tenantID, []*EncodedResource{op.tombEnc}); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -2631,18 +2633,18 @@ func (s *Store) ExpungeResources(ctx context.Context, params store.ExpungeParams
 
 	s.mu.Lock()
 	for k, entry := range s.resources {
-		if entry.row.TenantID != params.TenantID {
+		if entry.stub.tenantID != params.TenantID {
 			continue
 		}
-		if params.ResType != "" && entry.row.ResType != params.ResType {
+		if params.ResType != "" && entry.stub.resType != params.ResType {
 			continue
 		}
-		if params.ResID != "" && entry.row.ResID != params.ResID {
+		if params.ResID != "" && entry.stub.resID != params.ResID {
 			continue
 		}
-		if params.ExpungeEverything || (params.ExpungeDeletedResources && entry.row.IsDeleted) {
+		if params.ExpungeEverything || (params.ExpungeDeletedResources && entry.stub.isDeleted) {
 			expunged += 1 + len(s.history[k])
-			sqlOps = append(sqlOps, expungedSQL{resType: entry.row.ResType, resID: entry.row.ResID})
+			sqlOps = append(sqlOps, expungedSQL{resType: entry.stub.resType, resID: entry.stub.resID})
 			delete(s.resources, k)
 			delete(s.history, k)
 			continue
@@ -2653,27 +2655,38 @@ func (s *Store) ExpungeResources(ctx context.Context, params store.ExpungeParams
 				expunged += len(versions) - 1
 				latest := versions[len(versions)-1]
 				s.history[k] = []store.ResourceRecord{latest}
-				sqlOps = append(sqlOps, expungedSQL{resType: entry.row.ResType, resID: entry.row.ResID, keepVer: latest.ResVersion})
+				sqlOps = append(sqlOps, expungedSQL{resType: entry.stub.resType, resID: entry.stub.resID, keepVer: latest.ResVersion})
 			}
 		}
 	}
 	s.mu.Unlock()
 
-	resTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_resource")
-	histTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_resource_history")
-	for _, op := range sqlOps {
-		if op.keepVer > 0 {
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, histTbl),
-				params.TenantID, op.resType, op.resID, op.keepVer)
-		} else {
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, resTbl),
-				params.TenantID, op.resType, op.resID)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl),
-				params.TenantID, op.resType, op.resID)
-			if tbl, ok := CoreResourceTableName(op.resType); ok {
-				coreTbl, _ := s.tenantTableRef(ctx, params.TenantID, tbl)
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, coreTbl),
-					params.TenantID, op.resID)
+	if s.db != nil {
+		histTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_resource_history")
+		extTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_extension")
+		elemTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_resource_element")
+		for _, op := range sqlOps {
+			if op.keepVer > 0 {
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, histTbl),
+					params.TenantID, op.resType, op.resID, op.keepVer)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, extTbl),
+					params.TenantID, op.resType, op.resID, op.keepVer)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, elemTbl),
+					params.TenantID, op.resType, op.resID, op.keepVer)
+			} else {
+				tblName, isCore := ResolveTableForResourceType(op.resType)
+				primTbl, _ := s.tenantTableRef(ctx, params.TenantID, tblName)
+				if isCore {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), params.TenantID, op.resID)
+				} else {
+					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), params.TenantID, op.resType, op.resID)
+				}
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl),
+					params.TenantID, op.resType, op.resID)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl),
+					params.TenantID, op.resType, op.resID)
+				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl),
+					params.TenantID, op.resType, op.resID)
 			}
 		}
 	}
@@ -3340,7 +3353,7 @@ func parseDorisTimeString(raw string) time.Time {
 }
 
 // LoadFromDB hydrates the in-memory resource, history, inverted-index, audit, and export job
-// state from the persisted Apache Doris Unique Key Merge-on-Write tables on server startup or restart
+// state from the persisted zero-blob Apache Doris Unique Key Merge-on-Write tables on startup
 // when DirectSQL is disabled (legacy in-memory cache mode). In stateless DirectSQL mode it is a no-op.
 func (s *Store) LoadFromDB(ctx context.Context) error {
 	if s == nil || s.db == nil || s.directSQL {
@@ -3353,77 +3366,97 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 	audits := make(map[string][]store.AuditRecord)
 	exportJobs := make(map[string]store.ExportJobRecord)
 
-	resRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, res_version, is_deleted, last_updated, COALESCE(idempotency_key, ''), COALESCE(resource_proto_hex, '') FROM fhir_resource`)
-	if err != nil {
-		return fmt.Errorf("doris load fhir_resource: %w", err)
-	}
-	defer resRows.Close()
-	for resRows.Next() {
-		var (
-			tenantID, resType, resID, idemKey, protoHex string
-			resVersion                                  int
-			rawDeleted, rawLastUpd                      any
-		)
-		if err := resRows.Scan(&tenantID, &resType, &resID, &resVersion, &rawDeleted, &rawLastUpd, &idemKey, &protoHex); err != nil {
-			return fmt.Errorf("doris scan fhir_resource: %w", err)
+	var stubs []rowStub
+	for _, spec := range AllCoreTableSpecs() {
+		sample := spec.NewRow()
+		cols := formatDorisSelectList(sample.Columns(), sample.Values())
+		q := fmt.Sprintf(`SELECT %s FROM %s WHERE record_status != 'MERGED_OUT'`, cols, spec.TableName)
+		rows, err := s.db.QueryContext(ctx, q)
+		if err != nil {
+			return fmt.Errorf("doris load %s: %w", spec.TableName, err)
 		}
-		isDeleted := parseDorisBool(rawDeleted)
-		lu := parseDorisTime(rawLastUpd)
-		protoBytes, _ := hex.DecodeString(strings.TrimSpace(protoHex))
-
-		var idx *store.SearchIndexes
-		if !isDeleted && len(protoBytes) > 0 {
-			if ext := extractors[resType]; ext != nil {
-				idx, _ = ext(tenantID, resID, protoBytes)
+		for rows.Next() {
+			cr := spec.NewRow()
+			if err := cr.ScanRow(rows); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("doris scan %s: %w", spec.TableName, err)
 			}
+			stubs = append(stubs, rowStubFromCore(spec.ResType, cr))
 		}
-		row := ExtractRow(store.ResourceInput{
-			TenantID:       tenantID,
-			ResType:        resType,
-			ResID:          resID,
-			IdempotencyKey: idemKey,
-			ResourceProto:  protoBytes,
-			SearchIndexes:  idx,
-		}, resVersion, lu, isDeleted)
-
-		key := resKey(tenantID, resType, resID)
-		resources[key] = storedEntry{
-			row:     row,
-			indexes: idx,
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("doris iterate %s: %w", spec.TableName, err)
 		}
-	}
-	if err := resRows.Err(); err != nil {
-		return fmt.Errorf("doris iterate fhir_resource: %w", err)
+		_ = rows.Close()
 	}
 
-	histRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, res_version, is_deleted, last_updated, COALESCE(resource_proto_hex, '') FROM fhir_resource_history ORDER BY res_version ASC`)
+	var sampleIdx dorisschema.FhirResourceIndexRowDoris
+	idxQ := fmt.Sprintf(`SELECT %s FROM fhir_resource_index WHERE record_status != 'MERGED_OUT'`, formatDorisSelectList(sampleIdx.Columns(), sampleIdx.Values()))
+	idxRows, err := s.db.QueryContext(ctx, idxQ)
+	if err != nil {
+		return fmt.Errorf("doris load fhir_resource_index: %w", err)
+	}
+	for idxRows.Next() {
+		var ir dorisschema.FhirResourceIndexRowDoris
+		if err := ir.ScanRow(idxRows); err != nil {
+			_ = idxRows.Close()
+			return fmt.Errorf("doris scan fhir_resource_index: %w", err)
+		}
+		stubs = append(stubs, rowStubFromIndex(&ir))
+	}
+	if err := idxRows.Err(); err != nil {
+		_ = idxRows.Close()
+		return fmt.Errorf("doris iterate fhir_resource_index: %w", err)
+	}
+	_ = idxRows.Close()
+
+	// Group stubs by tenantID for batched sidecar hydration without holding locks.
+	stubsByTenant := make(map[string][]rowStub)
+	for _, st := range stubs {
+		stubsByTenant[st.tenantID] = append(stubsByTenant[st.tenantID], st)
+	}
+	for tenantID, tStubs := range stubsByTenant {
+		hydrated, err := s.hydrateRowStubsSQL(ctx, tenantID, tStubs, extractors)
+		if err != nil {
+			return fmt.Errorf("doris hydrate tenant %s: %w", tenantID, err)
+		}
+		for _, entry := range hydrated {
+			if entry.encoded != nil {
+				entry.encoded.RawProto = nil
+			}
+			entry.rawProto = nil
+			resources[resKey(entry.stub.tenantID, entry.stub.resType, entry.stub.resID)] = entry
+		}
+	}
+
+	var sampleHist dorisschema.FhirResourceHistoryRowDoris
+	histQ := fmt.Sprintf(`SELECT %s FROM fhir_resource_history ORDER BY res_version ASC`, formatDorisIdentList(sampleHist.Columns()))
+	histRows, err := s.db.QueryContext(ctx, histQ)
 	if err != nil {
 		return fmt.Errorf("doris load fhir_resource_history: %w", err)
 	}
-	defer histRows.Close()
+	var histItems []dorisschema.FhirResourceHistoryRowDoris
 	for histRows.Next() {
-		var (
-			tenantID, resType, resID, protoHex string
-			resVersion                         int
-			rawDeleted, rawLastUpd             any
-		)
-		if err := histRows.Scan(&tenantID, &resType, &resID, &resVersion, &rawDeleted, &rawLastUpd, &protoHex); err != nil {
+		var hr dorisschema.FhirResourceHistoryRowDoris
+		if err := hr.ScanRow(histRows); err != nil {
+			_ = histRows.Close()
 			return fmt.Errorf("doris scan fhir_resource_history: %w", err)
 		}
-		protoBytes, _ := hex.DecodeString(strings.TrimSpace(protoHex))
-		key := resKey(tenantID, resType, resID)
-		history[key] = append(history[key], store.ResourceRecord{
-			TenantID:      tenantID,
-			ResType:       resType,
-			ResID:         resID,
-			ResVersion:    resVersion,
-			LastUpdated:   parseDorisTime(rawLastUpd),
-			ResourceProto: protoBytes,
-			IsDeleted:     parseDorisBool(rawDeleted),
-		})
+		histItems = append(histItems, hr)
 	}
 	if err := histRows.Err(); err != nil {
+		_ = histRows.Close()
 		return fmt.Errorf("doris iterate fhir_resource_history: %w", err)
+	}
+	_ = histRows.Close()
+
+	for _, hr := range histItems {
+		rec, err := s.reconstructHistoricalVersionSQL(ctx, hr.TenantID, hr.ResType, hr.ResID, hr.ResVersion, hr.IsDeleted, hr.LastUpdated)
+		if err != nil {
+			return fmt.Errorf("doris reconstruct history %s/%s v%d: %w", hr.ResType, hr.ResID, hr.ResVersion, err)
+		}
+		k := resKey(hr.TenantID, hr.ResType, hr.ResID)
+		history[k] = append(history[k], rec)
 	}
 
 	auditRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, audit_id, recorded, action, subtype_code, outcome, COALESCE(outcome_desc, ''), COALESCE(http_method, ''), COALESCE(http_status, 0), COALESCE(request_uri, ''), COALESCE(agent_subject, ''), COALESCE(agent_patient, ''), COALESCE(client_ip, ''), COALESCE(entity_type, ''), COALESCE(entity_id, ''), COALESCE(entity_version, ''), COALESCE(trace_id, ''), COALESCE(span_id, '') FROM fhir_audit_event`)
