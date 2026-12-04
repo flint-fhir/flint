@@ -266,7 +266,7 @@ docker run --rm --entrypoint /usr/local/bin/certify \
 
 ### Runtime Configuration (`flintd` CLI Flags & Environment Variables)
 
-CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=doris|sqlite|none`, `--sqlite-dsn=flint.db|:memory:`, `--tenant-isolation=schema|shared`, `--referential-integrity=lenient|strict`, `--tls-cert-file=<pem>`, `--tls-key-file=<pem>`, `--ig-package=<path>`, `--ig-load-examples`, `--mllp-addr=<host:port>`, `--mllp-tenant=<slug>`, `--tx-server-url=<url>`, `--tx-timeout=5s`, `--tx-cache-ttl=15m`, `--tx-cache-max-entries=4096`, `--tx-auth-header=<hdr>`, `--tx-fail-open=true|false`.
+CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=doris|sqlite|none`, `--sqlite-dsn=flint.db|:memory:`, `--tenant-isolation=schema|shared`, `--referential-integrity=lenient|strict`, `--tls-cert-file=<pem>`, `--tls-key-file=<pem>`, `--ig-package=<path>`, `--ig-load-examples`, `--mllp-addr=<host:port>`, `--mllp-tenant=<slug>`, `--tx-server-url=<url>`, `--tx-timeout=5s`, `--tx-cache-ttl=15m`, `--tx-cache-max-entries=4096`, `--tx-auth-header=<hdr>`, `--tx-fail-open=true|false`, `--patient-matcher-mode=builtin|connect|grpc`, `--patient-matcher-endpoint=<url|host:port>`, `--patient-matcher-timeout=3s`, `--patient-matcher-auth-header=<hdr>`, `--patient-matcher-fail-open=true|false`, `--patient-matcher-insecure-grpc=true|false`.
 
 | Environment Variable | Default | Backend / Scope | Description |
 |:---------------------|:--------|:----------------|:------------|
@@ -286,6 +286,10 @@ CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=dori
 | `FLINT_DORIS_TENANT_ISOLATION` | `shared` | `doris` | Doris isolation mode: `shared` tables by `tenant_id` or `database` (`tenant_<slug>`) |
 | `FLINT_DORIS_AUTO_PROVISION` | `false` *(`true` in `database` mode)* | `doris` | Auto-provision `tenant_<slug>` databases and tables on first tenant access |
 | `FLINT_DORIS_REPLICATION_NUM` | `1` | `doris` | Doris table `"replication_num"` property for newly created tables |
+| `FLINT_DORIS_TENANT_BUCKETS` | *(server default)* | `doris` | Override hash bucket count (`DISTRIBUTED BY HASH`) for provisioned Doris tables |
+| `FLINT_DORIS_COLOCATE_GROUP` | `azra_patient_group` | `doris` | Doris `colocate_with` group name for patient-scoped tables |
+| `FLINT_DORIS_STORAGE_VAULT` | *(empty)* | `doris` | Optional Doris 4.x `storage_vault_name` for compute-storage decoupled clusters |
+| `FLINT_DORIS_GROUP_COMMIT_INTERVAL_MS` | *(default)* | `doris` | Opt-in Doris `group_commit_interval_ms` table property when group commit is enabled |
 | `FLINT_DORIS_REQUIRE_NON_ROOT` | `false` | `doris` | Reject empty, `root`, and `admin` principals in `FLINT_DORIS_DSN` |
 | `FLINT_DORIS_WORKLOAD_GROUP` | *(empty)* | `doris` | Doris `workload_group` injected via `SELECT /*+ SET_VAR(...) */` hints |
 | `FLINT_DORIS_COMPUTE_GROUP` | *(empty)* | `doris` | Doris `compute_group` injected via `SELECT /*+ SET_VAR(...) */` hints |
@@ -293,6 +297,12 @@ CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=dori
 | `FLINT_DORIS_CPU_THREADS` | `0` *(default)* | `doris` | `parallel_pipeline_task_num` via `SELECT /*+ SET_VAR(...) */` |
 | `FLINT_DORIS_QUERY_TIMEOUT` | `0` *(default)* | `doris` | Per-query `query_timeout` seconds via `SELECT /*+ SET_VAR(...) */` |
 | `FLINT_DORIS_LOCK_POSTGRES_DSN` | *(empty)* | `doris` | Optional PostgreSQL DSN for multi-replica `PostgresRowLocker` UNLOGGED lease coordination |
+| `FLINT_PATIENT_MATCHER_MODE` | `builtin` | MPI (`$match`) | Patient/`$match` backend: `builtin`, `connect` (ConnectRPC), or `grpc` |
+| `FLINT_PATIENT_MATCHER_ENDPOINT` | *(empty)* | MPI (`$match`) | External MPI service base URL (ConnectRPC) or `host:port` (gRPC) |
+| `FLINT_PATIENT_MATCHER_TIMEOUT` | `3s` | MPI (`$match`) | Per-request timeout for external `Patient/$match` calls |
+| `FLINT_PATIENT_MATCHER_AUTH_HEADER` | *(empty)* | MPI (`$match`) | Optional auth header (`Bearer <token>` or `Header: value`) for remote `Patient/$match` |
+| `FLINT_PATIENT_MATCHER_FAIL_OPEN` | `false` | MPI (`$match`) | Fall back to Flint built-in matcher when external MPI service is unavailable |
+| `FLINT_PATIENT_MATCHER_INSECURE_GRPC` | `false` | MPI (`$match`) | Allow plaintext gRPC transport for internal service-mesh `Patient/$match` |
 | `FLINT_OIDC_ISSUER` | *(empty — dev mode)* | Auth | Enable external OIDC / SMART v2 JWT validation |
 | `FLINT_OIDC_AUDIENCE` | *(empty)* | Auth | Expected JWT `aud` claim |
 | `FLINT_OIDC_JWKS_URL` | *(`<issuer>/.well-known/jwks.json`)* | Auth | Override IdP JWKS endpoint URL |

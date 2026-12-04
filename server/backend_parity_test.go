@@ -3,11 +3,14 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -117,8 +120,24 @@ func TestHybridAutoSync_And_ObservationStatsPushdown(t *testing.T) {
 	db := openMemPostgres(t)
 	defer db.Close()
 
+	regSrvDorisOnce.Do(func() {
+		boot, bErr := sql.Open("sqlite", ":memory:")
+		require.NoError(t, bErr)
+		srvDorisState.baseDrv = boot.Driver()
+		require.NoError(t, boot.Close())
+		sql.Register("srv_doris_sqlite", &srvDorisDriver{st: srvDorisState})
+	})
+	dorisFile := filepath.Join(t.TempDir(), "hybrid_doris.db")
+	srvDorisState.mu.Lock()
+	srvDorisState.dsns["hybrid_parity"] = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dorisFile)
+	srvDorisState.mu.Unlock()
+	dorisDB, err := sql.Open("srv_doris_sqlite", "hybrid_parity")
+	require.NoError(t, err)
+	defer dorisDB.Close()
+	require.NoError(t, doris.RunMigrations(context.Background(), dorisDB))
+
 	pgStore := postgres.New(db, postgres.WithTenantIsolation(postgres.TenantIsolationShared))
-	dorisAnalytical := doris.New(nil)
+	dorisAnalytical := doris.New(dorisDB, doris.WithDirectSQL(false))
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	srv := server.New(pgStore, logger)

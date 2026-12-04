@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package flint.mpi.v1;
+
+option go_package = "github.com/flint-fhir/flint/gen/go/flint/mpi/v1;mpiv1";
+
+// PatientMatcherService defines the open SPI contract that delegates FHIR
+// Patient/$match requests to an external Master Patient Index (MPI) / identity
+// resolution engine over ConnectRPC or gRPC.
+service PatientMatcherService {
+  rpc MatchPatients(MatchPatientsRequest) returns (MatchPatientsResponse);
+}
+
+message MatchIdentifier {
+  string system = 1;
+  string value = 2;
+}
+
+message PatientDemographics {
+  repeated MatchIdentifier identifiers = 1;
+  repeated string family_names = 2;
+  repeated string given_names = 3;
+  string birth_date = 4;
+  string gender = 5;
+  repeated string postal_codes = 6;
+  repeated string telecoms = 7;
+}
+
+message MatchPatientsRequest {
+  string tenant_id = 1;
+  // Canonical google.fhir.r4.core.Patient protobuf wire bytes for lossless forwarding.
+  bytes patient_proto = 2;
+  // Pre-extracted normalized demographic attributes for lightweight matchers.
+  PatientDemographics demographics = 3;
+  bool only_certain_matches = 4;
+  int32 count = 5;
+  // Optional SMART launch/patient restriction; external matchers must respect or Flint enforces defense-in-depth.
+  string restricted_patient_id = 6;
+}
+
+message MatchCandidate {
+  // FHIR Patient resource ID (Patient/<id> without prefix).
+  string patient_id = 1;
+  // Canonical external patient ID (urn:azra:apid) when patient_id is resolved externally.
+  string apid = 2;
+  // Normalized confidence score in [0.0, 1.0].
+  double score = 3;
+  // HL7 FHIR match-grade code: "certain", "probable", "possible", "certainly-not".
+  string match_grade = 4;
+  // Optional attribution source label (e.g. "azra-mpi", "flint-builtin").
+  string source = 5;
+}
+
+message MatchPatientsResponse {
+  repeated MatchCandidate candidates = 1;
+}

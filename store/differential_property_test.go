@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -13,7 +14,11 @@ import (
 	"testing"
 	"time"
 
+	codespb "github.com/google/fhir/go/proto/google/fhir/proto/r4/core/codes_go_proto"
+	dtpb "github.com/google/fhir/go/proto/google/fhir/proto/r4/core/datatypes_go_proto"
+	patpb "github.com/google/fhir/go/proto/google/fhir/proto/r4/core/resources/patient_go_proto"
 	_ "github.com/lib/pq"
+	"google.golang.org/protobuf/proto"
 	"hegel.dev/go/hegel"
 	_ "modernc.org/sqlite"
 
@@ -248,7 +253,47 @@ func classifyStoreErr(err error) string {
 
 func buildPatientStateInput(tenant, resID, family, gender, mrn string, birthYear int, weightKg float64, expectedVer int, createOnly bool) store.ResourceInput {
 	bd := time.Date(birthYear, 5, 10, 0, 0, 0, 0, time.UTC)
-	payload := []byte(fmt.Sprintf("proto:%s|fam=%s|gen=%s|mrn=%s|by=%d|wt=%.1f", resID, family, gender, mrn, birthYear, weightKg))
+	var genderCode codespb.AdministrativeGenderCode_Value
+	switch gender {
+	case "female":
+		genderCode = codespb.AdministrativeGenderCode_FEMALE
+	case "male":
+		genderCode = codespb.AdministrativeGenderCode_MALE
+	default:
+		genderCode = codespb.AdministrativeGenderCode_OTHER
+	}
+	patMsg := &patpb.Patient{
+		Id: &dtpb.Id{Value: resID},
+		Identifier: []*dtpb.Identifier{
+			{
+				System: &dtpb.Uri{Value: "http://hospital.example.org/mrn"},
+				Value:  &dtpb.String{Value: mrn},
+			},
+		},
+		Name: []*dtpb.HumanName{
+			{Family: &dtpb.String{Value: family}},
+		},
+		Gender: &patpb.Patient_GenderCode{Value: genderCode},
+		BirthDate: &dtpb.Date{
+			ValueUs:   bd.UnixMicro(),
+			Timezone:  "UTC",
+			Precision: dtpb.Date_DAY,
+		},
+		Extension: []*dtpb.Extension{
+			{
+				Url: &dtpb.Uri{Value: "http://example.org/ext/weight-kg"},
+				Value: &dtpb.Extension_ValueX{
+					Choice: &dtpb.Extension_ValueX_Decimal{
+						Decimal: &dtpb.Decimal{Value: fmt.Sprintf("%.1f", weightKg)},
+					},
+				},
+			},
+		},
+	}
+	payload, err := (proto.MarshalOptions{Deterministic: true}).Marshal(patMsg)
+	if err != nil {
+		panic(fmt.Sprintf("marshal differential Patient proto: %v", err))
+	}
 	return store.ResourceInput{
 		TenantID:        tenant,
 		ResType:         "Patient",
@@ -272,6 +317,17 @@ func buildPatientStateInput(tenant, resID, family, gender, mrn string, birthYear
 			},
 		},
 	}
+}
+
+func equalPatientProtos(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	var pa, pb patpb.Patient
+	if proto.Unmarshal(a, &pa) == nil && proto.Unmarshal(b, &pb) == nil {
+		return proto.Equal(&pa, &pb)
+	}
+	return false
 }
 
 func (m *storeDifferentialMachine) currentModelState(resID string) (curVer int, exists bool, deleted bool) {
@@ -551,9 +607,9 @@ func (m *storeDifferentialMachine) RuleReadVReadAndHistory(tc hegel.TestCase) {
 			}
 		default:
 			want := vers[len(vers)-1]
-			if cls != "ok" || rec == nil || rec.ResVersion != want.version || !bytes.Equal(rec.ResourceProto, want.protoData) {
-				tc.Errorf("%s ReadResourceWithMeta(%s): got (%s, rec=%+v), want v%d payload=%q",
-					tgt.name, resID, cls, rec, want.version, string(want.protoData))
+			if cls != "ok" || rec == nil || rec.ResVersion != want.version || !equalPatientProtos(rec.ResourceProto, want.protoData) {
+				tc.Errorf("%s ReadResourceWithMeta(%s): got (%s, rec=%+v), want v%d payload=%s",
+					tgt.name, resID, cls, rec, want.version, hex.EncodeToString(want.protoData))
 			}
 		}
 
@@ -566,7 +622,7 @@ func (m *storeDifferentialMachine) RuleReadVReadAndHistory(tc hegel.TestCase) {
 					tc.Errorf("%s ReadResourceVersion(%s, v%d): expected deleted, got %s", tgt.name, resID, mv.version, vcls)
 				}
 			} else {
-				if vcls != "ok" || vrec == nil || vrec.ResVersion != mv.version || !bytes.Equal(vrec.ResourceProto, mv.protoData) {
+				if vcls != "ok" || vrec == nil || vrec.ResVersion != mv.version || !equalPatientProtos(vrec.ResourceProto, mv.protoData) {
 					tc.Errorf("%s ReadResourceVersion(%s, v%d): mismatch got (%s, %+v)", tgt.name, resID, mv.version, vcls, vrec)
 				}
 			}
@@ -638,7 +694,13 @@ func (m *storeDifferentialMachine) RuleSearchAndUCUMFilterParity(tc hegel.TestCa
 	formatHits := func(sr *store.SearchResults) []string {
 		out := make([]string, 0, len(sr.Matches))
 		for _, hit := range sr.Matches {
-			out = append(out, fmt.Sprintf("%s/%s@v%d:%s", hit.ResType, hit.ResID, hit.ResVersion, string(hit.ResourceProto)))
+			var p patpb.Patient
+			if proto.Unmarshal(hit.ResourceProto, &p) == nil {
+				canon, _ := (proto.MarshalOptions{Deterministic: true}).Marshal(&p)
+				out = append(out, fmt.Sprintf("%s/%s@v%d:%s", hit.ResType, hit.ResID, hit.ResVersion, hex.EncodeToString(canon)))
+			} else {
+				out = append(out, fmt.Sprintf("%s/%s@v%d:%s", hit.ResType, hit.ResID, hit.ResVersion, hex.EncodeToString(hit.ResourceProto)))
+			}
 		}
 		sort.Strings(out)
 		return out
@@ -691,7 +753,7 @@ func (m *storeDifferentialMachine) InvariantReplicaAndBackendConvergence(tc hege
 				}
 			default:
 				want := vers[len(vers)-1]
-				if cls != "ok" || rec == nil || rec.ResVersion != want.version || !bytes.Equal(rec.ResourceProto, want.protoData) {
+				if cls != "ok" || rec == nil || rec.ResVersion != want.version || !equalPatientProtos(rec.ResourceProto, want.protoData) {
 					tc.Errorf("invariant %s/%s: state drift got (%s, %+v), want v%d", tgt.name, resID, cls, rec, want.version)
 				}
 			}

@@ -51,14 +51,16 @@ type IndexExtractorFunc func(tenantID string, resID string, protoBytes []byte) (
 
 // ResourceInput is the input to write a single FHIR resource.
 type ResourceInput struct {
-	TenantID        string
-	ResType         string
-	ResID           string
-	ResourceProto   []byte         // proto-encoded FHIR resource
-	SearchIndexes   *SearchIndexes // extracted search index rows
-	IdempotencyKey  string         // Bundle ID for dedup
-	ExpectedVersion int            // Optional: if > 0, enforces optimistic concurrency (If-Match)
-	CreateOnly      bool           // Optional: if true, returns ErrResourceAlreadyExists when active resource exists
+	TenantID              string
+	ResType               string
+	ResID                 string
+	ResourceProto         []byte         // proto-encoded FHIR resource
+	SearchIndexes         *SearchIndexes // extracted search index rows
+	IdempotencyKey        string         // Bundle ID for dedup
+	ExpectedVersion       int            // Optional: if > 0, enforces optimistic concurrency (If-Match)
+	CreateOnly            bool           // Optional: if true, returns ErrResourceAlreadyExists when active resource exists
+	PublicationGeneration int64          // Optional: monotonic Doris sequence generation (auto-computed if <= 0)
+	OriginSourceRecordID  string         // Optional: immutable cross-source lineage ID (preserved on updates/merges)
 }
 
 // ResourceRecord represents a stored FHIR resource version and its metadata.
@@ -684,39 +686,71 @@ func DefaultGraphLinksForResource(resType string) []GraphLink {
 	}
 }
 
-// USCoreResourceTypes lists the 13 core US Core FHIR R4 resource types defined in buf.gen.yaml
-// that receive both dedicated physical LIST partitions in fhir_resource and strongly-typed
-// zero-blob projection tables (fhir_patient, fhir_observation, etc.).
+// USCoreResourceTypes lists the 29 core clinical and directory FHIR R4 resource types
+// that receive strongly-typed, zero-blob columnar tables (fhir_patient, fhir_observation,
+// etc.) in Apache Doris 4.x.
 var USCoreResourceTypes = []string{
 	"Patient",
 	"Encounter",
-	"Observation",
 	"Condition",
-	"Practitioner",
+	"Observation",
 	"MedicationRequest",
-	"AllergyIntolerance",
-	"Procedure",
 	"DiagnosticReport",
+	"Procedure",
+	"AllergyIntolerance",
 	"Immunization",
-	"Organization",
+	"DocumentReference",
+	"CarePlan",
+	"ServiceRequest",
+	"Appointment",
 	"Specimen",
+	"MedicationAdministration",
+	"MedicationDispense",
+	"MedicationStatement",
+	"FamilyMemberHistory",
+	"Coverage",
+	"Consent",
+	"Task",
+	"ImagingStudy",
+	"ResearchSubject",
+	"Communication",
+	"Practitioner",
+	"Organization",
 	"Location",
+	"Medication",
+	"PractitionerRole",
 }
 
 var usCoreTableNames = map[string]string{
-	"patient":            "fhir_patient",
-	"encounter":          "fhir_encounter",
-	"observation":        "fhir_observation",
-	"condition":          "fhir_condition",
-	"practitioner":       "fhir_practitioner",
-	"medicationrequest":  "fhir_medication_request",
-	"allergyintolerance": "fhir_allergy_intolerance",
-	"procedure":          "fhir_procedure",
-	"diagnosticreport":   "fhir_diagnostic_report",
-	"immunization":       "fhir_immunization",
-	"organization":       "fhir_organization",
-	"specimen":           "fhir_specimen",
-	"location":           "fhir_location",
+	"patient":                  "fhir_patient",
+	"encounter":                "fhir_encounter",
+	"condition":                "fhir_condition",
+	"observation":              "fhir_observation",
+	"medicationrequest":        "fhir_medication_request",
+	"diagnosticreport":         "fhir_diagnostic_report",
+	"procedure":                "fhir_procedure",
+	"allergyintolerance":       "fhir_allergy_intolerance",
+	"immunization":             "fhir_immunization",
+	"documentreference":        "fhir_document_reference",
+	"careplan":                 "fhir_care_plan",
+	"servicerequest":           "fhir_service_request",
+	"appointment":              "fhir_appointment",
+	"specimen":                 "fhir_specimen",
+	"medicationadministration": "fhir_medication_administration",
+	"medicationdispense":       "fhir_medication_dispense",
+	"medicationstatement":      "fhir_medication_statement",
+	"familymemberhistory":      "fhir_family_member_history",
+	"coverage":                 "fhir_coverage",
+	"consent":                  "fhir_consent",
+	"task":                     "fhir_task",
+	"imagingstudy":             "fhir_imaging_study",
+	"researchsubject":          "fhir_research_subject",
+	"communication":            "fhir_communication",
+	"practitioner":             "fhir_practitioner",
+	"organization":             "fhir_organization",
+	"location":                 "fhir_location",
+	"medication":               "fhir_medication",
+	"practitionerrole":         "fhir_practitioner_role",
 }
 
 // CoreResourceTableName returns the strongly-typed columnar projection table name (e.g. "fhir_observation")

@@ -1,0 +1,295 @@
+syntax = "proto3";
+
+package flint.doris.v1;
+
+import "google/protobuf/timestamp.proto";
+import "proto/proto2type/options.proto";
+
+option go_package = "github.com/flint-fhir/flint/gen/go/flint/doris/v1;dorisv1";
+
+// PatientEnvelope holds the canonical Azra APID, lineage, versioning, and FHIR
+// Resource/DomainResource metadata columns shared by all 24 patient-scoped core tables.
+message PatientEnvelope {
+  string patient_id = 1 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+    is_unique_key: true
+  }];
+  string res_id = 2 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+    is_unique_key: true
+    inverted_index: true
+  }];
+  string tenant_id = 3 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+    is_unique_key: true
+  }];
+  string fhir_patient_ref_id = 4 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+    default_value: ""
+    inverted_index: true
+  }];
+  int32 res_version = 5 [(proto2type.field).column = {
+    doris_type: "INT"
+    iceberg_type: "INT"
+    default_value: "1"
+  }];
+  bool is_deleted = 6 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  string record_status = 7 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+    default_value: "ACTIVE"
+    inverted_index: true
+  }];
+  string source_kind = 8 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+    default_value: "FHIR_R4"
+  }];
+  string origin_source_record_id = 9 [(proto2type.field).column = {
+    doris_type: "VARCHAR(128)"
+    iceberg_type: "STRING"
+    default_value: ""
+    inverted_index: true
+  }];
+  int64 publication_generation = 10 [(proto2type.field).column = {
+    doris_type: "BIGINT"
+    iceberg_type: "LONG"
+    is_sequence_col: true
+    default_value: "0"
+  }];
+  google.protobuf.Timestamp last_updated = 11 [(proto2type.field).column = {
+    doris_type: "DATETIMEV2(6)"
+    iceberg_type: "TIMESTAMPTZ"
+    doris_nullable: false
+  }];
+  optional string idempotency_key = 12 [(proto2type.field).column = {
+    doris_type: "VARCHAR(128)"
+    iceberg_type: "STRING"
+  }];
+  bool has_extensions = 13 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  bool has_overflow_elements = 14 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  bool has_child_rows = 15 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  optional string implicit_rules = 16 [(proto2type.field).column = {
+    doris_type: "VARCHAR(512)"
+    iceberg_type: "STRING"
+  }];
+  optional string language = 17 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+  }];
+  optional string meta_source = 18 [(proto2type.field).column = {
+    doris_type: "VARCHAR(512)"
+    iceberg_type: "STRING"
+  }];
+  repeated string meta_profiles = 19 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+  }];
+  repeated string meta_security = 20 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+  }];
+  repeated string meta_tags = 21 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+  }];
+  optional string narrative_status = 22 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+  }];
+  optional string narrative_div = 23 [(proto2type.field).column = {
+    doris_type: "STRING"
+    iceberg_type: "STRING"
+  }];
+  string event_month = 24 [(proto2type.field).column = {
+    doris_type: "DATEV2"
+    iceberg_type: "DATE"
+    is_partition_key: true
+    default_value: "1970-01-01"
+  }];
+}
+
+// DirectoryEnvelope holds tenant/resource keys, lineage, and FHIR metadata columns
+// shared by the 5 non-patient directory/reference core tables.
+message DirectoryEnvelope {
+  string tenant_id = 1 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+    is_unique_key: true
+  }];
+  string res_id = 2 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+    is_unique_key: true
+    inverted_index: true
+  }];
+  int32 res_version = 3 [(proto2type.field).column = {
+    doris_type: "INT"
+    iceberg_type: "INT"
+    default_value: "1"
+  }];
+  bool is_deleted = 4 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  string record_status = 5 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+    default_value: "ACTIVE"
+    inverted_index: true
+  }];
+  string source_kind = 6 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+    default_value: "FHIR_R4"
+  }];
+  string origin_source_record_id = 7 [(proto2type.field).column = {
+    doris_type: "VARCHAR(128)"
+    iceberg_type: "STRING"
+    default_value: ""
+    inverted_index: true
+  }];
+  int64 publication_generation = 8 [(proto2type.field).column = {
+    doris_type: "BIGINT"
+    iceberg_type: "LONG"
+    is_sequence_col: true
+    default_value: "0"
+  }];
+  google.protobuf.Timestamp last_updated = 9 [(proto2type.field).column = {
+    doris_type: "DATETIMEV2(6)"
+    iceberg_type: "TIMESTAMPTZ"
+    doris_nullable: false
+  }];
+  optional string idempotency_key = 10 [(proto2type.field).column = {
+    doris_type: "VARCHAR(128)"
+    iceberg_type: "STRING"
+  }];
+  bool has_extensions = 11 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  bool has_overflow_elements = 12 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  bool has_child_rows = 13 [(proto2type.field).column = {
+    doris_type: "BOOLEAN"
+    iceberg_type: "BOOLEAN"
+    default_value: "false"
+  }];
+  optional string implicit_rules = 14 [(proto2type.field).column = {
+    doris_type: "VARCHAR(512)"
+    iceberg_type: "STRING"
+  }];
+  optional string language = 15 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+  }];
+  optional string meta_source = 16 [(proto2type.field).column = {
+    doris_type: "VARCHAR(512)"
+    iceberg_type: "STRING"
+  }];
+  repeated string meta_profiles = 17 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+  }];
+  repeated string meta_security = 18 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+  }];
+  repeated string meta_tags = 19 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+  }];
+  optional string narrative_status = 20 [(proto2type.field).column = {
+    doris_type: "VARCHAR(32)"
+    iceberg_type: "STRING"
+  }];
+  optional string narrative_div = 21 [(proto2type.field).column = {
+    doris_type: "STRING"
+    iceberg_type: "STRING"
+  }];
+}
+
+// ClinicalCommonFields holds the uniform SQL-on-FHIR v2 & inverted-index search
+// token columns shared across all 29 core tables.
+message ClinicalCommonFields {
+  optional string encounter_id = 1 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+    inverted_index: true
+  }];
+  optional string code_system = 2 [(proto2type.field).column = {
+    doris_type: "VARCHAR(256)"
+    iceberg_type: "STRING"
+    inverted_index: true
+  }];
+  optional string code = 3 [(proto2type.field).column = {
+    doris_type: "VARCHAR(128)"
+    iceberg_type: "STRING"
+    inverted_index: true
+  }];
+  optional google.protobuf.Timestamp effective_start = 4 [(proto2type.field).column = {
+    doris_type: "DATETIMEV2(6)"
+    iceberg_type: "TIMESTAMPTZ"
+  }];
+  optional google.protobuf.Timestamp effective_end = 5 [(proto2type.field).column = {
+    doris_type: "DATETIMEV2(6)"
+    iceberg_type: "TIMESTAMPTZ"
+  }];
+  optional double value_quantity = 6 [(proto2type.field).column = {
+    doris_type: "DOUBLE"
+    iceberg_type: "DOUBLE"
+  }];
+  optional string value_unit_sys = 7 [(proto2type.field).column = {
+    doris_type: "VARCHAR(128)"
+    iceberg_type: "STRING"
+  }];
+  optional string value_unit_code = 8 [(proto2type.field).column = {
+    doris_type: "VARCHAR(64)"
+    iceberg_type: "STRING"
+  }];
+  repeated string string_tokens = 9 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+    inverted_index: true
+  }];
+  repeated string code_tokens = 10 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+    inverted_index: true
+  }];
+  repeated string reference_tokens = 11 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+    inverted_index: true
+  }];
+  repeated string uri_tokens = 12 [(proto2type.field).column = {
+    doris_type: "ARRAY<VARCHAR(512)>"
+    iceberg_type: "LIST<STRING>"
+    inverted_index: true
+  }];
+}

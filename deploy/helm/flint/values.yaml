@@ -64,7 +64,18 @@ store:
   dorisDSN: ""
   dorisDatabase: "flint"
   dorisGroupCommit: "async_mode"
+  dorisTenantBuckets: ""
+  dorisColocateGroup: ""
+  dorisStorageVault: ""
+  dorisGroupCommitIntervalMs: ""
   sqliteDSN: "/var/lib/flint/flint.db"
+
+patientMatcher:
+  mode: ""
+  endpoint: ""
+  timeout: "3s"
+  failOpen: false
+  insecureGRPC: false
 
 auth:
   enforceDevAuth: false
