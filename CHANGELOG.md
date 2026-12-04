@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Zero-Blob Typed Columnar Apache Doris 4.x Storage (`store/doris/`)**:
+  - Eliminated `resource_proto_hex` blob storage in Apache Doris in favor of `39` zero-JSON, zero-blob (`0` `JSON`/`VARIANT`/`STRUCT` columns) typed columnar Unique Key Merge-on-Write (MoW) tables: `29` core clinical/directory tables, `2` hot child tables (`fhir_patient_identifier`, `fhir_observation_component`), `4` colocated lossless structural/extension/fallback tables (`fhir_extension`, `fhir_resource_index`, `fhir_resource_element`, `fhir_resource_history`), `2` operational tables (`fhir_audit_event`, `fhir_export_job`), and `2` cluster coordination tables (`fhir_cluster_secret`, `fhir_cluster_state`) with `USING INVERTED` indexes and Doris Async Materialized View (MTMV) compatibility.
+- **Azra APID Colocation & Lossless Patient Unmerge (`store/doris/`)**:
+  - Colocated all patient-scoped Doris tables in `azra_patient_group` on canonical `patient_id` (`urn:azra:apid`), added immutable `origin_source_record_id` and monotonic `publication_generation` columns, and implemented `ReassignPatientRecords` for lossless patient unmerge across shared SQL planes.
+- **Pluggable `Patient/$match` MPI Delegation (`pkg/mpi/`, `server/`, `cmd/flintd/`)**:
+  - Added the `server.PatientMatcher` interface (defaulting to Flint's built-in matcher) with optional ConnectRPC and gRPC delegation to an external Master Patient Index service via `FLINT_PATIENT_MATCHER_*` / `--patient-matcher-*` options.
+- **Live Apache Doris 4.1.5 41/41 HL7 Inferno Certification**:
+  - Verified all `41/41` official HL7 Inferno conformance suites (`37` headless US Regulatory/US Core/ONC g10/Da Vinci/CARIN/IPS/IPA/Bulk/SMART + `4` AU Core v1/v2, AU PS v1, FAST Security) with `0` failures and `0` errors against live Apache Doris 4.1.5, alongside async MTMV validation (`SyncWithBaseTables: 1`).
+
+### Fixed
+
+- Wrapped Doris `ARRAY<...>` select projections in `to_json(col) AS col` so inner double quotes over the MySQL driver wire protocol decode reliably (`store/doris/`).
+- Parsed Doris `DATEV2` (`birth_date`) values returned as RFC3339 / `time.Time.String()` strings under `parseTime=true` in `core_mappers.go` (`store/doris/`).
+
 ## [0.8.1] - 2026-12-01
 
 ### Added

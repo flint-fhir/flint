@@ -12,7 +12,26 @@ data:
   FLINT_REFERENTIAL_INTEGRITY: {{ .Values.store.referentialIntegrity | quote }}
   FLINT_DORIS_DATABASE: {{ .Values.store.dorisDatabase | quote }}
   FLINT_DORIS_GROUP_COMMIT: {{ .Values.store.dorisGroupCommit | quote }}
+  {{- if .Values.store.dorisTenantBuckets }}
+  FLINT_DORIS_TENANT_BUCKETS: {{ .Values.store.dorisTenantBuckets | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisColocateGroup }}
+  FLINT_DORIS_COLOCATE_GROUP: {{ .Values.store.dorisColocateGroup | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisStorageVault }}
+  FLINT_DORIS_STORAGE_VAULT: {{ .Values.store.dorisStorageVault | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisGroupCommitIntervalMs }}
+  FLINT_DORIS_GROUP_COMMIT_INTERVAL_MS: {{ .Values.store.dorisGroupCommitIntervalMs | quote }}
+  {{- end }}
   FLINT_SQLITE_DSN: {{ .Values.store.sqliteDSN | quote }}
+  {{- if or .Values.patientMatcher.endpoint .Values.patientMatcher.mode }}
+  FLINT_PATIENT_MATCHER_MODE: {{ .Values.patientMatcher.mode | default "connect" | quote }}
+  FLINT_PATIENT_MATCHER_ENDPOINT: {{ .Values.patientMatcher.endpoint | quote }}
+  FLINT_PATIENT_MATCHER_TIMEOUT: {{ .Values.patientMatcher.timeout | default "3s" | quote }}
+  FLINT_PATIENT_MATCHER_FAIL_OPEN: {{ .Values.patientMatcher.failOpen | quote }}
+  FLINT_PATIENT_MATCHER_INSECURE_GRPC: {{ .Values.patientMatcher.insecureGRPC | quote }}
+  {{- end }}
   FLINT_SMART_ENFORCE_DEV_AUTH: {{ .Values.auth.enforceDevAuth | quote }}
   FLINT_SMART_REQUIRE_CLIENT_JWK: {{ .Values.auth.requireClientJWK | quote }}
   {{- if .Values.auth.oidcIssuer }}
