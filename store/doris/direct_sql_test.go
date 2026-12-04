@@ -150,6 +150,7 @@ var (
 	reQualifiedTbl  = regexp.MustCompile("`([a-zA-Z_][a-zA-Z0-9_]*)`\\.`([a-zA-Z_][a-zA-Z0-9_]*)`")
 	reCreateDB      = regexp.MustCompile("^CREATE\\s+DATABASE\\s+IF\\s+NOT\\s+EXISTS\\s+`?([a-zA-Z0-9_]+)`?$")
 	reSetVarComment = regexp.MustCompile(`/\*\+\s*SET_VAR\([^)]*\)\s*\*/\s*`)
+	reToJSONSelect  = regexp.MustCompile("(?i)to_json\\(([^)]+)\\)\\s+AS\\s+`?[a-zA-Z0-9_]+`?")
 	reArrayPlace    = regexp.MustCompile(`\[(\?(?:,\s*\?)*)\]`)
 	reArrayContains = regexp.MustCompile("(?i)array_contains\\((`?[a-zA-Z_][a-zA-Z0-9_.]*`?),\\s*\\?\\)")
 	reArrayType     = regexp.MustCompile(`ARRAY<[^>]+>`)
@@ -231,6 +232,7 @@ func translateDorisSQLForSQLite(rawSQL string) string {
 	}
 	if strings.HasPrefix(trimUpper, "SELECT") {
 		q = reSetVarComment.ReplaceAllString(q, "")
+		q = reToJSONSelect.ReplaceAllString(q, "$1")
 		q = reArrayContains.ReplaceAllString(q, "EXISTS (SELECT 1 FROM json_each($1) WHERE value = ?)")
 		return q
 	}
@@ -2105,4 +2107,63 @@ func TestDirectSQL_ZeroBlob_APID_Unmerge_ChildTables_And_ZeroNPlusOne(t *testing
 	}
 	assert.Equal(t, 1, compSelects, "expected exactly 1 batched SELECT on fhir_observation_component for 8 Observations (zero N+1)")
 	assert.Equal(t, 1, extSelects, "expected exactly 1 batched SELECT on fhir_extension for 8 Observations (zero N+1)")
+}
+
+func TestDirectSQL_ToJSONArraySelectAndQuotedStrings(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTestDorisSQLiteDB(t, "to_json_array_select")
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+	patMsg := &patpb.Patient{
+		Id: &dtpb.Id{Value: "pat-quoted"},
+		Name: []*dtpb.HumanName{
+			{
+				Family: &dtpb.String{Value: "O'Connor"},
+				Given:  []*dtpb.String{{Value: `Elizabeth "Liz"`}},
+			},
+		},
+		Telecom: []*dtpb.ContactPoint{
+			{
+				Value: &dtpb.String{Value: "555-0100"},
+			},
+		},
+	}
+	patBytes, err := proto.Marshal(patMsg)
+	require.NoError(t, err)
+
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-quote",
+		ResType:       "Patient",
+		ResID:         "pat-quoted",
+		ResourceProto: patBytes,
+		SearchIndexes: &store.SearchIndexes{
+			Tokens: []store.SpidxToken{
+				{TenantID: "t-quote", ResType: "Patient", ResID: "pat-quoted", SpName: "telecom", SpValue: `[system:{value:PHONE} value:{value:"555-0100"}]`},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	stmtStart := len(ds.ExecutedStatements())
+	rec, err := ds.ReadResourceWithMeta(ctx, "t-quote", "Patient", "pat-quoted")
+	require.NoError(t, err)
+	var got patpb.Patient
+	require.NoError(t, proto.Unmarshal(rec.ResourceProto, &got))
+	assert.True(t, proto.Equal(patMsg, &got))
+
+	stmts := ds.ExecutedStatements()[stmtStart:]
+	var sawToJSON bool
+	for _, st := range stmts {
+		if strings.Contains(st, "to_json(code_tokens) AS code_tokens") && strings.Contains(st, "to_json(given_names) AS given_names") {
+			sawToJSON = true
+			break
+		}
+	}
+	assert.True(t, sawToJSON, "expected Doris SELECT projection to wrap ARRAY columns with to_json(...) AS ...")
 }

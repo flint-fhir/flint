@@ -3368,7 +3368,8 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 
 	var stubs []rowStub
 	for _, spec := range AllCoreTableSpecs() {
-		cols := formatDorisIdentList(spec.NewRow().Columns())
+		sample := spec.NewRow()
+		cols := formatDorisSelectList(sample.Columns(), sample.Values())
 		q := fmt.Sprintf(`SELECT %s FROM %s WHERE record_status != 'MERGED_OUT'`, cols, spec.TableName)
 		rows, err := s.db.QueryContext(ctx, q)
 		if err != nil {
@@ -3390,7 +3391,7 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 	}
 
 	var sampleIdx dorisschema.FhirResourceIndexRowDoris
-	idxQ := fmt.Sprintf(`SELECT %s FROM fhir_resource_index WHERE record_status != 'MERGED_OUT'`, formatDorisIdentList(sampleIdx.Columns()))
+	idxQ := fmt.Sprintf(`SELECT %s FROM fhir_resource_index WHERE record_status != 'MERGED_OUT'`, formatDorisSelectList(sampleIdx.Columns(), sampleIdx.Values()))
 	idxRows, err := s.db.QueryContext(ctx, idxQ)
 	if err != nil {
 		return fmt.Errorf("doris load fhir_resource_index: %w", err)

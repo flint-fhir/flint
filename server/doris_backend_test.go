@@ -283,6 +283,7 @@ var (
 	regSrvDorisOnce  sync.Once
 	srvDorisState    = &srvDorisSQLiteState{dsns: make(map[string]string)}
 	srvReSetVar      = regexp.MustCompile(`/\*\+\s*SET_VAR\([^)]*\)\s*\*/\s*`)
+	srvReToJSONSel   = regexp.MustCompile("(?i)to_json\\(([^)]+)\\)\\s+AS\\s+`?[a-zA-Z0-9_]+`?")
 	srvReArrayPlace  = regexp.MustCompile(`\[(\?(?:,\s*\?)*)\]`)
 	srvReArrContains = regexp.MustCompile("(?i)array_contains\\((`?[a-zA-Z_][a-zA-Z0-9_.]*`?),\\s*\\?\\)")
 	srvReArrayType   = regexp.MustCompile(`ARRAY<[^>]+>`)
@@ -371,6 +372,7 @@ func srvTranslateSQL(q string) string {
 	}
 	if strings.HasPrefix(up, "SELECT") {
 		q = srvReSetVar.ReplaceAllString(q, "")
+		q = srvReToJSONSel.ReplaceAllString(q, "$1")
 		return srvReArrContains.ReplaceAllString(q, "EXISTS (SELECT 1 FROM json_each($1) WHERE value = ?)")
 	}
 	return q

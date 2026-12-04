@@ -188,6 +188,38 @@ func formatDorisIdentList(cols []string) string {
 	return strings.Join(formatted, ", ")
 }
 
+// formatDorisSelectList renders a SELECT projection list where Apache Doris ARRAY columns
+// are wrapped with `to_json(col) AS col`. Doris's MySQL wire protocol omits backslash escaping
+// for inner double quotes inside ARRAY<VARCHAR> text serialization, whereas to_json(col)
+// guarantees RFC-8259 JSON for DorisStringArray.Scan (and other Doris array scanners).
+func formatDorisSelectList(cols []string, sampleVals []any) string {
+	formatted := make([]string, len(cols))
+	for i, c := range cols {
+		ident := formatDorisIdent(c)
+		if i < len(sampleVals) && isDorisArrayValue(sampleVals[i]) {
+			formatted[i] = fmt.Sprintf("to_json(%s) AS %s", ident, ident)
+			continue
+		}
+		formatted[i] = ident
+	}
+	return strings.Join(formatted, ", ")
+}
+
+func isDorisArrayValue(v any) bool {
+	switch v.(type) {
+	case dorisschema.DorisStringArray, *dorisschema.DorisStringArray, []string,
+		dorisschema.DorisFloat32Array, *dorisschema.DorisFloat32Array, []float32,
+		dorisschema.DorisFloat64Array, *dorisschema.DorisFloat64Array, []float64,
+		dorisschema.DorisInt32Array, *dorisschema.DorisInt32Array, []int32,
+		dorisschema.DorisInt64Array, *dorisschema.DorisInt64Array, []int64,
+		dorisschema.DorisUint64Array, *dorisschema.DorisUint64Array, []uint64,
+		dorisschema.DorisBoolArray, *dorisschema.DorisBoolArray, []bool:
+		return true
+	default:
+		return false
+	}
+}
+
 func reorderDescriptorColumns(cols []dorisschema.DorisColumnDescriptor, uks []string) []dorisschema.DorisColumnDescriptor {
 	if len(uks) == 0 {
 		return cols

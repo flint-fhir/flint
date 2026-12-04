@@ -1,38 +1,38 @@
 # Graph Report - flint  (2026-12-03)
 
 ## Corpus Check
-- 464 files · ~1,415,910 words
+- 464 files · ~1,416,426 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 6850 nodes · 21818 edges · 229 communities (161 shown, 62 thin omitted)
-- Extraction: 93% EXTRACTED · 7% INFERRED · 0% AMBIGUOUS · INFERRED: 1606 edges (avg confidence: 0.85)
+- 6668 nodes · 21019 edges · 223 communities (168 shown, 48 thin omitted)
+- Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 1583 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `b26f7658`
+- Built from commit: `9ff69cee`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- ResourceRecord
+- Store
 - New
 - net/http.Client
-- google.golang.org/protobuf/runtime/protoimpl.UnknownFields
+- PatientDemographics
 - .executeBulkExport
-- auth.go
-- SearchIndexes
+- SmartScope
+- LintDorisTableEvolution
 - SecurityContext
 - net/http.Request
 - google.golang.org/protobuf/runtime/protoimpl.MessageState
 - ccda/parser.go
-- runCrossReplicaContinuitySuite
-- .Scan
+- FhirOrganizationRow
+- DorisStringArray
 - sqlonfhir.go
 - doris_tables.go
-- ingest.go
+- FhirMedicationAdministrationRow
 - JWKSet
-- SearchParams
+- doris/store_test.go
 - Producer
 - Flint — Decoupled FHIR R4 API & Pluggable Clinical Storage Engine
 - query_duckdb.py
@@ -41,21 +41,21 @@
 - rules/graphify.md
 - workflows/graphify.md
 - flint-analytics
-- json_codec.go
+- google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor
 - Store
 - NewStoreRecorder
 - context.Context
 - validator.go
-- SmartScope
+- Action
 - testing.T
 - Server
 - README.md
-- extractSingleFieldValue
+- FhirCommunicationRow
 - cqm_stratifiers_sde.go
 - Contributing to Flint
-- sdc_document.go
+- IsPatientRestricted
 - Contributor Covenant Code of Conduct
-- ClinicalCommonFields
+- FhirAllergyIntoleranceRow
 - patch.go
 - Server
 - time.Duration
@@ -63,43 +63,43 @@
 - FhirObservationComponentRow
 - WithTenantIsolation
 - .authMiddleware
+- DefaultIndexExtractors
 - Store
-- Store
-- Server
+- mempg_test.go
 - DirectoryEnvelope
 - HL7 Inferno US Core v6.1.0 & ONC `(g)(10)` Certification Harness
 - loader.go
 - mcp/mcp.go
-- MatchPatientsRequest
-- New
+- setupPatientMatchTestServer
+- doris/store.go
 - database/sql/driver.Tx
 - HybridStore
 - doris/schema.go
 - operations.go
-- Activities
+- database/sql/driver.Rows
 - search_eval.go
-- FromContext
+- plandef.go
 - PatientEnvelope
 - Installation & Quickstart
-- store/search_parse.go
-- AllR4ResourceDescriptors
+- search_parse.go
+- typed_codec.go
 - mapper.go
 - SearchIndexes
-- core_tables.pb.go
+- FhirConsentRow
 - run
 - database/sql/driver.NamedValue
 - Store
 - core_mappers.go
 - fhirpath_temporal_boundary.go
-- types.go
-- store/extract_dynamic.go
+- SearchResult
+- extract_dynamic.go
 - fhirpath_semantics.go
-- .handlePatientMatch
-- requestBaseURL
+- .mutateInstanceMeta
+- .handleCDSServiceInvoke
 - validateDorisDescriptor
 - DorisScanner
-- time.Time
-- strField
+- Store
+- terminology_tx.go
 - e2eDeps
 - database/sql/driver.Value
 - FhirObservationRow
@@ -107,34 +107,34 @@
 - .handlePatientSHLinkIssue
 - .FromProto
 - Run
-- Span
+- SpanContext
 - fhirpath_engine.go
 - wsSubscriberConn
 - AuditRecord
-- ExtractConditionIndexes
+- ExtractEncounterIndexes
 - hl7v2/parser.go
-- FhirExtensionRow
+- google.golang.org/protobuf/types/known/timestamppb.Timestamp
 - fhirxml.go
 - evalFHIRPathFunction
-- FhirResourceIndexRow
+- FhirMedicationDispenseRow
 - FhirPatientRow
 - touchstone_client.py
 - newSQLiteTrack4Server
 - Changelog
-- terminology_tx.go
+- .handlePatientMemberMatch
 - SearchParams
 - Client
 - validator_trustdoc.go
-- SearchResult
+- run
 - FhirConditionRow
 - Tracer
 - Server
 - Manager
 - FhirMedicationRequestRow
 - observability.go
-- DorisStringArray
-- FhirPatientIdentifierRow
-- writeOAuthError
+- AllR4ResourceDescriptors
+- BuildIcebergAlterTableSQL
+- cqm_cds.go
 - run_suites.rb
 - database/sql/driver.Conn
 - .mapPatient
@@ -146,48 +146,48 @@
 - FhirImagingStudyRow
 - FhirImmunizationRow
 - FhirServiceRequestRow
-- DecodeAES256Key
+- net/http/httptest.Server
 - FhirProcedureRow
 - FhirTaskRow
 - otlp.go
-- FhirLocationRowDoris
+- direct_sql_test.go
 - FhirCarePlanRow
-- FhirFamilyMemberHistoryRow
+- ClinicalCommonFields
 - FhirMedicationStatementRow
 - Server
-- FhirAppointmentRow
-- FhirCoverageRow
-- FhirPractitionerRow
+- patient_matcher_grpc.pb.go
+- RemoteMatcher
+- Span
 - lruCache
 - google.golang.org/protobuf/reflect/protoreflect.Message
-- subscription.go
-- jwt.go
+- SmartConfiguration
+- ParseJWT
 - FhirLocationRow
 - flatLocationResponseWriter
-- google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor
-- terminologyConcept
-- FhirSpecimenRow
-- testing.F
+- worker/main_test.go
+- newTxConformanceTestServer
+- TestDoris4xDDLHardConstraints
+- time.Time
 - Message
 - qr.go
 - Server
-- .handleBulkImport
+- import_purge_diff.go
 - validator_trustdoc_test.go
-- bundle.go
+- NewEmbeddedServer
 - .executeTestScriptOperation
-- Message
+- MemoryPublisher
 - Flint Architecture: Decoupled FHIR R4 API Layer & Pluggable Storage Plane
 - locker.go
 - hegel.dev/go/hegel.TestCase
 - .idempotencyMiddleware
 - storeDifferentialMachine
-- certStubConn
+- runCertifyCLI
 - FlintTrack8Payloads
-- FhirObservationRowDoris
-- memPGTx
+- MatchPatientsRequest
+- memPGStore
 - Server
 - newHardeningSQLiteServer
-- loadtest/main_test.go
+- conformance_sqlonfhir_official_test.go
 - applyDorisAtlasSubBlock
 - decodeMessageChildren
 - pas_helpers.go
@@ -195,27 +195,27 @@
 - conformance_fhirpath_official_test.go
 - traceSlogHandler
 - simPGConn
-- FhirFamilyMemberHistoryRowDoris
-- subscription_ws.go
-- .handleCodeSystemLookup
+- Server
+- TenantGrant
+- Server
 - install.sh
 - conformance_hl7_patch_vectors_test.go
-- mockPGConn
-- FhirDiagnosticReportRowDoris
-- FhirDocumentReferenceRowDoris
-- FhirEncounterRowDoris
-- FhirPatientIdentifierRowDoris
-- FhirPatientRowDoris
+- FhirObservationComponentRowDoris
+- .MatchPatients
+- assertGoogleFHIRProtoRoundTrip
+- SMART on FHIR v2 & Identity Architecture
+- [0.5.0] - 2026-11-14
+- [0.6.0] - 2026-11-17
 - newTrack4TestServer
 - tenantRateLimiter
-- writePublicFHIRCollectionBundle
+- .handleCertify
 - app.js
-- UpstreamError
+- client.go
 - run_legacy_conformance.sh
-- DorisUint64Array
+- [0.3.0] - 2026-11-11
 - [0.4.0] - 2026-11-13
-- [0.8.0] - 2026-11-30
-- [0.8.1] - 2026-12-01
+- [0.7.0] - 2026-11-20
+- mockPGTx
 - FlintTrack7Payloads
 - run-au-core.sh
 - run-headless.sh
@@ -225,13 +225,6 @@
 - ValidateHL7v2
 - run_touchstone_conformance.sh
 - run_tx_tests.sh
-- ExtractAllergyIntoleranceIndexes
-- ExtractDiagnosticReportIndexes
-- ExtractImmunizationIndexes
-- ExtractLocationIndexes
-- ExtractMedicationRequestIndexes
-- ExtractOrganizationIndexes
-- ExtractSpecimenIndexes
 - touchstone/README.md
 - fhirxml/testdata/hl7-r4/ATTRIBUTION.md
 - validation/testdata/hl7-r4/ATTRIBUTION.md
@@ -240,217 +233,201 @@
 - testscripts-r4/LICENSE.md
 
 ## God Nodes (most connected - your core abstractions)
-1. `writeOperationOutcome()` - 202 edges
-2. `Server` - 158 edges
+1. `writeOperationOutcome()` - 196 edges
+2. `Server` - 156 edges
 3. `cleanID()` - 147 edges
-4. `New()` - 147 edges
+4. `New()` - 143 edges
 5. `Server` - 132 edges
-6. `RegisterDefaultResourceTypes()` - 126 edges
+6. `RegisterDefaultResourceTypes()` - 124 edges
 7. `Store` - 105 edges
 8. `Store` - 105 edges
 9. `FromContext()` - 104 edges
-10. `New()` - 104 edges
+10. `extractParamString()` - 102 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `Run()` --calls--> `doReq()`  [INFERRED]
   pkg/certify/certify.go → server/coverage_wave56_test.go
 - `buildWorkerActivities()` --references--> `Producer`  [EXTRACTED]
   cmd/worker/main.go → automq/producer.go
-- `runDelete()` --calls--> `NewProducer()`  [EXTRACTED]
-  cmd/e2e/delete.go → automq/producer.go
 - `defaultE2EDeps()` --calls--> `NewProducer()`  [EXTRACTED]
   cmd/e2e/main.go → automq/producer.go
-- `runRecovery()` --calls--> `NewProducer()`  [EXTRACTED]
-  cmd/e2e/recovery.go → automq/producer.go
+- `run()` --calls--> `NewProducer()`  [EXTRACTED]
+  cmd/flintd/main.go → automq/producer.go
+- `runWorker()` --calls--> `NewProducer()`  [EXTRACTED]
+  cmd/worker/main.go → automq/producer.go
 
 ## Import Cycles
 - None detected.
 
-## Communities (229 total, 62 thin omitted)
+## Communities (223 total, 48 thin omitted)
 
-### Community 0 - "ResourceRecord"
-Cohesion: 0.10
-Nodes (24): database/sql.Tx, sync.Map, BundleOperation, BundleOperationType, BundleOpResult, ResourceInput, hardDeleteResourceInTx(), acquireSortedResourceLocks() (+16 more)
+### Community 0 - "Store"
+Cohesion: 0.12
+Nodes (14): database/sql.Tx, acquireSortedResourceLocks(), bulkInsertDates(), bulkInsertQuantities(), bulkInsertReferences(), bulkInsertStrings(), bulkInsertTokens(), bulkInsertURIs() (+6 more)
 
 ### Community 1 - "New"
 Cohesion: 0.09
-Nodes (92): main(), runCertifyCLI(), TestSeedRun_EndToEndIntegration(), google.golang.org/protobuf/proto.Message, TestWritePostgresBatch_WithExtractors(), ParseScopes(), NewMockTokenValidator(), TestServer_BundlePatchAndConditionalCRUD() (+84 more)
+Nodes (90): TestSeedRun_EndToEndIntegration(), google.golang.org/protobuf/proto.Message, TestWritePostgresBatch_WithExtractors(), ParseScopes(), NewMockTokenValidator(), TestServer_BundlePatchAndConditionalCRUD(), TestServer_CertifyEndpointAndRunner(), TestServer_CriticalSecurityAndSearchHardening() (+82 more)
 
 ### Community 2 - "net/http.Client"
-Cohesion: 0.09
-Nodes (38): CheckResult, cliOptions, Config, Report, parseCLIOptions(), TestParseCLIOptions(), net/http.Client, net/http.Response (+30 more)
+Cohesion: 0.10
+Nodes (34): CheckResult, Config, Report, net/http.Client, net/http.Response, defaultCertifyCohortBundle(), Run(), signES384ClientAssertion() (+26 more)
 
-### Community 3 - "google.golang.org/protobuf/runtime/protoimpl.UnknownFields"
-Cohesion: 0.06
-Nodes (8): file_proto_flint_mpi_v1_patient_matcher_proto_init(), file_proto_flint_mpi_v1_patient_matcher_proto_rawDescGZIP(), init(), google.golang.org/protobuf/runtime/protoimpl.UnknownFields, MatchCandidate, MatchIdentifier, MatchPatientsResponse, PatientDemographics
+### Community 3 - "PatientDemographics"
+Cohesion: 0.08
+Nodes (5): file_proto_flint_mpi_v1_patient_matcher_proto_init(), file_proto_flint_mpi_v1_patient_matcher_proto_rawDescGZIP(), init(), MatchIdentifier, PatientDemographics
 
 ### Community 4 - ".executeBulkExport"
-Cohesion: 0.16
-Nodes (11): cleanExportPatientRef(), Server, isProtoExportFormat(), isProtoExportJob(), isValidNDJSONFormat(), matchesExportTypeFilter(), parseExportRequest(), exportJob (+3 more)
+Cohesion: 0.14
+Nodes (12): matchesCDSAudience(), cleanExportPatientRef(), Server, isProtoExportFormat(), isProtoExportJob(), isValidNDJSONFormat(), matchesExportTypeFilter(), parseExportRequest() (+4 more)
 
-### Community 5 - "auth.go"
-Cohesion: 0.29
-Nodes (9): contextKey, ParseRoleToScopesMap(), ParseSingleScope(), ScopeMatches(), splitSystemCode(), TestProperty_QueryParameterFilterInvariance(), TestProperty_SMARTV1GrammarAcceptance(), TestProperty_SMARTV2GrammarAcceptance() (+1 more)
+### Community 5 - "SmartScope"
+Cohesion: 0.14
+Nodes (17): contextKey, TrustClaims, cloneScopes(), mapRolesToScopes(), mergeSmartScopes(), ParseRoleToScopesMap(), ParseSingleScope(), ScopeMatches() (+9 more)
 
-### Community 6 - "SearchIndexes"
-Cohesion: 0.07
-Nodes (50): ExtractAllergyIntoleranceIndexes(), ExtractConditionIndexes(), SearchIndexes, ExtractDiagnosticReportIndexes(), ExtractImmunizationIndexes(), ExtractLocationIndexes(), ExtractMedicationRequestIndexes(), ExtractOrganizationIndexes() (+42 more)
+### Community 6 - "LintDorisTableEvolution"
+Cohesion: 0.13
+Nodes (27): DorisEvolutionViolation, DorisLintRule, BuildDorisAlterTableSQL(), BuildDorisSchemaMigrationSQL(), BuildStarRocksAlterTableSQL(), BuildStarRocksSchemaMigrationSQL(), dorisQualifiedTableName(), dorisSameDorisPhysicalTable() (+19 more)
 
 ### Community 7 - "SecurityContext"
 Cohesion: 0.07
 Nodes (5): crypto/ecdsa.PrivateKey, crypto/ecdsa.PublicKey, crypto/rsa.PublicKey, MockTokenValidator, SecurityContext
 
 ### Community 8 - "net/http.Request"
-Cohesion: 0.08
-Nodes (10): net/http.Request, net/http.ResponseWriter, extractParamString(), cleanID(), extractParamStringOrRef(), firstNonEmptyStr(), Server, scheduleHasActor() (+2 more)
+Cohesion: 0.09
+Nodes (14): net/http.Request, net/http.ResponseWriter, Allows(), FromContext(), extractParamString(), cleanID(), buildCustomArtifactDataRequirements(), codeableConceptMatchesLiterals() (+6 more)
 
 ### Community 9 - "google.golang.org/protobuf/runtime/protoimpl.MessageState"
 Cohesion: 0.02
-Nodes (16): file_proto_proto2type_options_proto_init(), file_proto_proto2type_options_proto_rawDescGZIP(), init(), google.golang.org/protobuf/runtime/protoimpl.MessageState, google.golang.org/protobuf/runtime/protoimpl.SizeCache, CheckDef, ColumnOptions, ComputedField (+8 more)
+Nodes (19): file_proto_proto2type_options_proto_init(), file_proto_proto2type_options_proto_rawDescGZIP(), init(), google.golang.org/protobuf/runtime/protoimpl.MessageState, google.golang.org/protobuf/runtime/protoimpl.SizeCache, google.golang.org/protobuf/runtime/protoimpl.UnknownFields, CheckDef, ColumnOptions (+11 more)
 
 ### Community 10 - "ccda/parser.go"
 Cohesion: 0.05
-Nodes (153): Act, AD, AssignedAuthor, AssignedCustodian, AssignedEntity, Author, BodyComponent, BoolAttr (+145 more)
+Nodes (152): Act, AD, AssignedAuthor, AssignedCustodian, AssignedEntity, Author, BodyComponent, BoolAttr (+144 more)
 
-### Community 11 - "runCrossReplicaContinuitySuite"
-Cohesion: 0.24
-Nodes (13): crypto/rsa.PrivateKey, TestSignRS256WithX5CAndSignRS384(), SignRS256WithX5C(), SignRS384(), mintUDAPTestChain(), newClusterRig(), runCrossReplicaContinuitySuite(), TestCluster_RoundRobinLoadBalancerFull144CheckCertify() (+5 more)
-
-### Community 12 - ".Scan"
+### Community 12 - "DorisStringArray"
 Cohesion: 0.02
-Nodes (28): dorisValueScanner, dorisPtrTimeValue(), FhirAllergyIntoleranceRowDoris, FhirAppointmentRowDoris, FhirCommunicationRowDoris, FhirConditionRowDoris, FhirConsentRowDoris, FhirCoverageRowDoris (+20 more)
+Nodes (35): envelopeFields, dorisValueScanner, dorisPtrTimeValue(), DorisStringArray, FhirAllergyIntoleranceRowDoris, FhirAppointmentRowDoris, FhirCarePlanRowDoris, FhirCommunicationRowDoris (+27 more)
 
 ### Community 13 - "sqlonfhir.go"
 Cohesion: 0.06
 Nodes (135): spidxCollectionModifiers, spidxElemTransform, splitCharsModChain, applySpidxElemTransforms(), applySpidxElemTransformsAndFilters(), applySplitCharsChainTransform(), bindRootSplitChainBaseExprs(), buildDorisForEachLateralClause() (+127 more)
 
 ### Community 14 - "doris_tables.go"
-Cohesion: 0.05
-Nodes (92): DorisEvolutionViolation, DorisIndexDescriptor, DorisLintRule, BuildDorisSchemaMigrationSQL(), BuildIcebergAlterTableSQL(), BuildIcebergSchemaMigrationSQL(), BuildStarRocksSchemaMigrationSQL(), dorisColumnIcebergDDLType() (+84 more)
-
-### Community 15 - "ingest.go"
-Cohesion: 0.38
-Nodes (6): go.temporal.io/sdk/workflow.Context, IngestFHIRBundle(), IngestInput, publishToAutoMQInput, writeMedplumBatchInput, writePostgresBatchInput
+Cohesion: 0.06
+Nodes (56): DorisIndexDescriptor, dorisNullableArrayValue(), dorisPtrUint64Value(), dorisRequiredPtrUint64Value(), dorisRequiredPtrValue(), dorisUint64Value(), effectiveDorisSequenceCol(), effectiveIcebergPartitionSpec() (+48 more)
 
 ### Community 16 - "JWKSet"
-Cohesion: 0.23
-Nodes (11): JWK, JWKSet, OIDCConfig, OIDCValidator, ZitadelConfig, ZitadelValidator, JWKSet, NewOIDCValidator() (+3 more)
+Cohesion: 0.20
+Nodes (10): OIDCConfig, OIDCValidator, ZitadelConfig, ZitadelValidator, JWKSet, NewOIDCValidator(), parseValidatedPublicJWKS(), decodeZitadelMetaString() (+2 more)
 
-### Community 17 - "SearchParams"
-Cohesion: 0.15
-Nodes (32): ChainedParam, CompositeTokenQuantityParam, DateOp, HasParam, IncludeParam, QuantityOp, SortSpec, SearchParams (+24 more)
+### Community 17 - "doris/store_test.go"
+Cohesion: 0.13
+Nodes (14): DSNOptions, GroupCommitMode, ResourceLimits, ConfigurePool(), InjectSelectSetVarHint(), NormalizeDSN(), TestNormalizeDSNAndConfigurePool(), TestResourceLimitsAndSetVarHints() (+6 more)
 
 ### Community 18 - "Producer"
-Cohesion: 0.20
-Nodes (18): Config, Producer, EncodeResourceEnvelopeProto(), Producer, Message, NewProducer(), TestMemoryPublisher(), TestNewProducer() (+10 more)
+Cohesion: 0.17
+Nodes (15): Config, EncodeResourceEnvelopeProto(), Producer, Message, NewProducer(), TestMemoryPublisher(), TestNewProducer(), TestProducer_ApicurioSchemaRegistryAndFraming() (+7 more)
 
 ### Community 19 - "Flint — Decoupled FHIR R4 API & Pluggable Clinical Storage Engine"
 Cohesion: 0.09
-Nodes (30): 1. Streaming CDC Add-On (`pkg/cdc` + `automq/`), 2. Temporal Ingestion Worker Add-On (`ingest/`, `cmd/worker/`), 3. Clinical Dimensional Lakehouse Add-On (`analytics/` — SQLMesh on DuckDB / Iceberg), Advanced FHIR Search Engine, API Reference, Architecture, Architecture: Decoupled API Layer & Pluggable Storage, Batch / Transaction Bundles (+22 more)
+Nodes (22): 1. Streaming CDC Add-On (`pkg/cdc` + `automq/`), 2. Temporal Ingestion Worker Add-On (`ingest/`, `cmd/worker/`), 3. Clinical Dimensional Lakehouse Add-On (`analytics/` — SQLMesh on DuckDB / Iceberg), Advanced FHIR Search Engine, API Reference, Architecture: Decoupled API Layer & Pluggable Storage, Batch / Transaction Bundles, Community & Contributing (+14 more)
 
-### Community 27 - "json_codec.go"
-Cohesion: 0.14
-Nodes (33): google.golang.org/protobuf/reflect/protoreflect.FieldDescriptors, denormalizeMessageMap(), denormalizeMessageMapWithOpts(), denormalizePrimitiveWrapperWithOpts(), DenormalizeProtoJSONToFHIRJSON(), denormalizeReferenceMap(), denormalizeSingleValue(), denormalizeSingleValueWithOpts() (+25 more)
+### Community 27 - "google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor"
+Cohesion: 0.13
+Nodes (36): google.golang.org/protobuf/reflect/protoreflect.FieldDescriptor, google.golang.org/protobuf/reflect/protoreflect.FieldDescriptors, google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor, denormalizeMessageMapWithOpts(), denormalizePrimitiveWrapperWithOpts(), DenormalizeProtoJSONToFHIRJSON(), denormalizeReferenceMap(), denormalizeSingleValueWithOpts() (+28 more)
 
 ### Community 28 - "Store"
-Cohesion: 0.07
-Nodes (22): github.com/flint-fhir/flint/store.SearchIndexes, sync.Mutex, sqliteEntry, sqliteTxKey, buildSearchIndexesFromStub(), mergeSearchIndexes(), cloneClusterState(), cloneExportJobRecord() (+14 more)
+Cohesion: 0.06
+Nodes (21): github.com/flint-fhir/flint/store.SearchIndexes, sync.Mutex, sqliteEntry, sqliteTxKey, buildSearchIndexesFromStub(), mergeSearchIndexes(), cloneClusterState(), cloneExportJobRecord() (+13 more)
 
 ### Community 29 - "NewStoreRecorder"
 Cohesion: 0.15
 Nodes (22): AuditStore, TestToFHIRResourceExtendedAttributionAndDigest(), ClassifyHTTPInteraction(), ClassifyHTTPOutcome(), ComputeAuditChainDigest(), ComputeRecordDigest(), NewMemoryRecorder(), NewStoreRecorder() (+14 more)
 
 ### Community 30 - "context.Context"
-Cohesion: 0.07
-Nodes (11): context.Context, serverMCPSessionStore, scanClusterStateRow(), ObservationStatsParams, ObservationStatsResult, finishStoreSpan(), Store, WrapWithTracing() (+3 more)
+Cohesion: 0.08
+Nodes (10): context.Context, serverMCPSessionStore, txHookStore, ObservationStatsParams, ObservationStatsResult, finishStoreSpan(), Store, WrapWithTracing() (+2 more)
 
 ### Community 31 - "validator.go"
-Cohesion: 0.06
-Nodes (68): IssueCode, Outcome, NewOutcome(), elementMatchesSingleConstraintMap(), equalFHIRFixed(), extractAllowedElementProfiles(), extractAllowedElementTypes(), extractFixedConstraint() (+60 more)
-
-### Community 32 - "SmartScope"
 Cohesion: 0.05
-Nodes (11): file_proto_flint_auth_v1_auth_proto_init(), file_proto_flint_auth_v1_auth_proto_rawDescGZIP(), init(), google.golang.org/protobuf/reflect/protoreflect.EnumDescriptor, google.golang.org/protobuf/reflect/protoreflect.EnumNumber, google.golang.org/protobuf/reflect/protoreflect.EnumType, Action, ScopeContext (+3 more)
+Nodes (71): IssueCode, Outcome, NewOutcome(), buildFieldMap(), DefaultSchemas(), deriveProtoSchemaDetails(), isPrimitiveWrapperDescriptor(), elementMatchesSingleConstraintMap() (+63 more)
+
+### Community 32 - "Action"
+Cohesion: 0.09
+Nodes (8): file_proto_flint_auth_v1_auth_proto_init(), file_proto_flint_auth_v1_auth_proto_rawDescGZIP(), init(), google.golang.org/protobuf/reflect/protoreflect.EnumDescriptor, google.golang.org/protobuf/reflect/protoreflect.EnumNumber, google.golang.org/protobuf/reflect/protoreflect.EnumType, Action, ScopeContext
 
 ### Community 33 - "testing.T"
 Cohesion: 0.05
-Nodes (74): TestCohortTransactionBundle_ValidatesAllResources(), TestSeedRun_SQLiteRoundTripAndUSCoreConformance(), TestSeedRun_UnitHTTP(), chartDir(), findManifest(), runHelm(), splitManifests(), TestHelmChart_LintPackageAndTemplateProfiles() (+66 more)
+Nodes (69): TestCohortTransactionBundle_ValidatesAllResources(), TestSeedRun_SQLiteRoundTripAndUSCoreConformance(), TestSeedRun_UnitHTTP(), chartDir(), findManifest(), runHelm(), splitManifests(), TestHelmChart_LintPackageAndTemplateProfiles() (+61 more)
 
 ### Community 34 - "Server"
 Cohesion: 0.05
-Nodes (64): Publisher, context.CancelFunc, github.com/flint-fhir/flint/pkg/auth.SecurityContext, google.golang.org/protobuf/types/dynamicpb.Message, net/http.Handler, net/url.Values, sync/atomic.Int32, Recorder (+56 more)
+Nodes (44): Publisher, context.CancelFunc, net/http.Handler, net/url.Values, sync/atomic.Int32, Recorder, TokenValidator, ScopeQueryConstraints() (+36 more)
 
 ### Community 35 - "README.md"
 Cohesion: 0.20
 Nodes (6): Healthcare & Security Architecture Principles, Information to Include, Reporting a Vulnerability, Response Timeline, Security Policy, Supported Versions
 
-### Community 36 - "extractSingleFieldValue"
-Cohesion: 0.24
-Nodes (19): extractAddressStrings(), extractCodeableConceptTokens(), extractCodingToken(), extractEnumWrapper(), extractFromMessage(), extractHumanNameStrings(), extractIdentifier(), extractPeriodTimes() (+11 more)
-
 ### Community 37 - "cqm_stratifiers_sde.go"
-Cohesion: 0.10
-Nodes (51): canonicalConcept, checkMedicationAllergyConflict(), defaultCDSOverrideReasons(), evaluatePatientForMeasure(), extractCodingsFromResource(), extractResourceTimestamp(), extractValueQuantityFloat(), Server (+43 more)
+Cohesion: 0.13
+Nodes (37): canonicalConcept, extractClinicalSubjectPatientID(), Server, measureSpecFromProto(), measureSpecFromRecord(), measureSpecFromSearchResult(), resolveMeasureSpec(), buildMeasurePatientEvalRoot() (+29 more)
 
 ### Community 38 - "Contributing to Flint"
 Cohesion: 0.22
 Nodes (9): Code Generation (`proto2type` & `buf`), Code of Conduct, Contributing to Flint, Development Environment Setup, Git Workflow & Conventional Commits, Local Development Stack, Prerequisites, Quick Start with Nix & Direnv (+1 more)
 
-### Community 39 - "sdc_document.go"
-Cohesion: 0.18
-Nodes (14): appendProvenancePatientRef(), buildDefaultProvenanceAgent(), collectNestedReferenceStrings(), defaultClinicalIntakeQuestionnaire(), docrefTypeMatchesSummary(), extractFirstCodingMap(), extractObservationQuantityOrComponent(), formatPatientDisplayName() (+6 more)
+### Community 39 - "IsPatientRestricted"
+Cohesion: 0.06
+Nodes (52): google.golang.org/protobuf/types/dynamicpb.Message, IsPatientRestricted(), TokenValueMatchesConstraint(), NormalizeFHIRJSONToProtoJSON(), bundleEntryMethodPriority(), bundleErrorResponse(), conditionalRefOutcomeCode(), Server (+44 more)
 
 ### Community 40 - "Contributor Covenant Code of Conduct"
 Cohesion: 0.17
 Nodes (12): 1. Correction, 2. Warning, 3. Temporary Ban, 4. Permanent Ban, Attribution, Contributor Covenant Code of Conduct, Enforcement, Enforcement Guidelines (+4 more)
 
-### Community 41 - "ClinicalCommonFields"
-Cohesion: 0.03
-Nodes (5): FhirAllergyIntoleranceRow, FhirCommunicationRow, FhirMedicationDispenseRow, google.golang.org/protobuf/types/known/timestamppb.Timestamp, ClinicalCommonFields
-
 ### Community 42 - "patch.go"
-Cohesion: 0.22
-Nodes (20): FuzzPatchEngines(), ApplyFHIRPatch(), ApplyJSONPatch(), ApplyMergePatch(), applyMergePatchMap(), deepCopyJSONValue(), extractFHIRPatchInt(), extractFHIRPatchString() (+12 more)
+Cohesion: 0.16
+Nodes (25): testing.F, buildMaskedClientWSFrame(), FuzzFHIRPathR4Engine(), FuzzPatchEngines(), FuzzValidationAndDynamicExtraction(), FuzzWebSocketFrames(), ApplyFHIRPatch(), ApplyJSONPatch() (+17 more)
 
 ### Community 43 - "Server"
-Cohesion: 0.11
-Nodes (8): ParseJWT(), authCodeEntry, launchContextEntry, refreshTokenEntry, Server, isScopeSubset(), smartStyleURLFromConfig(), SMARTConfig
+Cohesion: 0.06
+Nodes (20): crypto/x509.Certificate, authCodeEntry, launchContextEntry, refreshTokenEntry, Server, writePublicFHIRCollectionBundle(), Server, isScopeSubset() (+12 more)
 
 ### Community 44 - "time.Duration"
-Cohesion: 0.33
-Nodes (15): executeLoadTest(), generateBundlePayloads(), generateProtoPayloads(), main(), parseLoadConfig(), printReport(), ratio(), runHTTPLoad() (+7 more)
+Cohesion: 0.14
+Nodes (20): executeLoadTest(), generateBundlePayloads(), generateProtoPayloads(), main(), parseLoadConfig(), printReport(), ratio(), runHTTPLoad() (+12 more)
 
 ### Community 45 - "New"
 Cohesion: 0.06
-Nodes (68): openSQLiteStore(), openStoreForLoadTest(), Config, main(), NewEmbeddedServer(), run(), serveHTTP(), TestEmbeddedServer_InMemoryEndToEnd() (+60 more)
+Nodes (70): initStoreBackend(), openSQLiteStore(), openStoreForLoadTest(), database/sql.DB, BoolPtr(), TestAllBackends_82CheckCertifyParity(), TestHybridAutoSync_And_ObservationStatsPushdown(), TestWave66_DorisAndSQLite_AdvancedSearchHTTPParity() (+62 more)
 
 ### Community 46 - "FhirObservationComponentRow"
-Cohesion: 0.03
-Nodes (6): file_proto_flint_doris_v1_child_and_shared_proto_init(), file_proto_flint_doris_v1_child_and_shared_proto_rawDescGZIP(), FhirObservationComponentRow, FhirResourceElementRow, FhirResourceHistoryRow, init()
+Cohesion: 0.02
+Nodes (7): FhirResourceHistoryRowDoris, file_proto_flint_doris_v1_child_and_shared_proto_init(), file_proto_flint_doris_v1_child_and_shared_proto_rawDescGZIP(), FhirObservationComponentRow, FhirResourceElementRow, FhirResourceHistoryRow, init()
 
 ### Community 47 - "WithTenantIsolation"
-Cohesion: 0.06
-Nodes (46): buildStoreOptions(), main(), buildWorkerActivities(), firstEnvOrDefault(), firstEnvOrDefaultWith(), loadWorkerConfig(), main(), runWorker() (+38 more)
+Cohesion: 0.12
+Nodes (26): buildStoreOptions(), TestBuildStoreOptionsAndConfigureAuth(), firstEnvOrDefault(), firstEnvOrDefaultWith(), loadWorkerConfig(), main(), runWorker(), TestLoadWorkerConfigAndHelpers() (+18 more)
 
 ### Community 48 - ".authMiddleware"
-Cohesion: 0.08
-Nodes (24): auditActorHolder, auditActorKeyType, auditResponseWriter, cdsClientIssuerKeyType, isCDSHooksEndpoint(), isLoopbackHost(), matchesAllowedJKUPrefix(), resolveCDSHooksAuditTenant() (+16 more)
+Cohesion: 0.09
+Nodes (20): github.com/flint-fhir/flint/pkg/auth.SecurityContext, auditActorHolder, auditActorKeyType, auditResponseWriter, resolveCDSHooksAuditTenant(), isAdminIGReadAllowed(), isAdminIGWriteAllowed(), deniedResourceTypeFromParts() (+12 more)
 
-### Community 49 - "Store"
-Cohesion: 0.06
-Nodes (28): rowStub, extractPrimaryRefs(), AllCoreTableSpecs(), AllPatientGroupTableNames(), IsPatientScopedCore(), LookupCoreTable(), NonPatientBucketKey(), ResolveTableForResourceType() (+20 more)
+### Community 49 - "DefaultIndexExtractors"
+Cohesion: 0.10
+Nodes (20): BatchStore, PublishToAutoMQInput, WriteMedplumBatchInput, WritePostgresBatchInput, buildWorkerActivities(), rowStub, github.com/flint-fhir/flint/automq.Publisher, getDefaultExtractors() (+12 more)
 
 ### Community 50 - "Store"
 Cohesion: 0.07
-Nodes (9): cloneDorisClusterState(), cloneSearchIndexes(), dorisClusterStateKey(), Store, TenantIsolationMode, hashToken(), isDorisClusterStateExpired(), isDorisRetryableWriteError() (+1 more)
+Nodes (12): ResolveTableForResourceType(), stubFromEncodedResource(), BuildInvertedSearchSQL(), cloneSearchIndexes(), Store, TenantIsolationMode, hashToken(), resKey() (+4 more)
 
-### Community 51 - "Server"
-Cohesion: 0.19
-Nodes (4): AsUpstreamError(), firstNonEmpty(), Server, stripCanonicalVersion()
+### Community 51 - "mempg_test.go"
+Cohesion: 0.17
+Nodes (13): memAuditRec, memClusterStateRec, canUseMemPGFallback(), clusterStateRowValues(), matchMemAudit(), memResKey(), nvBool(), nvBytes() (+5 more)
 
 ### Community 52 - "DirectoryEnvelope"
 Cohesion: 0.03
-Nodes (4): FhirMedicationRow, FhirOrganizationRow, FhirPractitionerRoleRow, DirectoryEnvelope
+Nodes (4): FhirMedicationRow, FhirPractitionerRoleRow, FhirPractitionerRow, DirectoryEnvelope
 
 ### Community 53 - "HL7 Inferno US Core v6.1.0 & ONC `(g)(10)` Certification Harness"
 Cohesion: 0.33
@@ -458,251 +435,255 @@ Nodes (5): 1. Quick Automated Certification (No Docker Required), 2. Running Off
 
 ### Community 54 - "loader.go"
 Cohesion: 0.06
-Nodes (52): Limits, Manifest, Options, rawFileEntry, rawManifestJSON, tarSpecEntry, FuzzLoadTGZBytes(), artifactTypePriority() (+44 more)
+Nodes (53): Limits, Manifest, Options, rawFileEntry, rawManifestJSON, tarSpecEntry, FuzzLoadTGZBytes(), artifactTypePriority() (+45 more)
 
 ### Community 55 - "mcp/mcp.go"
 Cohesion: 0.05
-Nodes (45): encoding/json.RawMessage, io.Reader, net/http/httptest.ResponseRecorder, countingReader, ClinicalBackend, ContentBlock, PromptArgument, PromptDefinition (+37 more)
+Nodes (46): encoding/json.RawMessage, io.Reader, net/http/httptest.ResponseRecorder, countingReader, ClinicalBackend, ContentBlock, PromptArgument, PromptDefinition (+38 more)
 
-### Community 56 - "MatchPatientsRequest"
-Cohesion: 0.05
-Nodes (40): NewPatientMatcherServiceClient(), _PatientMatcherService_MatchPatients_Handler(), RegisterPatientMatcherServiceServer(), google.golang.org/grpc.ClientConn, google.golang.org/grpc.ClientConnInterface, google.golang.org/grpc.ServiceRegistrar, google.golang.org/grpc.UnaryServerInterceptor, Config (+32 more)
+### Community 56 - "setupPatientMatchTestServer"
+Cohesion: 0.19
+Nodes (15): BuiltinPatientMatcher, Server, PatientMatchCandidate, PatientMatchRequest, Server, NewBuiltinPatientMatcher(), NewRemotePatientMatcherAdapter(), postPatientMatch() (+7 more)
 
-### Community 57 - "New"
-Cohesion: 0.08
-Nodes (58): firstNonEmpty(), initStoreBackend(), main(), parseMCPFlags(), run(), ensureMCPStubDrivers(), TestFlintMCP_StdioEndToEndWithScopedAuthAndFileSQLite(), TestFlintMCP_StoreBackendsAndOIDCTokenAuth() (+50 more)
+### Community 57 - "doris/store.go"
+Cohesion: 0.23
+Nodes (21): openDorisStore(), Option, TestDorisDirectSQL_FullCoverageAndConditionalOps(), TestDorisDirectSQL_TenantDatabaseIsolationAndZeroBleed(), NewMemoryRowLocker(), isDorisRetryableWriteError(), parseDorisTimeString(), WithAutoProvision() (+13 more)
 
 ### Community 58 - "database/sql/driver.Tx"
-Cohesion: 0.05
-Nodes (19): dorisSQLiteConn, stubDorisConn, mcpStubConn, stubSQLConn, database/sql/driver.Result, database/sql/driver.Rows, database/sql/driver.Stmt, database/sql/driver.Tx (+11 more)
+Cohesion: 0.06
+Nodes (15): certStubConn, dorisSQLiteConn, stubDorisConn, database/sql/driver.Result, database/sql/driver.Stmt, database/sql/driver.Tx, database/sql/driver.TxOptions, loadStubConn (+7 more)
 
 ### Community 59 - "HybridStore"
 Cohesion: 0.07
-Nodes (10): txHookStore, BundleOperationType, isUnconditionalBundleWrite(), Store, HybridStore, AnalyticalStore, IsNil(), BundleOperation (+2 more)
+Nodes (4): Store, HybridStore, AnalyticalStore, IsNil()
 
 ### Community 60 - "doris/schema.go"
-Cohesion: 0.08
-Nodes (46): dorisColumnSpec, dorisIndexSpec, DSNOptions, GroupCommitMode, MigrationOptions, ResourceLimits, SchemaOptions, TenantIsolationMode (+38 more)
+Cohesion: 0.15
+Nodes (27): MigrationOptions, SchemaOptions, TenantIsolationMode, TestTenantIsolationIdentifiersAndSchemaMigrations(), buildDorisArrayLiteral(), buildDorisMultiRowInsertSQL(), ChildAndSharedTableDDLsWithOptions(), ClusterSchemaDDL() (+19 more)
 
 ### Community 61 - "operations.go"
-Cohesion: 0.24
-Nodes (14): codingKey, applyMetaAdd(), applyMetaDelete(), codingDedupeKey(), extractInputValueMeta(), extractPatientDemographics(), mergeCodingSlices(), normalizeTelecomValue() (+6 more)
+Cohesion: 0.19
+Nodes (17): codingKey, applyMetaAdd(), applyMetaDelete(), codingDedupeKey(), extractPatientDemographics(), matchGradeForScore(), mergeCodingSlices(), normalizeTelecomValue() (+9 more)
 
-### Community 62 - "Activities"
-Cohesion: 0.22
-Nodes (12): Activities, BatchStore, PublishToAutoMQInput, WriteMedplumBatchInput, WritePostgresBatchInput, github.com/flint-fhir/flint/automq.Publisher, getDefaultExtractors(), Activities (+4 more)
+### Community 62 - "database/sql/driver.Rows"
+Cohesion: 0.10
+Nodes (4): mcpStubConn, stubSQLConn, database/sql/driver.Rows, stubHydrationConn
 
 ### Community 63 - "search_eval.go"
-Cohesion: 0.11
-Nodes (54): ChainedHop, ChainedParam, TestProperty_UCUMAlgebraicLaws(), ResourceLookupFunc, compareBySortSpec(), ConvertUCUMValue(), EvaluateAdvancedSearchParams(), formatSysCode() (+46 more)
+Cohesion: 0.12
+Nodes (50): ChainedHop, ChainedParam, TestProperty_UCUMAlgebraicLaws(), ResourceLookupFunc, compareBySortSpec(), ConvertUCUMValue(), EvaluateAdvancedSearchParams(), formatSysCode() (+42 more)
 
-### Community 64 - "FromContext"
-Cohesion: 0.05
-Nodes (43): Allows(), FromContext(), IsPatientRestricted(), applyInputParams, Server, sniffFirstXMLElementLocalName(), wantsFHIRWrappedCCDA(), cdexAttachmentItem (+35 more)
+### Community 64 - "plandef.go"
+Cohesion: 0.09
+Nodes (25): applyInputParams, cdexAttachmentItem, findMatchPropertyFilter, namingSystemEntry, buildStatisticComponents(), buildStatisticComponentsFromMetrics(), builtinActivityDefinitions(), builtinPlanDefinitions() (+17 more)
 
 ### Community 65 - "PatientEnvelope"
-Cohesion: 0.04
-Nodes (5): file_proto_flint_doris_v1_common_proto_init(), file_proto_flint_doris_v1_common_proto_rawDescGZIP(), init(), FhirMedicationAdministrationRow, PatientEnvelope
+Cohesion: 0.03
+Nodes (3): FhirAppointmentRow, FhirResearchSubjectRow, PatientEnvelope
 
 ### Community 66 - "Installation & Quickstart"
-Cohesion: 0.17
-Nodes (13): Installation & Quickstart, Installation & Quickstart (Standalone FHIR R4 Server), Option 1: Docker Compose (Fastest — Postgres + FHIR Server + Demo Cohort), Option 1: Zero-Dependency Single Binary (Homebrew, Installer, or `go install` — No Docker Needed), Option 1B: Embed Flint as a Pure-Go Library (`CGO_ENABLED=0` SDK), Option 2: Container Image (`ghcr.io/flint-fhir/flint`), Option 2: Docker Compose (PostgreSQL 16 + FHIR Server + Seeded US Core Cohort), Option 3: Container Image (`ghcr.io/flint-fhir/flint`) (+5 more)
+Cohesion: 0.25
+Nodes (8): Installation & Quickstart, Option 1: Zero-Dependency Single Binary (Homebrew, Installer, or `go install` — No Docker Needed), Option 1B: Embed Flint as a Pure-Go Library (`CGO_ENABLED=0` SDK), Option 2: Docker Compose (PostgreSQL 16 + FHIR Server + Seeded US Core Cohort), Option 3: Container Image (`ghcr.io/flint-fhir/flint`), Option 4: Contributor Development Environment (Nix + `k3d` Kubernetes), Run Benchmarks & Tests, Runtime Configuration (`flintd` CLI Flags & Environment Variables)
 
-### Community 67 - "store/search_parse.go"
-Cohesion: 0.11
-Nodes (48): registerSearchParameterMap(), CompositeTokenDateParam, CompositeTokenStringParam, CompositeTokenTokenParam, TestDynamicResourceExtractorsAndCustomSearchParams(), filterToken, FuzzParseFilterExpr(), FuzzSearchQueryAndIfNoneExist() (+40 more)
+### Community 67 - "search_parse.go"
+Cohesion: 0.09
+Nodes (55): registerSearchParameterMap(), CompositeTokenDateParam, CompositeTokenStringParam, CompositeTokenTokenParam, TestDynamicResourceExtractorsAndCustomSearchParams(), filterToken, FuzzParseFilterExpr(), FuzzSearchQueryAndIfNoneExist() (+47 more)
 
-### Community 68 - "AllR4ResourceDescriptors"
-Cohesion: 0.10
-Nodes (44): EncodedResource, FhirExtensionRowDoris, FhirResourceElementRowDoris, google.golang.org/protobuf/reflect/protoreflect.Value, AllR4ResourceDescriptors(), pascalToSnake(), setReferenceFromString(), applyElementRowsToMessage() (+36 more)
+### Community 68 - "typed_codec.go"
+Cohesion: 0.16
+Nodes (28): EncodedResource, FhirExtensionRowDoris, FhirResourceElementRowDoris, google.golang.org/protobuf/reflect/protoreflect.Value, applyElementRowsToMessage(), applyExtensionRowsToMessage(), applyExtensionWalkingAny(), decodeElementLeafValue() (+20 more)
 
 ### Community 69 - "mapper.go"
 Cohesion: 0.14
 Nodes (35): bundleBuilder, MapOptions, MapResult, obxBundleItem, applyOBXValue(), applyUCUMUnits(), buildOrderIdentifiers(), deterministicID() (+27 more)
 
 ### Community 70 - "SearchIndexes"
-Cohesion: 0.11
-Nodes (46): ExtractProcedureIndexes(), github.com/google/fhir/go/proto/google/fhir/proto/r4/core/datatypes_go_proto.Meta, github.com/google/fhir/go/proto/google/fhir/proto/r4/core/datatypes_go_proto.Reference, github.com/google/fhir/go/proto/google/fhir/proto/r4/core/resources/procedure_go_proto.Procedure, SearchIndexes, SpidxDate, SpidxQuantity, SpidxReference (+38 more)
-
-### Community 71 - "core_tables.pb.go"
-Cohesion: 0.04
-Nodes (5): file_proto_flint_doris_v1_core_tables_proto_init(), file_proto_flint_doris_v1_core_tables_proto_rawDescGZIP(), FhirConsentRow, FhirResearchSubjectRow, init()
+Cohesion: 0.06
+Nodes (65): ExtractAllergyIntoleranceIndexes(), ExtractConditionIndexes(), ExtractDiagnosticReportIndexes(), ExtractImmunizationIndexes(), ExtractLocationIndexes(), ExtractMedicationRequestIndexes(), ExtractOrganizationIndexes(), ExtractProcedureIndexes() (+57 more)
 
 ### Community 72 - "run"
 Cohesion: 0.11
-Nodes (41): configureAuth(), configureCDSHooksAuth(), configurePatientMatcher(), configureSecurityPolicy(), configureTelemetry(), configureTerminologyClient(), firstNonEmpty(), listenAndServeTLS() (+33 more)
+Nodes (40): configureAuth(), configureCDSHooksAuth(), configurePatientMatcher(), configureSecurityPolicy(), configureTelemetry(), configureTerminologyClient(), firstNonEmpty(), listenAndServeTLS() (+32 more)
 
 ### Community 73 - "database/sql/driver.NamedValue"
-Cohesion: 0.15
-Nodes (26): database/sql/driver.NamedValue, github.com/flint-fhir/flint/store.SpidxQuantity, memAuditRec, memClusterStateRec, memExportJobRec, canUseMemPGFallback(), clusterStateRowValues(), evalSingleQuantCmp() (+18 more)
+Cohesion: 0.24
+Nodes (10): database/sql/driver.NamedValue, evalSingleQuantCmp(), extractLineArgs(), extractSpNameAndValues(), matchQuantBranches(), matchStringPattern(), nvFloat(), nvStr() (+2 more)
 
 ### Community 74 - "Store"
 Cohesion: 0.10
-Nodes (38): sync.Once, backendStoreFixture, blockingExportStore, concurrencyBackendFixtures(), marshalHardeningPatientProto(), newHardeningServer(), TestConcurrency_BundlePatchDetectsConcurrentModification(), TestConcurrency_CreateOnlyStoreContention() (+30 more)
+Nodes (36): backendStoreFixture, blockingExportStore, concurrencyBackendFixtures(), marshalHardeningPatientProto(), newHardeningServer(), TestConcurrency_BundlePatchDetectsConcurrentModification(), TestConcurrency_CreateOnlyStoreContention(), TestConcurrency_CrossBackendUCUMSearchParity() (+28 more)
 
 ### Community 75 - "core_mappers.go"
 Cohesion: 0.27
 Nodes (47): buildPopulatedCoreRow(), extractAllergyIntoleranceRow(), extractAppointmentRow(), extractCarePlanRow(), extractCCListCodes(), extractCCPrimaryAndAll(), extractCommunicationRow(), extractConditionRow() (+39 more)
 
 ### Community 76 - "fhirpath_temporal_boundary.go"
-Cohesion: 0.13
-Nodes (46): unwrapFHIRTyped(), compareFloatWithScale(), compareOrderedItems(), compareQuantitiesTri(), compareTemporalsTri(), computeNumericBoundary(), computeTemporalBoundary(), daysInMonth() (+38 more)
+Cohesion: 0.14
+Nodes (42): unwrapFHIRTyped(), compareFloatWithScale(), compareOrderedItems(), compareQuantitiesTri(), compareTemporalsTri(), computeNumericBoundary(), computeTemporalBoundary(), daysInMonth() (+34 more)
 
-### Community 77 - "types.go"
-Cohesion: 0.10
-Nodes (16): matchesEverythingFilters(), paginateEverythingIncludes(), resKey(), GraphTarget, MetaCodingPair, buildEverythingClinicalDateCond(), Store, CoreResourceTableName() (+8 more)
+### Community 77 - "SearchResult"
+Cohesion: 0.06
+Nodes (23): IsPatientScopedCore(), matchesEverythingFilters(), paginateEverythingIncludes(), IncludeParam, MetaCodingPair, Store, hardDeleteResourceInTx(), buildEverythingClinicalDateCond() (+15 more)
 
-### Community 78 - "store/extract_dynamic.go"
-Cohesion: 0.13
-Nodes (45): NormalizeString(), CustomSearchParamDef, camelToKebab(), extractAddressStrings(), extractCodeableConceptTextStrings(), extractCodeableConceptTokens(), extractCodingTextStrings(), extractCodingToken() (+37 more)
+### Community 78 - "extract_dynamic.go"
+Cohesion: 0.14
+Nodes (44): NormalizeString(), CustomSearchParamDef, camelToKebab(), extractCodeableConceptTextStrings(), extractCodeableConceptTokens(), extractCodingTextStrings(), extractCodingToken(), extractContactPointTokens() (+36 more)
 
 ### Community 79 - "fhirpath_semantics.go"
 Cohesion: 0.12
-Nodes (39): fhirModelFieldInfo, fhirModelRegistry, fhirModelTypeInfo, splitSegmentIndexers(), allStaticTypesTemporal(), appendUniqueType(), buildFHIRModelRegistry(), checkFHIRPathChainSemantics() (+31 more)
+Nodes (43): sync.Map, fhirModelFieldInfo, fhirModelRegistry, fhirModelTypeInfo, allStaticTypesTemporal(), appendUniqueType(), buildFHIRModelRegistry(), checkFHIRPathChainSemantics() (+35 more)
 
-### Community 80 - ".handlePatientMatch"
-Cohesion: 0.10
-Nodes (22): AllR4ResourceTypes(), BundleDescriptor(), ContainedResourceFieldByType(), USCoreResourceTypes(), setContainedResourceFromFHIRMap(), ConformanceMatrixEntry, ConformanceMatrix(), Server (+14 more)
+### Community 80 - ".mutateInstanceMeta"
+Cohesion: 0.15
+Nodes (11): AllR4ResourceTypes(), USCoreResourceTypes(), ConformanceMatrixEntry, ConformanceMatrix(), Server, mergeCustomSearchParams(), resourceSearchParamDefs(), Server (+3 more)
 
-### Community 81 - "requestBaseURL"
-Cohesion: 0.08
-Nodes (34): CDSClientIssuerFromContext(), matchesCDSAudience(), extractPrefetchResources(), buildCQLExpressionWithELM(), buildCQLTextExpressionWithELM(), buildDTRAdaptiveStepItem(), buildDTRBaseRootExtensions(), buildDTRLogicLibrary() (+26 more)
+### Community 81 - ".handleCDSServiceInvoke"
+Cohesion: 0.13
+Nodes (18): buildDSISourceAttributes(), extractPrefetchResources(), Server, buildCQLExpressionWithELM(), buildCQLTextExpressionWithELM(), buildCRDServiceDefinitions(), buildDTRAdaptiveStepItem(), buildDTRBaseRootExtensions() (+10 more)
 
 ### Community 82 - "validateDorisDescriptor"
-Cohesion: 0.11
-Nodes (33): BuildDorisAlterTableSQL(), BuildStarRocksAlterTableSQL(), dedupDorisColumnList(), dorisColumnStarRocksDDLType(), dorisColumnStarRocksHCLType(), dorisQualifiedTableName(), dorisStringSlicesEqual(), dorisTypeToAtlasHCLType() (+25 more)
+Cohesion: 0.16
+Nodes (24): dedupDorisColumnList(), dorisColumnStarRocksDDLType(), dorisColumnStarRocksHCLType(), dorisTypeToAtlasHCLType(), effectiveDorisPartitionCols(), effectiveDorisPhysicalPartitionCols(), formatAtlasHCLColRefList(), formatAtlasHCLPropKey() (+16 more)
 
 ### Community 83 - "DorisScanner"
-Cohesion: 0.13
-Nodes (38): DorisScanner, FhirPractitionerRoleRowDoris, NewDorisValueScanner(), ScanFhirAllergyIntoleranceRowProto(), ScanFhirAppointmentRowProto(), ScanFhirCarePlanRowProto(), ScanFhirCommunicationRowProto(), ScanFhirConditionRowProto() (+30 more)
+Cohesion: 0.14
+Nodes (37): DorisScanner, NewDorisValueScanner(), ScanFhirAllergyIntoleranceRowProto(), ScanFhirAppointmentRowProto(), ScanFhirCarePlanRowProto(), ScanFhirCommunicationRowProto(), ScanFhirConditionRowProto(), ScanFhirConsentRowProto() (+29 more)
 
-### Community 84 - "time.Time"
-Cohesion: 0.08
-Nodes (14): time.Time, ExportJobRecord, OAuthRefreshTokenRecord, PatientEverythingParams, decodeExportJobFields(), encodeExportJobFields(), parseDorisBool(), parseDorisTime() (+6 more)
+### Community 84 - "Store"
+Cohesion: 0.05
+Nodes (17): decodeExportJobFields(), encodeExportJobFields(), Store, nullablePtrTime(), cloneDorisClusterState(), dorisClusterStateKey(), isDorisClusterStateExpired(), nullableTimeArg() (+9 more)
 
-### Community 85 - "strField"
-Cohesion: 0.12
-Nodes (23): appendUniqueString(), appendUniqueStrings(), canonicalSplit(), cmCanonical(), collectContainedValueSets(), conceptMapMatchesURLVer(), extractElementComment(), extractFilterOp() (+15 more)
+### Community 85 - "terminology_tx.go"
+Cohesion: 0.07
+Nodes (64): regexp.Regexp, builtInCodeSystemDef, closureConceptEntry, closureTableState, conceptMapEntry, appendUniqueString(), buildCodeSystemParentsMap(), deduplicateTerminologyConcepts() (+56 more)
 
 ### Community 86 - "e2eDeps"
-Cohesion: 0.13
-Nodes (31): failingPublisher, buildDeleteCDCMessage(), runDelete(), runDeleteWithDeps(), buildPipelineIngestInput(), defaultE2EDeps(), envOrDefault(), headerMap() (+23 more)
+Cohesion: 0.11
+Nodes (31): failingPublisher, buildDeleteCDCMessage(), runDeleteWithDeps(), buildPipelineIngestInput(), defaultE2EDeps(), envOrDefault(), headerMap(), main() (+23 more)
 
 ### Community 87 - "database/sql/driver.Value"
-Cohesion: 0.06
-Nodes (11): simPGRows, DorisFloat32Array, DorisFloat64Array, DorisInt32Array, DorisInt64Array, mcpStubRows, stubSQLRows, database/sql/driver.Value (+3 more)
+Cohesion: 0.05
+Nodes (14): simPGRows, DorisBoolArray, DorisFloat32Array, DorisFloat64Array, DorisInt32Array, DorisInt64Array, DorisUint64Array, mcpStubRows (+6 more)
 
 ### Community 89 - ".searchWithExecutor"
 Cohesion: 0.14
-Nodes (34): queryExecer, ucumEquivVal, ucumUnitConversion, IsEnumTokenParam(), HasParam, IncludeParam, approximateDateBounds(), buildContentCondition() (+26 more)
+Nodes (34): queryExecer, ucumEquivVal, ucumUnitConversion, matchStringInStub(), IsEnumTokenParam(), HasParam, approximateDateBounds(), buildContentCondition() (+26 more)
 
 ### Community 90 - ".handlePatientSHLinkIssue"
-Cohesion: 0.09
-Nodes (14): wantsHL7v2Response(), buildUDSPlusManifestMap(), buildUDSPlusResourcesBySlug(), Server, requestBaseOrigin(), serverSHLinkStore, shcJWSHeader, firstStringValue() (+6 more)
+Cohesion: 0.08
+Nodes (17): Server, sniffFirstXMLElementLocalName(), wantsFHIRWrappedCCDA(), wantsHL7v2Response(), buildUDSPlusManifestMap(), buildUDSPlusResourcesBySlug(), Server, requestBaseOrigin() (+9 more)
 
 ### Community 91 - ".FromProto"
-Cohesion: 0.11
-Nodes (35): FhirAllergyIntoleranceRowProtoValues(), FhirAppointmentRowProtoValues(), FhirCarePlanRowProtoValues(), FhirCommunicationRowProtoValues(), FhirConditionRowProtoValues(), FhirConsentRowProtoValues(), FhirCoverageRowProtoValues(), FhirDiagnosticReportRowProtoValues() (+27 more)
+Cohesion: 0.09
+Nodes (36): FhirAllergyIntoleranceRowProtoValues(), FhirAppointmentRowProtoValues(), FhirCarePlanRowProtoValues(), FhirCommunicationRowProtoValues(), FhirConditionRowProtoValues(), FhirConsentRowProtoValues(), FhirCoverageRowProtoValues(), FhirDiagnosticReportRowProtoValues() (+28 more)
 
 ### Community 92 - "Run"
-Cohesion: 0.13
+Cohesion: 0.12
 Nodes (30): AUCoreTransactionBundleJSON(), CohortTransactionBundleJSON(), cohortTransactionBundleJSON(), main(), parseSeedConfig(), putEntry(), Run(), TestParseSeedConfigAndErrorBranches() (+22 more)
 
-### Community 93 - "Span"
-Cohesion: 0.12
-Nodes (18): ContextWithSpanContext(), ExtractHTTP(), FormatTraceParent(), FromContext(), InjectHTTP(), isLowerHex(), newRandomSpanID(), newRandomTraceID() (+10 more)
+### Community 93 - "SpanContext"
+Cohesion: 0.23
+Nodes (13): TestProducer_TraceContextHeadersAndErrorBranches(), ContextWithSpanContext(), ExtractHTTP(), FormatTraceParent(), FromContext(), InjectHTTP(), isLowerHex(), ParseTraceParent() (+5 more)
 
 ### Community 94 - "fhirpath_engine.go"
-Cohesion: 0.16
-Nodes (33): applyFHIRPathIndexer(), evalFHIRPathChain(), evalFHIRPathExpr(), EvalFHIRPathPredicate(), evalFHIRPathPrimaryLiteral(), evalFHIRPathStep(), EvalFHIRPathTyped(), EvalFHIRPathTypedWithContextExpr() (+25 more)
+Cohesion: 0.15
+Nodes (33): evalMeasurePredicate(), applyFHIRPathIndexer(), evalFHIRPath(), evalFHIRPathChain(), evalFHIRPathExpr(), EvalFHIRPathPredicate(), evalFHIRPathPrimaryLiteral(), evalFHIRPathStep() (+25 more)
 
 ### Community 95 - "wsSubscriberConn"
-Cohesion: 0.15
-Nodes (7): extractSubscriptionChannelContentMode(), extractSubscriptionHeartbeatPeriod(), Server, newSubscriptionWSHub(), subscriptionWSHub, wsSubscriberConn, wsSubscriptionBinding
+Cohesion: 0.12
+Nodes (12): sync.RWMutex, persistedWSBindToken, computeWebSocketAcceptKey(), extractSubscriptionHeartbeatPeriod(), Server, headerContainsToken(), newSubscriptionWSHub(), upgradeWebSocket() (+4 more)
 
 ### Community 96 - "AuditRecord"
-Cohesion: 0.13
-Nodes (16): MemoryRecorder, StoreRecorder, database/sql.Rows, enrichAuditTraceContext(), applyAuditMetaTag(), EncodeAuditOutcomeDesc(), escapeAuditMetaValue(), HydrateAuditOutcomeMetadata() (+8 more)
+Cohesion: 0.12
+Nodes (14): MemoryRecorder, StoreRecorder, database/sql.Rows, enrichAuditTraceContext(), applyAuditMetaTag(), EncodeAuditOutcomeDesc(), escapeAuditMetaValue(), HydrateAuditOutcomeMetadata() (+6 more)
 
-### Community 97 - "ExtractConditionIndexes"
-Cohesion: 0.06
-Nodes (24): ExtractConditionIndexes(), ExtractEncounterIndexes(), ExtractObservationIndexes(), ExtractPatientIndexes(), ExtractPractitionerIndexes(), TestExtractConditionIndexes(), TestExtractEncounterIndexes(), TestExtractObservationIndexes() (+16 more)
+### Community 97 - "ExtractEncounterIndexes"
+Cohesion: 0.12
+Nodes (12): ExtractEncounterIndexes(), ExtractObservationIndexes(), ExtractPatientIndexes(), ExtractPractitionerIndexes(), TestExtractEncounterIndexes(), TestExtractObservationIndexes(), TestExtractPatientIndexes(), TestExtractPractitionerIndexes() (+4 more)
 
 ### Community 98 - "hl7v2/parser.go"
 Cohesion: 0.15
 Nodes (25): Delimiters, BuildACK(), firstComp(), Message, FuzzHL7v2Parser(), loadGoldVector(), TestADTVariants_OBXTypes_VXUVXUCancel_CustomDelimiters(), TestGoldNISTVectors_ParseMapAndValidate() (+17 more)
 
+### Community 99 - "google.golang.org/protobuf/types/known/timestamppb.Timestamp"
+Cohesion: 0.02
+Nodes (4): FhirExtensionRow, FhirPatientIdentifierRow, FhirResourceIndexRow, google.golang.org/protobuf/types/known/timestamppb.Timestamp
+
 ### Community 100 - "fhirxml.go"
-Cohesion: 0.17
-Nodes (32): resolvedXMLField, encoding/xml.StartElement, encoding/xml.Token, google.golang.org/protobuf/reflect/protoreflect.FieldDescriptor, choiceJSONKey(), extensionDescriptor(), fhirElementName(), findXMLFieldDescriptor() (+24 more)
+Cohesion: 0.21
+Nodes (28): resolvedXMLField, encoding/xml.StartElement, choiceJSONKey(), extensionDescriptor(), fhirElementName(), formatPrimitiveString(), getAttrValue(), initCachedDescriptors() (+20 more)
 
 ### Community 101 - "evalFHIRPathFunction"
-Cohesion: 0.13
-Nodes (31): evalFHIRPathFunction(), isTemporalFHIRType(), toQuantityConv(), absFHIRPathValue(), choiceSuffixToFHIRType(), compareScalarForSort(), evalSortCollection(), fhirElementChildren() (+23 more)
+Cohesion: 0.11
+Nodes (36): evalFHIRPathFunction(), isTemporalFHIRType(), toDateConv(), toDateTimeConv(), toQuantityConv(), toTimeConv(), absFHIRPathValue(), choiceSuffixToFHIRType() (+28 more)
 
 ### Community 104 - "touchstone_client.py"
 Cohesion: 0.12
 Nodes (22): Any, make_handler(), MockTouchstoneState, Unit tests for AEGIS Touchstone REST API client against a mock Touchstone HTTP…, TouchstoneClientTests, authenticate_touchstone(), _http_request(), launch_touchstone_execution() (+14 more)
 
 ### Community 105 - "newSQLiteTrack4Server"
-Cohesion: 0.17
-Nodes (26): baseURL, net/http/httptest.Server, testing.TB, containedListsByID(), customHEDISMeasureJSON(), extractPopCounts(), extractPopListRef(), fhirUnmarshalJSON() (+18 more)
+Cohesion: 0.18
+Nodes (21): baseURL, containedListsByID(), customHEDISMeasureJSON(), extractPopCounts(), extractPopListRef(), fhirUnmarshalJSON(), seedECQMPatientRecord(), TestECQMEvaluateMeasure_StratifiersSDEAndReportModes() (+13 more)
 
 ### Community 106 - "Changelog"
-Cohesion: 0.07
-Nodes (29): [0.1.0] - 2026-03-31, [0.2.0] - 2026-04-06, [0.3.0] - 2026-11-11, [0.5.0] - 2026-11-14, [0.6.0] - 2026-11-17, [0.7.0] - 2026-11-20, [0.7.1] - 2026-11-24, [0.7.2] - 2026-11-24 (+21 more)
+Cohesion: 0.09
+Nodes (23): [0.1.0] - 2026-03-31, [0.2.0] - 2026-04-06, [0.7.1] - 2026-11-24, [0.7.2] - 2026-11-24, [0.7.3] - 2026-11-28, [0.8.0] - 2026-11-30, [0.8.1] - 2026-12-01, Added (+15 more)
 
-### Community 107 - "terminology_tx.go"
+### Community 107 - ".handlePatientMemberMatch"
 Cohesion: 0.17
-Nodes (24): appendIssuesToParams(), buildExpansionFromEvaluation(), buildSingleValidateResult(), collectComposeProperties(), displayMatchesConcept(), extractIssuesFromParams(), extractStandardsStatusExt(), extractValueSetMeta() (+16 more)
+Nodes (15): hrexCoverageMatch, cloneShallowFHIRMap(), collectRelativeRefsFromMap(), deterministicIPSUUID(), extractClaimFromBundle(), extractCoverageBeneficiaryPatientID(), extractPayorAssigner(), Server (+7 more)
 
 ### Community 108 - "SearchParams"
-Cohesion: 0.16
-Nodes (21): searchTableTarget, sqlViewCache, storedEntry, appendDorisExactStringConditions(), appendDorisOfTypeTokenCondition(), appendDorisReferenceConditions(), appendDorisTokenConditions(), appendDorisURIConditions() (+13 more)
+Cohesion: 0.13
+Nodes (23): searchTableTarget, sqlViewCache, storedEntry, BundleOperationType, appendDorisExactStringConditions(), appendDorisOfTypeTokenCondition(), appendDorisReferenceConditions(), appendDorisTokenConditions() (+15 more)
 
 ### Community 109 - "Client"
-Cohesion: 0.15
-Nodes (13): BoolPtr(), buildParametersResource(), extractOutcomeDiagnostics(), Client, New(), ParseSubsumesOutcome(), ParseValidateCodeResult(), pickQueryParams() (+5 more)
+Cohesion: 0.22
+Nodes (4): buildParametersResource(), Client, pickQueryParams(), TestProperty_TxClientCacheKeyDeterminismAndCollisionFreedom()
 
 ### Community 110 - "validator_trustdoc.go"
-Cohesion: 0.18
-Nodes (25): TrustClaims, TrustDocConfig, TrustDocument, TrustDocValidator, TrustIssuer, trustIssuerRuntime, TrustPrincipal, crypto/x509.CertPool (+17 more)
+Cohesion: 0.23
+Nodes (17): TrustDocConfig, TrustDocument, TrustDocValidator, TrustIssuer, trustIssuerRuntime, TrustPrincipal, crypto/x509.CertPool, addTrustPrincipal() (+9 more)
 
-### Community 111 - "SearchResult"
-Cohesion: 0.15
-Nodes (6): ExportParams, Store, ExportParams, ExpungeParams, PatientMatchCandidateParams, SearchResult
+### Community 111 - "run"
+Cohesion: 0.19
+Nodes (11): firstNonEmpty(), main(), parseMCPFlags(), run(), ensureMCPStubDrivers(), TestFlintMCP_StdioEndToEndWithScopedAuthAndFileSQLite(), TestFlintMCP_StoreBackendsAndOIDCTokenAuth(), TestFlintMCP_VersionAndFlagErrors() (+3 more)
 
 ### Community 113 - "Tracer"
-Cohesion: 0.12
-Nodes (14): net/http.RoundTripper, sync/atomic.Bool, TestTracer_OTLPProtoAndJSONExport_HTTPTransportAndSlog(), Float64Ptr(), Tracer, NewHTTPTransport(), NewTracer(), NoopTracer() (+6 more)
+Cohesion: 0.14
+Nodes (14): net/http.RoundTripper, sync/atomic.Bool, sync.Once, TestTracer_OTLPProtoAndJSONExport_HTTPTransportAndSlog(), Float64Ptr(), Tracer, NewHTTPTransport(), NewTracer() (+6 more)
 
 ### Community 114 - "Server"
-Cohesion: 0.18
-Nodes (8): net/netip.Addr, Server, isBackportSubscription(), subscriptionIsExpired(), ValidateSubscriptionEndpoint(), validateWebhookIP(), subscriptionDeliveryStats, subscriptionEventRecord
+Cohesion: 0.11
+Nodes (22): net/netip.Addr, extractBackportFilterCriteria(), findCrossVersionExtensionURL(), Server, isBackportSubscription(), isCrossVersionFHIRExtensionURL(), matchSubscriptionCompositeTokenQuantity(), matchSubscriptionDateOp() (+14 more)
 
 ### Community 115 - "Manager"
-Cohesion: 0.15
+Cohesion: 0.16
 Nodes (14): buildManifestResponse(), Manager, hashPasscode(), randomURLSafeID(), ArtifactInput, BackendStore, CreateRequest, EncryptedItem (+6 more)
 
 ### Community 117 - "observability.go"
 Cohesion: 0.14
 Nodes (15): strings.Builder, sync/atomic.Uint64, dbPoolMetricSample, durationHistogram, durationHistogramSnapshot, classifyDollarOp(), classifyMetricOperation(), Server (+7 more)
 
-### Community 118 - "DorisStringArray"
-Cohesion: 0.12
-Nodes (19): CoreRow, CoreRowMetadata, CoreTableSpec, envelopeFields, searchTokenArrays, DorisStringArray, FhirObservationComponentRowDoris, google.golang.org/protobuf/reflect/protoreflect.List (+11 more)
+### Community 118 - "AllR4ResourceDescriptors"
+Cohesion: 0.07
+Nodes (34): CoreRow, CoreTableSpec, searchTokenArrays, FhirPatientIdentifierRowDoris, google.golang.org/protobuf/reflect/protoreflect.List, AllR4ResourceDescriptors(), buildEmptyCoreRow(), buildResourceIndexRow() (+26 more)
 
-### Community 120 - "writeOAuthError"
-Cohesion: 0.18
-Nodes (10): crypto/x509.Certificate, writeOAuthError(), certMatchesURISAN(), extractStringSliceClaim(), generateUDAPRootCABundlePEM(), Server, parseUDAPCABundlePEM(), parseX5CChain() (+2 more)
+### Community 119 - "BuildIcebergAlterTableSQL"
+Cohesion: 0.17
+Nodes (15): BuildIcebergAlterTableSQL(), BuildIcebergSchemaMigrationSQL(), dorisColumnIcebergDDLType(), dorisColumnIcebergElementDDLType(), dorisColumnIcebergHCLType(), dorisSplitIcebergTopLevelComma(), hasIcebergTargetTable(), isDorisAbstractIcebergSpecType() (+7 more)
+
+### Community 120 - "cqm_cds.go"
+Cohesion: 0.29
+Nodes (15): buildMeasurePopulation(), checkMedicationAllergyConflict(), defaultCDSOverrideReasons(), evaluatePatientForMeasure(), extractCodingsFromResource(), extractResourceTimestamp(), extractValueQuantityFloat(), isDiabetesCondition() (+7 more)
 
 ### Community 121 - "run_suites.rb"
 Cohesion: 0.11
 Nodes (8): drive_waiting_smart_flow!(), drive_waiting_subscription_flow!(), execute_inferno_target(), find_group_in_suite(), mint_ehr_launch_token!(), resolve_wait_identifier(), suite_selected?(), trigger_subscription_encounter_event!()
 
 ### Community 122 - "database/sql/driver.Conn"
-Cohesion: 0.09
-Nodes (15): dorisSQLiteState, dorisSQLiteTestDriver, recordedSQLOp, stubDorisDriver, mcpStubDriver, stubSQLDriver, database/sql/driver.Conn, database/sql/driver.Driver (+7 more)
+Cohesion: 0.07
+Nodes (16): dorisSQLiteState, dorisSQLiteTestDriver, recordedSQLOp, stubDorisDriver, mcpStubDriver, stubSQLDriver, database/sql/driver.Conn, database/sql/driver.Driver (+8 more)
 
 ### Community 123 - ".mapPatient"
 Cohesion: 0.11
@@ -713,56 +694,76 @@ Cohesion: 0.16
 Nodes (10): bufio.Reader, bufio.ReadWriter, net.Conn, net.Listener, MLLPConfig, MLLPHandlerFunc, MLLPServer, NewMLLPServer() (+2 more)
 
 ### Community 127 - "UnmarshalFHIRJSON"
-Cohesion: 0.17
-Nodes (21): hegel.dev/go/hegel.T, MarshalFHIRJSON(), MarshalFHIRMap(), FuzzXMLRoundTrip(), TestAll146R4ResourceTypesRoundTrip(), TestObservationDecimalPrecisionEncounterClassBundleAndParameters(), TestPatientFullRoundTripAndElementOrdering(), TestSecurityAndMalformedXMLRejection() (+13 more)
+Cohesion: 0.24
+Nodes (16): hegel.dev/go/hegel.T, MarshalFHIRJSON(), MarshalFHIRMap(), FuzzXMLRoundTrip(), TestAll146R4ResourceTypesRoundTrip(), TestObservationDecimalPrecisionEncounterClassBundleAndParameters(), TestPatientFullRoundTripAndElementOrdering(), TestSecurityAndMalformedXMLRejection() (+8 more)
 
-### Community 132 - "DecodeAES256Key"
-Cohesion: 0.20
-Nodes (18): DecodeAES256Key(), DecodeSHLinkURI(), DecryptCompactJWE(), EncodeSHLinkURI(), EncryptCompactJWE(), GenerateAES256Key(), NewManager(), newMemBackendStore() (+10 more)
+### Community 130 - "FhirImmunizationRow"
+Cohesion: 0.04
+Nodes (5): file_proto_flint_doris_v1_core_tables_proto_init(), file_proto_flint_doris_v1_core_tables_proto_rawDescGZIP(), FhirCoverageRow, FhirImmunizationRow, init()
+
+### Community 132 - "net/http/httptest.Server"
+Cohesion: 0.13
+Nodes (31): net/http/httptest.Server, testing.TB, DecodeAES256Key(), DecodeSHLinkURI(), DecryptCompactJWE(), EncodeSHLinkURI(), EncryptCompactJWE(), GenerateAES256Key() (+23 more)
 
 ### Community 135 - "otlp.go"
-Cohesion: 0.22
+Cohesion: 0.24
 Nodes (19): google.golang.org/protobuf/encoding/protowire.Number, appendBytesField(), appendFixed64Field(), appendStringField(), appendVarintField(), Bool(), encodeKeyValueProto(), EncodeOTLPJSON() (+11 more)
 
-### Community 136 - "FhirLocationRowDoris"
-Cohesion: 0.09
-Nodes (3): FhirLocationRowDoris, FhirResearchSubjectRowDoris, FhirResourceHistoryRowDoris
+### Community 136 - "direct_sql_test.go"
+Cohesion: 0.39
+Nodes (13): countRecordedOpsWithPrefix(), countStatementsWithPrefix(), injectDorisInsertErrors(), openReplicaOnSameSQLiteDB(), openTestDorisSQLiteDB(), TestDirectSQL_SearchPushdowns(), TestDirectSQL_ToJSONArraySelectAndQuotedStrings(), TestDirectSQL_TransactionBundleBatching() (+5 more)
+
+### Community 138 - "ClinicalCommonFields"
+Cohesion: 0.04
+Nodes (6): file_proto_flint_doris_v1_common_proto_init(), file_proto_flint_doris_v1_common_proto_rawDescGZIP(), init(), FhirFamilyMemberHistoryRow, FhirSpecimenRow, ClinicalCommonFields
 
 ### Community 140 - "Server"
 Cohesion: 0.21
 Nodes (9): localRefTarget, bundleErrorResponseWithCode(), collectExternalReferencesFromProto(), ReferentialIntegrityMode, Server, normalizeLocalTargetID(), ParseReferentialIntegrityMode(), refSnakeToPascal() (+1 more)
 
+### Community 141 - "patient_matcher_grpc.pb.go"
+Cohesion: 0.18
+Nodes (10): NewPatientMatcherServiceClient(), _PatientMatcherService_MatchPatients_Handler(), RegisterPatientMatcherServiceServer(), google.golang.org/grpc.ClientConnInterface, google.golang.org/grpc.ServiceRegistrar, google.golang.org/grpc.UnaryServerInterceptor, PatientMatcherServiceClient, PatientMatcherServiceServer (+2 more)
+
+### Community 142 - "RemoteMatcher"
+Cohesion: 0.26
+Nodes (8): google.golang.org/grpc.ClientConn, Config, Mode, RemoteMatcher, NewRemoteMatcher(), normalizeGRPCTarget(), parseAuthHeader(), ParseMode()
+
+### Community 143 - "Span"
+Cohesion: 0.21
+Nodes (5): newRandomSpanID(), newRandomTraceID(), Span, SpanKind, StatusCode
+
 ### Community 144 - "lruCache"
-Cohesion: 0.15
+Cohesion: 0.16
 Nodes (12): container/list.Element, container/list.List, sync.WaitGroup, cloneMap(), cloneSlice(), cloneValue(), newLRUCache(), TestProperty_TxClientLRUTTLStateMachine() (+4 more)
 
 ### Community 145 - "google.golang.org/protobuf/reflect/protoreflect.Message"
-Cohesion: 0.24
-Nodes (20): google.golang.org/protobuf/reflect/protoreflect.Message, applyCoreRowToMessage(), applyEnvelopeToMessage(), applyObservationRowToProto(), applyPatientRowToProto(), decodeCodingTriples(), extractReferenceStringAndKind(), readQuantityNum() (+12 more)
-
-### Community 146 - "subscription.go"
-Cohesion: 0.17
-Nodes (15): buildCloudEventNotification(), extractBackportFilterCriteria(), findCrossVersionExtensionURL(), isCrossVersionFHIRExtensionURL(), matchSubscriptionCompositeTokenQuantity(), matchSubscriptionDateOp(), matchSubscriptionQuantityOp(), matchSubscriptionToken() (+7 more)
-
-### Community 147 - "jwt.go"
 Cohesion: 0.20
-Nodes (11): Audience, JWTHeader, JWTPayload, ParsedToken, crypto.Hash, crypto.PublicKey, decodeBase64URL(), digestForHash() (+3 more)
+Nodes (25): google.golang.org/protobuf/reflect/protoreflect.Message, applyCoreRowToMessage(), applyEnvelopeToMessage(), applyObservationRowToProto(), applyPatientRowToProto(), decodeCodingTriples(), extractReferenceStringAndKind(), parseDorisDateString() (+17 more)
+
+### Community 147 - "ParseJWT"
+Cohesion: 0.16
+Nodes (10): JWTHeader, JWTPayload, crypto.Hash, crypto.PublicKey, decodeBase64URL(), digestForHash(), Audience, JWK (+2 more)
 
 ### Community 149 - "flatLocationResponseWriter"
 Cohesion: 0.16
 Nodes (9): flatLocationResponseWriter, Server, isDiscoveryFHIRPath(), isGlobalOperationalFHIRSegment(), isReservedFHIRTenantSegment(), tenantRouteFromContext(), validateTenantSegment(), tenantRouteContext (+1 more)
 
-### Community 150 - "google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor"
-Cohesion: 0.23
-Nodes (15): google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor, compileProtoFieldsIntoProperties(), compileProtoMessageToSchema(), compileReferenceProtoSchema(), ProtoDescriptorToOpenAPISchema(), TestProtoDescriptorToOpenAPISchema_Big5Resources(), ContainedResourceDescriptor(), parseTypedPrimitiveValue() (+7 more)
+### Community 150 - "worker/main_test.go"
+Cohesion: 0.17
+Nodes (5): registerWorkerStubDrivers(), TestRunWorker_AllBranches(), workerStubConn, workerStubDriver, workerStubTx
 
-### Community 151 - "terminologyConcept"
-Cohesion: 0.19
-Nodes (16): regexp.Regexp, builtInCodeSystemDef, closureConceptEntry, closureTableState, conceptMapEntry, buildCodeSystemParentsMap(), deduplicateTerminologyConcepts(), extractConceptsFromValueSetMap() (+8 more)
+### Community 151 - "newTxConformanceTestServer"
+Cohesion: 0.31
+Nodes (10): getJSONMap(), putJSONResource(), TestPatientSummary_AUPSProfileAndDefaultIPSParity(), TestTxConformance_HierarchyIgnoresCaseOnlyWhenCodeSystemDoes(), findParamValue(), newTxConformanceTestServer(), postTxJSON(), TestTxConformance_ExpandFeaturesAndLimits() (+2 more)
 
-### Community 153 - "testing.F"
-Cohesion: 0.15
-Nodes (8): bytes.Reader, net.Addr, testing.F, buildMaskedClientWSFrame(), FuzzFHIRPathR4Engine(), FuzzValidationAndDynamicExtraction(), FuzzWebSocketFrames(), fuzzWSNetConn
+### Community 152 - "TestDoris4xDDLHardConstraints"
+Cohesion: 0.47
+Nodes (11): dorisColumnSpec, dorisIndexSpec, extractBalancedBlock(), extractPartitionCols(), normalizeIdent(), parseDorisColumns(), parseDorisProperties(), splitTopLevelCSV() (+3 more)
+
+### Community 153 - "time.Time"
+Cohesion: 0.12
+Nodes (10): CoreRowMetadata, dorisNullableTimeValue(), dorisRequiredPtrTimeValue(), parseDorisTimeString(), scanDorisTimeStrChecked(), bytes.Reader, net.Addr, time.Time (+2 more)
 
 ### Community 155 - "qr.go"
 Cohesion: 0.29
@@ -772,36 +773,36 @@ Nodes (15): absInt(), applyMaskZero(), buildByteModeCodewords(), drawFormatBits(
 Cohesion: 0.22
 Nodes (6): compiledSecurityPolicy, idemMemCache, compileSecurityPolicy(), SecurityPolicy, Server, TenantSlugResolver
 
-### Community 157 - ".handleBulkImport"
-Cohesion: 0.20
+### Community 157 - "import_purge_diff.go"
+Cohesion: 0.22
 Nodes (11): buildDiffOperation(), buildDiffValuePart(), cloneMapForDiff(), computeFHIRParametersDiff(), diffMapsRecursive(), extractParameterString(), Server, isAsyncPrefer() (+3 more)
 
 ### Community 158 - "validator_trustdoc_test.go"
 Cohesion: 0.31
 Nodes (15): roundTripFunc, math/big.Int, ResolveTenantContext(), b64url(), ecPublicJWK(), fixedBigIntBytes(), rsaPublicJWK(), signECDSAJWT() (+7 more)
 
-### Community 159 - "bundle.go"
-Cohesion: 0.19
-Nodes (9): bundleEntryMethodPriority(), bundleErrorResponse(), Server, matchesInBundleSearchIndexes(), bundleEntry, bundleEntryRequest, bundleRequest, bundleSubResponseRecorder (+1 more)
+### Community 159 - "NewEmbeddedServer"
+Cohesion: 0.36
+Nodes (8): Config, main(), NewEmbeddedServer(), run(), serveHTTP(), TestEmbeddedServer_InMemoryEndToEnd(), TestEmbeddedServer_PersistentWALReload(), TestRunCLIAndServeHTTP()
 
 ### Community 160 - ".executeTestScriptOperation"
-Cohesion: 0.25
-Nodes (12): evalFHIRPath(), unwrapFHIRSlice(), toStringConv(), canonicalR4ResourceType(), evaluateAssertOperator(), expandVarsInAny(), extractCodingOrString(), extractStringField() (+4 more)
+Cohesion: 0.30
+Nodes (10): toStringConv(), canonicalR4ResourceType(), evaluateAssertOperator(), expandVarsInAny(), extractCodingOrString(), extractStringField(), Server, normalizeTestScriptMIME() (+2 more)
 
-### Community 161 - "Message"
-Cohesion: 0.25
-Nodes (8): MemoryPublisher, Message, Message, NewMemoryPublisher(), TestMemoryPublisher_ConcurrentPublish(), TestMemoryPublisher_PublishResetAndDefensiveCopy(), TopicSet(), mockCDCPublisher
+### Community 161 - "MemoryPublisher"
+Cohesion: 0.23
+Nodes (7): MemoryPublisher, Message, NewMemoryPublisher(), TestMemoryPublisher_ConcurrentPublish(), TestMemoryPublisher_PublishResetAndDefensiveCopy(), TopicSet(), mockCDCPublisher
 
 ### Community 162 - "Flint Architecture: Decoupled FHIR R4 API Layer & Pluggable Storage Plane"
 Cohesion: 0.13
 Nodes (15): 1. High-Level Two-Plane Architecture, 2. Why Decouple the FHIR API Layer from Storage?, 3. Plane 1: Responsibilities of the FHIR R4 API Layer (`server/`, `pkg/*`), 4.1 `store.Store` (Operational Contract), 4.2 `store.AnalyticalStore` (Optional Columnar OLAP Pushdown Contract), 4.3 `store.HybridStore` (Real-Time Dual-Plane Replication), 4.4 Physical Package Decoupling & CI Import Guard (`store/architecture_test.go`), 4.5 Stateful Differential, Property-Based & Fuzz Verification (+7 more)
 
 ### Community 163 - "locker.go"
-Cohesion: 0.23
-Nodes (11): memoryLockLease, MemoryRowLocker, PostgresLockerOption, PostgresRowLocker, RowLocker, BuildRowLocksTableDDL(), NewPostgresRowLocker(), randomLockOwnerID() (+3 more)
+Cohesion: 0.22
+Nodes (12): memoryLockLease, MemoryRowLocker, PostgresLockerOption, PostgresRowLocker, RowLocker, BuildRowLocksTableDDL(), NewPostgresRowLocker(), randomLockOwnerID() (+4 more)
 
 ### Community 164 - "hegel.dev/go/hegel.TestCase"
-Cohesion: 0.21
+Cohesion: 0.20
 Nodes (5): hegel.dev/go/hegel.TestCase, TestProperty_UpstreamErrorClassificationPartition(), shlinkLifecycleMachine, lruTTLMachine, refCacheEntry
 
 ### Community 165 - ".idempotencyMiddleware"
@@ -812,29 +813,33 @@ Nodes (8): net/http.Header, computeIdempotencyRequestHash(), copyHeaderMap(), Se
 Cohesion: 0.29
 Nodes (7): buildPatientStateInput(), classifyStoreErr(), equalPatientProtos(), TestProperty_FilterBooleanAlgebraLaws(), modelResourceVersion, namedStoreTarget, storeDifferentialMachine
 
-### Community 167 - "certStubConn"
-Cohesion: 0.16
-Nodes (5): certStubConn, certStubDriver, certStubTx, registerCertStubDrivers(), TestRunCertifyCLI_RemoteAndEphemeralPaths()
+### Community 167 - "runCertifyCLI"
+Cohesion: 0.23
+Nodes (9): certStubDriver, certStubTx, cliOptions, main(), parseCLIOptions(), runCertifyCLI(), registerCertStubDrivers(), TestParseCLIOptions() (+1 more)
 
-### Community 170 - "memPGTx"
+### Community 170 - "memPGStore"
+Cohesion: 0.22
+Nodes (10): github.com/flint-fhir/flint/store.SpidxDate, github.com/flint-fhir/flint/store.SpidxQuantity, github.com/flint-fhir/flint/store.SpidxReference, github.com/flint-fhir/flint/store.SpidxString, github.com/flint-fhir/flint/store.SpidxToken, github.com/flint-fhir/flint/store.SpidxURI, memExportJobRec, newMemPGStore() (+2 more)
+
+### Community 171 - "Server"
 Cohesion: 0.14
-Nodes (7): github.com/flint-fhir/flint/store.SpidxDate, github.com/flint-fhir/flint/store.SpidxReference, github.com/flint-fhir/flint/store.SpidxString, github.com/flint-fhir/flint/store.SpidxToken, github.com/flint-fhir/flint/store.SpidxURI, memPGConn, memPGTx
+Nodes (8): cdsClientIssuerKeyType, CDSClientIssuerFromContext(), Server, isCDSHooksEndpoint(), isLoopbackHost(), matchesAllowedJKUPrefix(), sanitizeAuditIssuer(), cdsJKUCacheEntry
 
 ### Community 172 - "newHardeningSQLiteServer"
-Cohesion: 0.46
-Nodes (12): b64Test(), doHardeningReq(), newHardeningSQLiteServer(), signTestRS256(), testRSAPublicJWK(), TestSecurityHardening_FailClosedAuthAndCORS(), TestSecurityHardening_IdempotencyMultiReplicaAndConflict(), TestSecurityHardening_OpenBaoPerIssuerRoleToScopesIsolation() (+4 more)
+Cohesion: 0.23
+Nodes (19): crypto/rsa.PrivateKey, TestSignRS256WithX5CAndSignRS384(), SignRS256WithX5C(), SignRS384(), mintTestUDAPChain(), TestTrack8CRDAndDTRConformance(), TestTrack8UDAPSecurityConformance(), b64Test() (+11 more)
 
-### Community 173 - "loadtest/main_test.go"
-Cohesion: 0.20
-Nodes (5): registerLoadStubDriver(), TestExecuteLoadTest_HTTPStoreAndUnknownTarget(), loadStubDriver, loadStubRows, loadStubTx
+### Community 173 - "conformance_sqlonfhir_official_test.go"
+Cohesion: 0.39
+Nodes (8): assertLiveSQLRowsMatchRun(), extractFirstRowOrderedKeys(), jsonCellEqual(), liveSQLCellMatchesRun(), liveSQLRowMatchesRun(), rowsMultisetEqual(), runOfficialSQLOnFHIRv2Suite(), singleViewRowEqual()
 
 ### Community 174 - "applyDorisAtlasSubBlock"
-Cohesion: 0.33
-Nodes (12): applyDorisAtlasSubBlock(), findMatchingHCLBrace(), hclAttrTypeToDorisType(), indexUnquotedHCLBrace(), normalizeParsedDorisHCLType(), ParseDorisAtlasHCL(), parseDorisAtlasIndexBlock(), parseDorisAtlasTableBlock() (+4 more)
+Cohesion: 0.23
+Nodes (15): applyDorisAtlasSubBlock(), findMatchingHCLBrace(), formatDorisAlterColumnClause(), DorisColumnDescriptor, hclAttrTypeToDorisType(), indexUnquotedHCLBrace(), normalizeParsedDorisHCLType(), ParseDorisAtlasHCL() (+7 more)
 
 ### Community 175 - "decodeMessageChildren"
-Cohesion: 0.44
-Nodes (12): encoding/xml.Attr, encoding/xml.Decoder, appendOrSetUntyped(), decodeComplexElement(), decodeInlineResourceWrapper(), decodeMessageChildren(), decodePrimitiveElement(), decodeUntypedChildElement() (+4 more)
+Cohesion: 0.25
+Nodes (16): encoding/xml.Attr, encoding/xml.Decoder, encoding/xml.Token, extractTextAndRef(), appendOrSetUntyped(), decodeComplexElement(), decodeInlineResourceWrapper(), decodeMessageChildren() (+8 more)
 
 ### Community 176 - "pas_helpers.go"
 Cohesion: 0.29
@@ -845,24 +850,20 @@ Cohesion: 0.20
 Nodes (8): mockString, FHIRDateToTime(), T, StringValue(), StringValues(), TestFHIRDateToTime(), TestNormalizeString(), TestStringValue()
 
 ### Community 178 - "conformance_fhirpath_official_test.go"
-Cohesion: 0.35
-Nodes (10): encoding/xml.Name, assertFHIRPathOutputsMatch(), fhirOutputTypesCompatible(), normalizeQuantityOutput(), singleFHIRPathOutputMatches(), fhirPathXMLExpr, fhirPathXMLGroup, fhirPathXMLOut (+2 more)
+Cohesion: 0.40
+Nodes (9): assertFHIRPathOutputsMatch(), fhirOutputTypesCompatible(), normalizeQuantityOutput(), singleFHIRPathOutputMatches(), fhirPathXMLExpr, fhirPathXMLGroup, fhirPathXMLOut, fhirPathXMLTest (+1 more)
 
 ### Community 179 - "traceSlogHandler"
-Cohesion: 0.24
-Nodes (6): log/slog.Attr, log/slog.Handler, log/slog.Level, log/slog.Record, WrapSlogHandler(), traceSlogHandler
+Cohesion: 0.21
+Nodes (7): main(), log/slog.Attr, log/slog.Handler, log/slog.Level, log/slog.Record, WrapSlogHandler(), traceSlogHandler
 
 ### Community 180 - "simPGConn"
 Cohesion: 0.24
 Nodes (4): simPGConn, simPGDriver, simPGLease, TestMemoryRowLocker_MutualExclusionAndTTL()
 
-### Community 182 - "subscription_ws.go"
-Cohesion: 0.29
-Nodes (5): persistedWSBindToken, computeWebSocketAcceptKey(), headerContainsToken(), upgradeWebSocket(), wsBindToken
-
-### Community 183 - ".handleCodeSystemLookup"
-Cohesion: 0.38
-Nodes (4): codeIsAncestorOrEqual(), extractTerminologyParams(), withTxEvalContext(), writeTxEvalError()
+### Community 183 - "Server"
+Cohesion: 0.23
+Nodes (5): AsUpstreamError(), codeIsAncestorOrEqual(), Server, withTxEvalContext(), writeTxEvalError()
 
 ### Community 184 - "install.sh"
 Cohesion: 0.42
@@ -870,39 +871,59 @@ Nodes (7): compute_sha256(), detect_arch(), detect_os(), fetch_file(), resolve_i
 
 ### Community 185 - "conformance_hl7_patch_vectors_test.go"
 Cohesion: 0.36
-Nodes (8): decodeJSONMapOrAny(), normalizePatchedMap(), TestOfficialHL7R4PatchVectors(), fhirPatchInnerXML, fhirPatchXMLCase, fhirPatchXMLErr, fhirPatchXMLSuite, rfc6902PatchVector
+Nodes (8): encoding/xml.Name, decodeJSONMapOrAny(), normalizePatchedMap(), TestOfficialHL7R4PatchVectors(), fhirPatchInnerXML, fhirPatchXMLCase, fhirPatchXMLErr, fhirPatchXMLSuite
+
+### Community 187 - ".MatchPatients"
+Cohesion: 0.52
+Nodes (5): stubGRPCMatcherServer, TestRemoteMatcher_ConnectRPC(), TestRemoteMatcher_ConnectRPCErrorsAndTimeout(), TestRemoteMatcher_GRPC(), tracedContext()
+
+### Community 188 - "assertGoogleFHIRProtoRoundTrip"
+Cohesion: 0.67
+Nodes (5): assertGoogleFHIRProtoRoundTrip(), decodeCanonicalFHIRMap(), normalizeValueForUpstreamComparison(), normalizeXHTMLForComparison(), TestOfficialHL7R4XMLVectors()
+
+### Community 189 - "SMART on FHIR v2 & Identity Architecture"
+Cohesion: 0.40
+Nodes (5): Decoupled `TokenValidator` Interface (`pkg/auth`), Environment Configuration, Kubernetes & Production OCI Helm Chart (`deploy/helm/flint`), Security Guarantees, SMART on FHIR v2 & Identity Architecture
+
+### Community 190 - "[0.5.0] - 2026-11-14"
+Cohesion: 0.50
+Nodes (4): [0.5.0] - 2026-11-14, Added, Changed, Fixed
+
+### Community 191 - "[0.6.0] - 2026-11-17"
+Cohesion: 0.50
+Nodes (4): [0.6.0] - 2026-11-17, Added, Changed, Fixed
 
 ### Community 192 - "newTrack4TestServer"
 Cohesion: 0.71
 Nodes (6): doTrack4HTTP(), newTrack4TestServer(), readTrack4Vector(), TestCCDA_BidirectionalImportExportAndSecurity(), TestHL7v2_HTTPIngestAndMLLPLiveRoundTrip(), TestHL7v2AndCCDA_SMARTv2ScopesAndCapabilityStatement()
 
 ### Community 193 - "tenantRateLimiter"
-Cohesion: 0.43
-Nodes (4): isOperationalHealthPath(), newTenantRateLimiter(), tenantRateLimiter, tenantTokenBucket
-
-### Community 194 - "writePublicFHIRCollectionBundle"
-Cohesion: 0.43
-Nodes (3): Server, writePublicFHIRCollectionBundle(), requestOrigin()
+Cohesion: 0.33
+Nodes (5): Server, isOperationalHealthPath(), newTenantRateLimiter(), tenantRateLimiter, tenantTokenBucket
 
 ### Community 195 - "app.js"
 Cohesion: 0.33
 Nodes (4): igCatalog, quickstartSnippets, renderIGCatalog(), setDomainFilter()
 
+### Community 196 - "client.go"
+Cohesion: 0.17
+Nodes (8): extractOutcomeDiagnostics(), New(), ParseSubsumesOutcome(), TestClientOperationsCachingAndSingleflight(), TestClientTransientAndMalformedUpstreamErrors(), TestNewValidationAndDefaults(), Config, UpstreamError
+
 ### Community 197 - "run_legacy_conformance.sh"
 Cohesion: 0.70
 Nodes (4): download_jar_if_missing(), resolve_use_docker(), run_java_in_env(), run_legacy_conformance.sh script
+
+### Community 198 - "[0.3.0] - 2026-11-11"
+Cohesion: 0.67
+Nodes (3): [0.3.0] - 2026-11-11, Added, Fixed
 
 ### Community 199 - "[0.4.0] - 2026-11-13"
 Cohesion: 0.50
 Nodes (4): [0.4.0] - 2026-11-13, Added, Changed, Fixed
 
-### Community 200 - "[0.8.0] - 2026-11-30"
-Cohesion: 0.50
-Nodes (4): [0.8.0] - 2026-11-30, Added, Changed, Fixed
-
-### Community 201 - "[0.8.1] - 2026-12-01"
-Cohesion: 0.50
-Nodes (4): [0.8.1] - 2026-12-01, Added, Changed, Fixed
+### Community 200 - "[0.7.0] - 2026-11-20"
+Cohesion: 0.67
+Nodes (3): [0.7.0] - 2026-11-20, Added, Changed
 
 ### Community 206 - "Embedded Pure-Go FHIR R4 Server (`CGO_ENABLED=0` + SQLite WAL)"
 Cohesion: 0.50
@@ -913,24 +934,24 @@ Cohesion: 0.67
 Nodes (4): formatHL7Time(), atoi2(), isAllDigits(), ParseTimestamp()
 
 ## Knowledge Gaps
-- **140 isolated node(s):** `flint-analytics`, `run-au-core.sh script`, `FHIRPATH_URL`, `run-headless.sh script`, `FHIRPATH_URL` (+135 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1351 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **62 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **143 isolated node(s):** `flint-analytics`, `run-au-core.sh script`, `FHIRPATH_URL`, `run-headless.sh script`, `FHIRPATH_URL` (+138 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1360 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **48 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Server` connect `Server` to `ResourceRecord`, `New`, `net/http.Client`, `.executeBulkExport`, `SecurityContext`, `net/http.Request`, `runCrossReplicaContinuitySuite`, `sqlonfhir.go`, `lruCache`, `JWKSet`, `Producer`, `jwt.go`, `google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor`, `Store`, `Server`, `context.Context`, `validator.go`, `.handleBulkImport`, `Server`, `newHardeningSQLiteServer`, `New`, `.authMiddleware`, `Store`, `loader.go`, `mcp/mcp.go`, `MatchPatientsRequest`, `HybridStore`, `Activities`, `newTrack4TestServer`, `FromContext`, `tenantRateLimiter`, `run`, `Store`, `.handlePatientMatch`, `time.Time`, `wsSubscriberConn`, `newSQLiteTrack4Server`, `Client`, `Tracer`, `Server`, `Manager`, `observability.go`, `writeOAuthError`?**
-  _High betweenness centrality (0.101) - this node is a cross-community bridge._
-- **Why does `SecurityContext` connect `SecurityContext` to `SmartScope`, `FromContext`, `Server`, `google.golang.org/protobuf/runtime/protoimpl.UnknownFields`, `google.golang.org/protobuf/runtime/protoimpl.MessageState`, `validator_trustdoc.go`, `JWKSet`, `New`, `validator_trustdoc_test.go`?**
-  _High betweenness centrality (0.064) - this node is a cross-community bridge._
-- **Why does `MatchPatientsResponse` connect `google.golang.org/protobuf/runtime/protoimpl.UnknownFields` to `MatchPatientsRequest`, `google.golang.org/protobuf/runtime/protoimpl.MessageState`?**
-  _High betweenness centrality (0.030) - this node is a cross-community bridge._
+- **Why does `Server` connect `Server` to `New`, `net/http.Client`, `net/http/httptest.Server`, `.executeBulkExport`, `SecurityContext`, `net/http.Request`, `sqlonfhir.go`, `lruCache`, `JWKSet`, `ParseJWT`, `time.Time`, `google.golang.org/protobuf/reflect/protoreflect.MessageDescriptor`, `Store`, `Server`, `context.Context`, `NewEmbeddedServer`, `validator.go`, `import_purge_diff.go`, `IsPatientRestricted`, `Server`, `newHardeningSQLiteServer`, `New`, `Server`, `DefaultIndexExtractors`, `loader.go`, `mcp/mcp.go`, `setupPatientMatchTestServer`, `HybridStore`, `newTrack4TestServer`, `tenantRateLimiter`, `run`, `Store`, `.mutateInstanceMeta`, `wsSubscriberConn`, `newSQLiteTrack4Server`, `Client`, `Tracer`, `Server`, `Manager`, `observability.go`?**
+  _High betweenness centrality (0.105) - this node is a cross-community bridge._
+- **Why does `SecurityContext` connect `SecurityContext` to `Action`, `Server`, `SmartScope`, `IsPatientRestricted`, `net/http.Request`, `google.golang.org/protobuf/runtime/protoimpl.MessageState`, `run`, `JWKSet`, `TenantGrant`, `validator_trustdoc_test.go`?**
+  _High betweenness centrality (0.071) - this node is a cross-community bridge._
+- **Why does `MatchPatientsResponse` connect `google.golang.org/protobuf/runtime/protoimpl.MessageState` to `PatientDemographics`, `.MatchPatients`, `RemoteMatcher`, `patient_matcher_grpc.pb.go`?**
+  _High betweenness centrality (0.031) - this node is a cross-community bridge._
 - **What connects `flint-analytics`, `run-au-core.sh script`, `FHIRPATH_URL` to the rest of the system?**
-  _140 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `ResourceRecord` be split into smaller, more focused modules?**
-  _Cohesion score 0.10449927431059507 - nodes in this community are weakly interconnected._
+  _143 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Should `Store` be split into smaller, more focused modules?**
+  _Cohesion score 0.11561561561561562 - nodes in this community are weakly interconnected._
 - **Should `New` be split into smaller, more focused modules?**
-  _Cohesion score 0.09174311926605505 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.09328160818197849 - nodes in this community are weakly interconnected._
 - **Should `net/http.Client` be split into smaller, more focused modules?**
-  _Cohesion score 0.08603145235892692 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.0975609756097561 - nodes in this community are weakly interconnected._

@@ -251,3 +251,35 @@ func tzSuffix(tz string) string {
 	}
 	return tz
 }
+
+func TestDorisTypedCodec_DateV2ParseTimeFormats(t *testing.T) {
+	rawJSON := []byte(`{"id":"pat-au-date","gender":"female","birthDate":"1988-06-15"}`)
+	md := fhirutil.AllR4ResourceDescriptors()["Patient"]
+	norm, err := fhirutil.NormalizeFHIRJSONToProtoJSON(md, rawJSON)
+	require.NoError(t, err)
+	msg := dynamicpb.NewMessage(md)
+	require.NoError(t, protojson.Unmarshal(norm, msg))
+	origBytes, err := proto.Marshal(msg)
+	require.NoError(t, err)
+
+	enc, err := doris.EncodeResourceToDoris(store.ResourceInput{
+		TenantID:      "t-date",
+		ResType:       "Patient",
+		ResID:         "pat-au-date",
+		ResourceProto: origBytes,
+	}, 1, time.Now().UTC(), false, "ACTIVE", "pat-au-date", "src-1", 1)
+	require.NoError(t, err)
+	patRow, ok := enc.CoreRow.(*dorisschema.FhirPatientRowDoris)
+	require.True(t, ok)
+
+	for _, scannedBD := range []string{"1988-06-15", "1988-06-15T00:00:00Z", "1988-06-15 00:00:00 +0000 UTC"} {
+		cp := *patRow
+		s := scannedBD
+		cp.BirthDate = &s
+		decBytes, decErr := doris.DecodeResourceFromDoris("Patient", &cp, nil, nil, enc.PatientIdentifiers, enc.Extensions, enc.Elements)
+		require.NoError(t, decErr)
+		got := dynamicpb.NewMessage(md)
+		require.NoError(t, proto.Unmarshal(decBytes, got))
+		assert.True(t, proto.Equal(msg, got), "scanned BirthDate=%q failed round-trip", scannedBD)
+	}
+}

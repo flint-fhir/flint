@@ -231,7 +231,7 @@ func (s *Store) scanRowStubsFromTableSQL(ctx context.Context, tenantID, tableRef
 	} else {
 		sample = &dorisschema.FhirResourceIndexRowDoris{}
 	}
-	cols := formatDorisIdentList(sample.Columns())
+	cols := formatDorisSelectList(sample.Columns(), sample.Values())
 	q := fmt.Sprintf("SELECT %s FROM %s WHERE %s", cols, tableRef, whereClause)
 	if orderLimit != "" {
 		q += " " + orderLimit
@@ -444,7 +444,7 @@ func (s *Store) fetchExtensionsBatchSQL(ctx context.Context, tenantID string, re
 		return err
 	}
 	var sample dorisschema.FhirExtensionRowDoris
-	cols := formatDorisIdentList(sample.Columns())
+	cols := formatDorisSelectList(sample.Columns(), sample.Values())
 	for start := 0; start < len(resIDs); start += dorisWriteChunkSize {
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)
@@ -476,7 +476,7 @@ func (s *Store) fetchElementsBatchSQL(ctx context.Context, tenantID string, resI
 		return err
 	}
 	var sample dorisschema.FhirResourceElementRowDoris
-	cols := formatDorisIdentList(sample.Columns())
+	cols := formatDorisSelectList(sample.Columns(), sample.Values())
 	for start := 0; start < len(resIDs); start += dorisWriteChunkSize {
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)
@@ -508,7 +508,7 @@ func (s *Store) fetchPatientIdentifiersBatchSQL(ctx context.Context, tenantID st
 		return err
 	}
 	var sample dorisschema.FhirPatientIdentifierRowDoris
-	cols := formatDorisIdentList(sample.Columns())
+	cols := formatDorisSelectList(sample.Columns(), sample.Values())
 	for start := 0; start < len(resIDs); start += dorisWriteChunkSize {
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)
@@ -540,7 +540,7 @@ func (s *Store) fetchObservationComponentsBatchSQL(ctx context.Context, tenantID
 		return err
 	}
 	var sample dorisschema.FhirObservationComponentRowDoris
-	cols := formatDorisIdentList(sample.Columns())
+	cols := formatDorisSelectList(sample.Columns(), sample.Values())
 	for start := 0; start < len(resIDs); start += dorisWriteChunkSize {
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)

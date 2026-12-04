@@ -1281,6 +1281,21 @@ func extractPatientRow(r *dorisschema.FhirPatientRowDoris, res *EncodedResource,
 	return patIDs
 }
 
+func parseDorisDateString(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 10 {
+		return time.Time{}, false
+	}
+	// Apache Doris DATEV2 with MySQL parseTime=true scans into Go string as RFC3339 or time.Time.String()
+	// (e.g. "1988-06-15T00:00:00Z" or "1988-06-15 00:00:00 +0000 UTC"), whereas SQLite stores "1988-06-15".
+	datePart := s[:10]
+	t, err := time.Parse("2006-01-02", datePart)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
 func applyPatientRowToProto(r *dorisschema.FhirPatientRowDoris, patIDs []dorisschema.FhirPatientIdentifierRowDoris, pm protoreflect.Message) {
 	if r.Active != nil {
 		setPrimBool(pm, "active", *r.Active)
@@ -1289,9 +1304,15 @@ func applyPatientRowToProto(r *dorisschema.FhirPatientRowDoris, patIDs []dorissc
 		setEnumCode(pm, "gender", *r.Gender)
 	}
 	if r.BirthDate != nil && *r.BirthDate != "" && (r.BirthDateRaw == nil || len(*r.BirthDateRaw) == 10) {
-		if t, err := time.Parse("2006-01-02", *r.BirthDate); err == nil {
+		if t, ok := parseDorisDateString(*r.BirthDate); ok {
 			if bdFD := pm.Descriptor().Fields().ByName("birth_date"); bdFD != nil {
 				setTemporalParts(pm.Mutable(bdFD).Message(), t.UTC(), "DAY", "UTC")
+			}
+		} else if r.BirthDateRaw != nil && len(*r.BirthDateRaw) == 10 {
+			if t, ok := parseDorisDateString(*r.BirthDateRaw); ok {
+				if bdFD := pm.Descriptor().Fields().ByName("birth_date"); bdFD != nil {
+					setTemporalParts(pm.Mutable(bdFD).Message(), t.UTC(), "DAY", "UTC")
+				}
 			}
 		}
 	}

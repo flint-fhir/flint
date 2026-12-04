@@ -147,7 +147,7 @@ func (s *Store) ReassignPatientRecords(
 		}
 
 		cols := sample.Columns()
-		selectCols := formatDorisIdentList(cols)
+		selectCols := formatDorisSelectList(cols, sample.Values())
 		patIdx, genIdx, delIdx, statusIdx := -1, -1, -1, -1
 		for idx, c := range cols {
 			switch c {
