@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	mathrand "math/rand/v2"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +17,13 @@ import (
 	"time"
 
 	"github.com/flint-fhir/flint/store"
+)
+
+const (
+	dorisInsertBatchChunkSize  = 100
+	defaultWriteMaxAttempts    = 4
+	defaultWriteRetryBaseDelay = 100 * time.Millisecond
+	maxWriteRetryDelay         = 2 * time.Second
 )
 
 // Option configures an Apache Doris Store.
@@ -103,6 +111,19 @@ func WithSessionGroupCommitConfigured(configured bool) Option {
 	}
 }
 
+// WithWriteRetry configures bounded retry attempts and base backoff delay for transient
+// Apache Doris write-path backpressure errors (e.g. -235 too many tablet versions).
+func WithWriteRetry(maxAttempts int, baseDelay time.Duration) Option {
+	return func(s *Store) {
+		if maxAttempts > 0 {
+			s.writeMaxAttempts = maxAttempts
+		}
+		if baseDelay > 0 {
+			s.writeRetryBaseDelay = baseDelay
+		}
+	}
+}
+
 type storedEntry struct {
 	row     DorisResourceRow
 	indexes *store.SearchIndexes
@@ -128,6 +149,8 @@ type Store struct {
 	lockTTL                      time.Duration
 	directSQL                    bool
 	sessionGroupCommitConfigured bool
+	writeMaxAttempts             int
+	writeRetryBaseDelay          time.Duration
 
 	provisionMu        sync.Mutex
 	provisionedTenants sync.Map
@@ -160,22 +183,24 @@ var (
 // New creates a new Zero-JSON Apache Doris store.
 func New(db *sql.DB, opts ...Option) *Store {
 	s := &Store{
-		db:              db,
-		database:        "flint",
-		groupCommit:     GroupCommitSync,
-		tenantIsolation: TenantIsolationShared,
-		replicationNum:  1,
-		lockTTL:         defaultRowLockTTL,
-		directSQL:       db != nil,
-		resources:       make(map[string]storedEntry),
-		history:         make(map[string][]store.ResourceRecord),
-		audits:          make(map[string][]store.AuditRecord),
-		authCodes:       make(map[string]store.OAuthAuthCodeRecord),
-		refreshTokens:   make(map[string]store.OAuthRefreshTokenRecord),
-		revokedTokens:   make(map[string]time.Time),
-		exportJobs:      make(map[string]store.ExportJobRecord),
-		clusterSecrets:  make(map[string][]byte),
-		clusterStates:   make(map[string]store.ClusterStateRecord),
+		db:                  db,
+		database:            "flint",
+		groupCommit:         GroupCommitSync,
+		tenantIsolation:     TenantIsolationShared,
+		replicationNum:      1,
+		lockTTL:             defaultRowLockTTL,
+		directSQL:           db != nil,
+		writeMaxAttempts:    defaultWriteMaxAttempts,
+		writeRetryBaseDelay: defaultWriteRetryBaseDelay,
+		resources:           make(map[string]storedEntry),
+		history:             make(map[string][]store.ResourceRecord),
+		audits:              make(map[string][]store.AuditRecord),
+		authCodes:           make(map[string]store.OAuthAuthCodeRecord),
+		refreshTokens:       make(map[string]store.OAuthRefreshTokenRecord),
+		revokedTokens:       make(map[string]time.Time),
+		exportJobs:          make(map[string]store.ExportJobRecord),
+		clusterSecrets:      make(map[string][]byte),
+		clusterStates:       make(map[string]store.ClusterStateRecord),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -376,26 +401,75 @@ func (s *Store) acquireRowLock(ctx context.Context, lockKey string) (func(), err
 	}, nil
 }
 
+func isDorisRetryableWriteError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "-235") ||
+		strings.Contains(msg, "too many versions") ||
+		strings.Contains(msg, "version count exceeds")
+}
+
 func (s *Store) execDorisSQL(ctx context.Context, stmt string, args ...any) error {
 	s.recordSQL(stmt)
 	if s.db == nil {
 		return nil
 	}
 	trimmedUpper := strings.ToUpper(strings.TrimLeft(stmt, " \t\r\n"))
-	if strings.HasPrefix(trimmedUpper, "INSERT") && s.groupCommit != "" && s.groupCommit != GroupCommitOff && !s.sessionGroupCommitConfigured {
-		conn, err := s.db.Conn(ctx)
-		if err != nil {
+	isInsert := strings.HasPrefix(trimmedUpper, "INSERT")
+	execOnce := func() error {
+		if isInsert && s.groupCommit != "" && s.groupCommit != GroupCommitOff && !s.sessionGroupCommitConfigured {
+			conn, err := s.db.Conn(ctx)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET group_commit = '%s'", s.groupCommit)); err != nil {
+				return err
+			}
+			_, err = conn.ExecContext(ctx, stmt, args...)
 			return err
 		}
-		defer conn.Close()
-		if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET group_commit = '%s'", s.groupCommit)); err != nil {
-			return err
-		}
-		_, err = conn.ExecContext(ctx, stmt, args...)
+		_, err := s.db.ExecContext(ctx, stmt, args...)
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, stmt, args...)
-	return err
+
+	maxAttempts := 1
+	if isInsert && s.writeMaxAttempts > 1 {
+		maxAttempts = s.writeMaxAttempts
+	}
+	baseDelay := s.writeRetryBaseDelay
+	if baseDelay <= 0 {
+		baseDelay = defaultWriteRetryBaseDelay
+	}
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		err := execOnce()
+		if err == nil || !isInsert || !isDorisRetryableWriteError(err) || attempt+1 >= maxAttempts {
+			return err
+		}
+		wait := baseDelay
+		for sft := 0; sft < attempt && wait < maxWriteRetryDelay; sft++ {
+			if wait > maxWriteRetryDelay/2 {
+				wait = maxWriteRetryDelay
+				break
+			}
+			wait *= 2
+		}
+		if wait > maxWriteRetryDelay {
+			wait = maxWriteRetryDelay
+		}
+		jitter := time.Duration(mathrand.Int64N(int64(wait/2) + 1))
+		timer := time.NewTimer(wait + jitter)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil
 }
 
 func (s *Store) queryDorisSQL(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -670,17 +744,12 @@ func (s *Store) WriteBatch(ctx context.Context, inputs []store.ResourceInput) er
 }
 
 func (s *Store) flushBatchSQL(ctx context.Context, tenantID, resTbl, histTbl string, rows []DorisResourceRow) error {
-	var (
-		histTuples = make([]string, 0, len(rows))
-		histArgs   = make([]any, 0, len(rows)*7)
-		coreByTbl  = make(map[string][]DorisResourceRow)
-		coreOrder  []string
-	)
+	if len(rows) == 0 {
+		return nil
+	}
+	coreByTbl := make(map[string][]DorisResourceRow)
+	var coreOrder []string
 	for _, row := range rows {
-		histTuples = append(histTuples, "(?, ?, ?, ?, ?, ?, ?)")
-		histArgs = append(histArgs,
-			row.TenantID, row.ResType, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated, row.ResourceProtoHex,
-		)
 		if tbl, ok := CoreResourceTableName(row.ResType); ok {
 			if _, seen := coreByTbl[tbl]; !seen {
 				coreOrder = append(coreOrder, tbl)
@@ -688,15 +757,30 @@ func (s *Store) flushBatchSQL(ctx context.Context, tenantID, resTbl, histTbl str
 			coreByTbl[tbl] = append(coreByTbl[tbl], row)
 		}
 	}
+	slices.Sort(coreOrder)
 
-	batchUpsertStmt, resArgs := buildInsertResourceSQL(resTbl, rows)
-	if err := s.execDorisSQL(ctx, batchUpsertStmt, resArgs...); err != nil {
-		return fmt.Errorf("doris batch upsert resource: %w", err)
-	}
+	for start := 0; start < len(rows); start += dorisInsertBatchChunkSize {
+		chunk := rows[start:min(start+dorisInsertBatchChunkSize, len(rows))]
+		batchUpsertStmt, resArgs := buildInsertResourceSQL(resTbl, chunk)
+		if err := s.execDorisSQL(ctx, batchUpsertStmt, resArgs...); err != nil {
+			return fmt.Errorf("doris batch upsert resource: %w", err)
+		}
 
-	batchHistStmt := fmt.Sprintf("INSERT INTO %s (tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto_hex) VALUES %s", histTbl, strings.Join(histTuples, ", "))
-	if err := s.execDorisSQL(ctx, batchHistStmt, histArgs...); err != nil {
-		return fmt.Errorf("doris batch insert history: %w", err)
+		histTuples := make([]string, 0, len(chunk))
+		histArgs := make([]any, 0, len(chunk)*7)
+		for _, row := range chunk {
+			histTuples = append(histTuples, "(?, ?, ?, ?, ?, ?, ?)")
+			histArgs = append(histArgs,
+				row.TenantID, row.ResType, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated, row.ResourceProtoHex,
+			)
+		}
+		batchHistStmt := fmt.Sprintf(
+			"INSERT INTO %s (tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto_hex) VALUES %s",
+			histTbl, strings.Join(histTuples, ", "),
+		)
+		if err := s.execDorisSQL(ctx, batchHistStmt, histArgs...); err != nil {
+			return fmt.Errorf("doris batch insert history: %w", err)
+		}
 	}
 
 	for _, tbl := range coreOrder {
@@ -705,20 +789,26 @@ func (s *Store) flushBatchSQL(ctx context.Context, tenantID, resTbl, histTbl str
 		if err != nil {
 			return err
 		}
-		coreTuples := make([]string, 0, len(tblRows))
-		coreArgs := make([]any, 0, len(tblRows)*14)
-		for _, row := range tblRows {
-			coreTuples = append(coreTuples, "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-			coreArgs = append(coreArgs,
-				row.TenantID, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated,
-				row.PatientID, row.EncounterID, row.PrimaryCodeSys, row.PrimaryCode,
-				nullableTimeArg(row.PrimaryDateLow), nullableTimeArg(row.PrimaryDateHigh),
-				nullableFloat64Arg(row.PrimaryQuantity), row.PrimaryUnitSys, row.PrimaryUnitCode,
+		for start := 0; start < len(tblRows); start += dorisInsertBatchChunkSize {
+			chunk := tblRows[start:min(start+dorisInsertBatchChunkSize, len(tblRows))]
+			coreTuples := make([]string, 0, len(chunk))
+			coreArgs := make([]any, 0, len(chunk)*14)
+			for _, row := range chunk {
+				coreTuples = append(coreTuples, "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+				coreArgs = append(coreArgs,
+					row.TenantID, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated,
+					row.PatientID, row.EncounterID, row.PrimaryCodeSys, row.PrimaryCode,
+					nullableTimeArg(row.PrimaryDateLow), nullableTimeArg(row.PrimaryDateHigh),
+					nullableFloat64Arg(row.PrimaryQuantity), row.PrimaryUnitSys, row.PrimaryUnitCode,
+				)
+			}
+			coreStmt := fmt.Sprintf(
+				"INSERT INTO %s (tenant_id, res_id, res_version, is_deleted, last_updated, patient_id, encounter_id, code_system, code, effective_start, effective_end, value_quantity, value_unit_sys, value_unit_code) VALUES %s",
+				coreTbl, strings.Join(coreTuples, ", "),
 			)
-		}
-		coreStmt := fmt.Sprintf("INSERT INTO %s (tenant_id, res_id, res_version, is_deleted, last_updated, patient_id, encounter_id, code_system, code, effective_start, effective_end, value_quantity, value_unit_sys, value_unit_code) VALUES %s", coreTbl, strings.Join(coreTuples, ", "))
-		if err := s.execDorisSQL(ctx, coreStmt, coreArgs...); err != nil {
-			return fmt.Errorf("doris batch project core resource %s: %w", tbl, err)
+			if err := s.execDorisSQL(ctx, coreStmt, coreArgs...); err != nil {
+				return fmt.Errorf("doris batch project core resource %s: %w", tbl, err)
+			}
 		}
 	}
 

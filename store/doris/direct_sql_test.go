@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -40,6 +41,7 @@ type dorisSQLiteState struct {
 	createdDBs  map[string][]string
 	execLog     map[string][]recordedSQLOp
 	setVarHints map[string][]string
+	failInserts map[string][]error
 }
 
 var (
@@ -49,8 +51,15 @@ var (
 		createdDBs:  make(map[string][]string),
 		execLog:     make(map[string][]recordedSQLOp),
 		setVarHints: make(map[string][]string),
+		failInserts: make(map[string][]error),
 	}
 )
+
+func injectDorisInsertErrors(instance string, errs ...error) {
+	sharedDorisSQLite.mu.Lock()
+	sharedDorisSQLite.failInserts[instance] = append(sharedDorisSQLite.failInserts[instance], errs...)
+	sharedDorisSQLite.mu.Unlock()
+}
 
 type dorisSQLiteTestDriver struct {
 	state *dorisSQLiteState
@@ -230,6 +239,12 @@ func (c *dorisSQLiteConn) ExecContext(ctx context.Context, query string, args []
 	c.state.mu.Lock()
 	c.state.execLog[c.instance] = append(c.state.execLog[c.instance], recordedSQLOp{connID: c.connID, sql: query})
 	trimmed := strings.TrimSpace(query)
+	if strings.HasPrefix(strings.ToUpper(trimmed), "INSERT") && len(c.state.failInserts[c.instance]) > 0 {
+		err := c.state.failInserts[c.instance][0]
+		c.state.failInserts[c.instance] = c.state.failInserts[c.instance][1:]
+		c.state.mu.Unlock()
+		return nil, err
+	}
 	if m := reCreateDB.FindStringSubmatch(trimmed); len(m) == 2 {
 		c.state.createdDBs[c.instance] = append(c.state.createdDBs[c.instance], m[1])
 		c.state.mu.Unlock()
@@ -283,6 +298,7 @@ func openTestDorisSQLiteDB(t *testing.T, instanceName string) (*sql.DB, string) 
 	sharedDorisSQLite.execLog[instanceName] = nil
 	sharedDorisSQLite.setVarHints[instanceName] = nil
 	sharedDorisSQLite.createdDBs[instanceName] = nil
+	sharedDorisSQLite.failInserts[instanceName] = nil
 	sharedDorisSQLite.mu.Unlock()
 
 	db, err := sql.Open("doris_sqlite_test", instanceName)
@@ -1533,4 +1549,270 @@ func TestDirectSQL_SearchPushdowns(t *testing.T) {
 			assert.Equal(t, baselineSQL, sqlStmt)
 		}
 	}
+}
+
+func countStatementsWithPrefix(stmts []string, prefix string) int {
+	n := 0
+	for _, stmt := range stmts {
+		if strings.HasPrefix(strings.TrimSpace(stmt), prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func countRecordedOpsWithPrefix(instance, prefix string, startIdx int) (int, int) {
+	sharedDorisSQLite.mu.Lock()
+	defer sharedDorisSQLite.mu.Unlock()
+	ops := sharedDorisSQLite.execLog[instance]
+	n := 0
+	for _, op := range ops[startIdx:] {
+		if strings.HasPrefix(strings.TrimSpace(op.sql), prefix) {
+			n++
+		}
+	}
+	return n, len(ops)
+}
+
+func TestDirectSQL_TransactionBundleBatching(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTestDorisSQLiteDB(t, "tx_bundle_batching")
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+	require.True(t, ds.DirectSQL())
+
+	marshalPat := func(id string) []byte {
+		b, err := proto.Marshal(&patpb.Patient{Id: &dtpb.Id{Value: id}})
+		require.NoError(t, err)
+		return b
+	}
+	marshalObs := func(id string) []byte {
+		b, err := proto.Marshal(&obspb.Observation{Id: &dtpb.Id{Value: id}})
+		require.NoError(t, err)
+		return b
+	}
+
+	// 1. Multi-resource unconditional bundle (3 Patients + 2 Observations) batches into 1 INSERT per table
+	prevLen := len(ds.ExecutedStatements())
+	results, err := ds.ExecuteTransactionBundle(ctx, []store.BundleOperation{
+		{OpType: store.BundleOpWrite, Method: "POST", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "pat-b-1", CreateOnly: true, ResourceProto: marshalPat("pat-b-1")}},
+		{OpType: store.BundleOpWrite, Method: "POST", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "pat-b-2", CreateOnly: true, ResourceProto: marshalPat("pat-b-2")}},
+		{OpType: store.BundleOpWrite, Method: "PUT", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "pat-b-3", ResourceProto: marshalPat("pat-b-3")}},
+		{OpType: store.BundleOpWrite, Method: "POST", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Observation", ResID: "obs-b-1", ResourceProto: marshalObs("obs-b-1")}},
+		{OpType: store.BundleOpWrite, Method: "PUT", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Observation", ResID: "obs-b-2", ResourceProto: marshalObs("obs-b-2")}},
+	})
+	require.NoError(t, err)
+	require.Len(t, results, 5)
+	for _, r := range results {
+		assert.Equal(t, 1, r.ResVersion)
+		assert.True(t, r.Created)
+		assert.Equal(t, "201 Created", r.Status)
+		rec, readErr := ds.ReadResourceWithMeta(ctx, "t-batch", r.ResType, r.ResID)
+		require.NoError(t, readErr)
+		assert.Equal(t, 1, rec.ResVersion)
+	}
+	stmts := ds.ExecutedStatements()[prevLen:]
+	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_resource ("))
+	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_resource_history ("))
+	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_patient ("))
+	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_observation ("))
+
+	// 2. Same-key repeated writes: failure rolls back cleanly, valid sequence reaches v2
+	_, err = ds.ExecuteTransactionBundle(ctx, []store.BundleOperation{
+		{OpType: store.BundleOpWrite, Method: "POST", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "dup-1", CreateOnly: true, ResourceProto: marshalPat("dup-1")}},
+		{OpType: store.BundleOpWrite, Method: "PUT", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "dup-1", ResourceProto: marshalPat("dup-1")}},
+		{OpType: store.BundleOpWrite, Method: "PUT", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "dup-1", ExpectedVersion: 99, ResourceProto: marshalPat("dup-1")}},
+	})
+	require.ErrorIs(t, err, store.ErrVersionConflict)
+	_, err = ds.ReadResourceWithMeta(ctx, "t-batch", "Patient", "dup-1")
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	dupRes, err := ds.ExecuteTransactionBundle(ctx, []store.BundleOperation{
+		{OpType: store.BundleOpWrite, Method: "POST", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "dup-2", CreateOnly: true, ResourceProto: marshalPat("dup-2")}},
+		{OpType: store.BundleOpWrite, Method: "PUT", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "dup-2", ResourceProto: marshalPat("dup-2")}},
+	})
+	require.NoError(t, err)
+	require.Len(t, dupRes, 2)
+	assert.Equal(t, 1, dupRes[0].ResVersion)
+	assert.Equal(t, 2, dupRes[1].ResVersion)
+	readDup2, err := ds.ReadResourceWithMeta(ctx, "t-batch", "Patient", "dup-2")
+	require.NoError(t, err)
+	assert.Equal(t, 2, readDup2.ResVersion)
+
+	// 3. Mixed bundle: prior run flushes before conditional POST If-None-Exist
+	mixRes, err := ds.ExecuteTransactionBundle(ctx, []store.BundleOperation{
+		{
+			OpType: store.BundleOpWrite,
+			Method: "POST",
+			Input: store.ResourceInput{
+				TenantID:      "t-batch",
+				ResType:       "Patient",
+				ResID:         "mix-1",
+				CreateOnly:    true,
+				ResourceProto: marshalPat("mix-1"),
+				SearchIndexes: &store.SearchIndexes{
+					Tokens: []store.SpidxToken{
+						{TenantID: "t-batch", ResType: "Patient", ResID: "mix-1", SpName: "identifier", SpSystem: "http://example.org", SpValue: "mrn-mix-1"},
+					},
+				},
+			},
+		},
+		{
+			OpType: store.BundleOpWrite,
+			Method: "POST",
+			IfNoneExist: &store.SearchParams{
+				TenantID: "t-batch",
+				ResType:  "Patient",
+				Tokens:   map[string]string{"identifier": "http://example.org|mrn-mix-1"},
+			},
+			Input: store.ResourceInput{
+				TenantID:      "t-batch",
+				ResType:       "Patient",
+				ResID:         "mix-unused",
+				ResourceProto: marshalPat("mix-unused"),
+			},
+		},
+		{
+			OpType: store.BundleOpWrite,
+			Method: "POST",
+			Input: store.ResourceInput{
+				TenantID:      "t-batch",
+				ResType:       "Observation",
+				ResID:         "mix-obs-1",
+				ResourceProto: marshalObs("mix-obs-1"),
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, mixRes, 3)
+	assert.True(t, mixRes[0].Created)
+	assert.Equal(t, "201 Created", mixRes[0].Status)
+	assert.False(t, mixRes[1].Created)
+	assert.Equal(t, "200 OK", mixRes[1].Status)
+	assert.Equal(t, "mix-1", mixRes[1].ResID)
+	assert.True(t, mixRes[2].Created)
+	assert.Equal(t, "201 Created", mixRes[2].Status)
+
+	// 4. Chunked WriteBatch (125 resources -> 2 chunks of 100 and 25)
+	batch := make([]store.ResourceInput, 0, 125)
+	for i := range 125 {
+		id := fmt.Sprintf("chunk-pat-%03d", i)
+		batch = append(batch, store.ResourceInput{
+			TenantID:      "t-batch-chunk",
+			ResType:       "Patient",
+			ResID:         id,
+			ResourceProto: marshalPat(id),
+		})
+	}
+	prevLen = len(ds.ExecutedStatements())
+	require.NoError(t, ds.WriteBatch(ctx, batch))
+	chunkStmts := ds.ExecutedStatements()[prevLen:]
+	assert.Equal(t, 2, countStatementsWithPrefix(chunkStmts, "INSERT INTO fhir_resource ("))
+	assert.Equal(t, 2, countStatementsWithPrefix(chunkStmts, "INSERT INTO fhir_patient ("))
+
+	sr, err := ds.Search(ctx, store.SearchParams{
+		TenantID: "t-batch-chunk",
+		ResType:  "Patient",
+		Count:    200,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 125, sr.Total)
+}
+
+func TestDirectSQL_WriteRetryCompactionThrottle(t *testing.T) {
+	ctx := context.Background()
+	const instance = "write_retry_throttle"
+	db, _ := openTestDorisSQLiteDB(t, instance)
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+
+	ds := doris.New(
+		db,
+		doris.WithGroupCommit(doris.GroupCommitOff),
+		doris.WithWriteRetry(4, time.Millisecond),
+	)
+	require.True(t, ds.DirectSQL())
+
+	patProto := func(id string) []byte {
+		b, err := proto.Marshal(&patpb.Patient{Id: &dtpb.Id{Value: id}})
+		require.NoError(t, err)
+		return b
+	}
+
+	err235 := errors.New("Error 1105 (HY000): errCode = 2, detailMessage = failed to initialize storage reader, err=-235, too many versions")
+
+	// 1. Two transient -235 errors before success -> retries and logs 1 logical statement in store, 3 SQL attempts
+	prevStmtLen := len(ds.ExecutedStatements())
+	_, prevOpLen := countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", 0)
+	injectDorisInsertErrors(instance, err235, err235)
+	err := ds.WriteResource(ctx, store.ResourceInput{
+		TenantID:      "t-retry",
+		ResType:       "Patient",
+		ResID:         "pat-retry-1",
+		ResourceProto: patProto("pat-retry-1"),
+	})
+	require.NoError(t, err)
+	rec, err := ds.ReadResourceWithMeta(ctx, "t-retry", "Patient", "pat-retry-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, rec.ResVersion)
+	assert.Equal(t, 1, countStatementsWithPrefix(ds.ExecutedStatements()[prevStmtLen:], "INSERT INTO fhir_resource ("))
+	attempts, prevOpLen := countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", prevOpLen)
+	assert.Equal(t, 3, attempts)
+
+	// 2. Non-retryable error -> fails immediately after 1 attempt
+	injectDorisInsertErrors(instance, errors.New("Error 1064: syntax error"))
+	err = ds.WriteResource(ctx, store.ResourceInput{
+		TenantID:      "t-retry",
+		ResType:       "Patient",
+		ResID:         "pat-retry-2",
+		ResourceProto: patProto("pat-retry-2"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "1064")
+	attempts, prevOpLen = countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", prevOpLen)
+	assert.Equal(t, 1, attempts)
+
+	// 3. Exhaust maxAttempts=4 -> fails with -235 after 4 attempts
+	injectDorisInsertErrors(instance, err235, err235, err235, err235)
+	err = ds.WriteResource(ctx, store.ResourceInput{
+		TenantID:      "t-retry",
+		ResType:       "Patient",
+		ResID:         "pat-retry-3",
+		ResourceProto: patProto("pat-retry-3"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "-235")
+	attempts, _ = countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", prevOpLen)
+	assert.Equal(t, 4, attempts)
+
+	// 4. Context cancellation aborts long backoff promptly
+	dsSlowRetry := doris.New(
+		db,
+		doris.WithGroupCommit(doris.GroupCommitOff),
+		doris.WithWriteRetry(4, 2*time.Second),
+	)
+	injectDorisInsertErrors(instance, err235)
+	timeoutCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = dsSlowRetry.WriteResource(timeoutCtx, store.ResourceInput{
+		TenantID:      "t-retry",
+		ResType:       "Patient",
+		ResID:         "pat-retry-4",
+		ResourceProto: patProto("pat-retry-4"),
+	})
+	elapsed := time.Since(start)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, elapsed, 500*time.Millisecond)
 }

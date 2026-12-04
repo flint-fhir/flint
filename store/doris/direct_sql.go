@@ -779,6 +779,72 @@ func (s *Store) deleteUnlockedSQL(ctx context.Context, tenantID, resType, resID 
 	}, nil
 }
 
+func isUnconditionalBundleWrite(op store.BundleOperation) bool {
+	if op.OpType == store.BundleOpDelete || strings.EqualFold(op.Method, "DELETE") {
+		return false
+	}
+	if strings.EqualFold(op.Method, "POST") && op.IfNoneExist != nil {
+		return false
+	}
+	if strings.EqualFold(op.Method, "PUT") && op.ConditionalParams != nil && op.BuildWriteInput != nil {
+		return false
+	}
+	return strings.TrimSpace(op.Input.TenantID) != "" && strings.TrimSpace(op.Input.ResID) != ""
+}
+
+func (s *Store) prefetchFullRowsSQL(ctx context.Context, resTbl, tenantID string, resIDs []string) (map[string]DorisResourceRow, error) {
+	out := make(map[string]DorisResourceRow, len(resIDs))
+	if len(resIDs) == 0 {
+		return out, nil
+	}
+	uniqueIDs := make([]string, 0, len(resIDs))
+	seen := make(map[string]struct{}, len(resIDs))
+	for _, id := range resIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	const chunkSize = 200
+	extractors := store.DefaultIndexExtractors()
+	for start := 0; start < len(uniqueIDs); start += chunkSize {
+		chunk := uniqueIDs[start:min(start+chunkSize, len(uniqueIDs))]
+		ph := make([]string, len(chunk))
+		args := make([]any, 0, 1+len(chunk))
+		args = append(args, tenantID)
+		for i, id := range chunk {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		query := fmt.Sprintf(
+			`SELECT %s FROM %s WHERE tenant_id = ? AND res_id IN (%s)`,
+			dorisResourceSelectCols, resTbl, strings.Join(ph, ", "),
+		)
+		rows, err := s.queryDorisSQL(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			entry, err := scanDorisStoredEntry(rows, extractors)
+			if err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[resKey(entry.row.TenantID, entry.row.ResType, entry.row.ResID)] = entry.row
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.BundleOperation) ([]store.BundleOpResult, error) {
 	type snapTarget struct {
 		tenantID string
@@ -842,7 +908,132 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 	}
 
 	results := make([]store.BundleOpResult, 0, len(ops))
-	for i, op := range ops {
+	for i := 0; i < len(ops); {
+		if isUnconditionalBundleWrite(ops[i]) {
+			tenantID := ops[i].Input.TenantID
+			runSeen := make(map[string]struct{})
+			j := i
+			for j < len(ops) && isUnconditionalBundleWrite(ops[j]) && ops[j].Input.TenantID == tenantID {
+				k := resKey(ops[j].Input.TenantID, ops[j].Input.ResType, ops[j].Input.ResID)
+				if _, seen := runSeen[k]; seen {
+					break
+				}
+				runSeen[k] = struct{}{}
+				j++
+			}
+
+			resTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_resource")
+			if err != nil {
+				rollback()
+				return nil, err
+			}
+			histTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_resource_history")
+			if err != nil {
+				rollback()
+				return nil, err
+			}
+			resIDs := make([]string, 0, j-i)
+			for idx := i; idx < j; idx++ {
+				resIDs = append(resIDs, ops[idx].Input.ResID)
+			}
+			prefetched, err := s.prefetchFullRowsSQL(ctx, resTbl, tenantID, resIDs)
+			if err != nil {
+				rollback()
+				return nil, fmt.Errorf("entry[%d] prefetch %s/%s: %w", i, ops[i].Input.ResType, ops[i].Input.ResID, err)
+			}
+
+			now := time.Now().UTC()
+			batchRows := make([]DorisResourceRow, 0, j-i)
+			runResults := make([]store.BundleOpResult, 0, j-i)
+			for idx := i; idx < j; idx++ {
+				op := ops[idx]
+				in := op.Input
+				k := resKey(in.TenantID, in.ResType, in.ResID)
+				prev, exists := prefetched[k]
+
+				var (
+					created    bool
+					curVersion int
+					curDeleted bool
+				)
+				if !exists {
+					created = true
+					if in.ExpectedVersion > 0 {
+						rollback()
+						return nil, fmt.Errorf("entry[%d] resource %s/%s: %w: resource does not exist (expected version %d)", idx, in.ResType, in.ResID, store.ErrVersionConflict, in.ExpectedVersion)
+					}
+				} else {
+					curVersion = prev.ResVersion
+					curDeleted = prev.IsDeleted
+					if curDeleted {
+						created = true
+					} else if in.CreateOnly {
+						rollback()
+						return nil, fmt.Errorf("entry[%d] resource %s/%s: %w: %s/%s already exists", idx, in.ResType, in.ResID, store.ErrResourceAlreadyExists, in.ResType, in.ResID)
+					}
+					if in.ExpectedVersion > 0 && (curDeleted || curVersion != in.ExpectedVersion) {
+						rollback()
+						return nil, fmt.Errorf("entry[%d] resource %s/%s: %w: expected version %d, current version %d", idx, in.ResType, in.ResID, store.ErrVersionConflict, in.ExpectedVersion, curVersion)
+					}
+				}
+
+				newVersion := curVersion + 1
+				row := ExtractRow(in, newVersion, now, false)
+				batchRows = append(batchRows, row)
+
+				rec := store.ResourceRecord{
+					TenantID:      in.TenantID,
+					ResType:       in.ResType,
+					ResID:         in.ResID,
+					ResVersion:    newVersion,
+					LastUpdated:   now,
+					ResourceProto: append([]byte(nil), in.ResourceProto...),
+					IsDeleted:     false,
+					Created:       created,
+				}
+				status := "200 OK"
+				if strings.EqualFold(op.Method, "POST") || rec.Created {
+					status = "201 Created"
+				}
+				runResults = append(runResults, store.BundleOpResult{
+					Status:        status,
+					ResType:       rec.ResType,
+					ResID:         rec.ResID,
+					ResVersion:    rec.ResVersion,
+					LastUpdated:   rec.LastUpdated,
+					ResourceProto: rec.ResourceProto,
+					Record:        &rec,
+					Created:       rec.Created,
+				})
+			}
+
+			for idx := i; idx < j; idx++ {
+				in := ops[idx].Input
+				k := resKey(in.TenantID, in.ResType, in.ResID)
+				if _, seen := snaps[k]; seen {
+					continue
+				}
+				if prev, exists := prefetched[k]; exists {
+					cp := prev
+					snaps[k] = snapTarget{tenantID: in.TenantID, resType: in.ResType, resID: in.ResID, prev: &cp}
+				} else {
+					snaps[k] = snapTarget{tenantID: in.TenantID, resType: in.ResType, resID: in.ResID, prev: nil}
+				}
+			}
+
+			if err := s.flushBatchSQL(ctx, tenantID, resTbl, histTbl, batchRows); err != nil {
+				rollback()
+				return nil, fmt.Errorf("entry[%d] resource %s/%s: %w", i, ops[i].Input.ResType, ops[i].Input.ResID, err)
+			}
+
+			results = append(results, runResults...)
+			i = j
+			continue
+		}
+
+		idx := i
+		op := ops[idx]
+		i++
 		if op.OpType == store.BundleOpDelete || strings.EqualFold(op.Method, "DELETE") {
 			targetID := op.Input.ResID
 			if op.ConditionalParams != nil {
@@ -852,16 +1043,16 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 				sr, err := s.searchSQL(ctx, condParams)
 				if err != nil {
 					rollback()
-					return nil, fmt.Errorf("entry[%d] conditional delete search %s: %w", i, op.Input.ResType, err)
+					return nil, fmt.Errorf("entry[%d] conditional delete search %s: %w", idx, op.Input.ResType, err)
 				}
 				if sr.Total > 1 {
 					rollback()
-					return nil, fmt.Errorf("entry[%d] conditional delete %s: %w: matched %d existing resources", i, op.Input.ResType, store.ErrPreconditionFailed, sr.Total)
+					return nil, fmt.Errorf("entry[%d] conditional delete %s: %w: matched %d existing resources", idx, op.Input.ResType, store.ErrPreconditionFailed, sr.Total)
 				}
 				if sr.Total == 0 || len(sr.Matches) == 0 {
 					if op.Input.ExpectedVersion > 0 {
 						rollback()
-						return nil, fmt.Errorf("entry[%d] conditional delete %s: %w: resource does not exist (expected version %d)", i, op.Input.ResType, store.ErrVersionConflict, op.Input.ExpectedVersion)
+						return nil, fmt.Errorf("entry[%d] conditional delete %s: %w: resource does not exist (expected version %d)", idx, op.Input.ResType, store.ErrVersionConflict, op.Input.ExpectedVersion)
 					}
 					results = append(results, store.BundleOpResult{
 						Status:  "204 No Content",
@@ -873,14 +1064,14 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 				if op.VerifyDeleteMatch != nil {
 					if err := op.VerifyDeleteMatch(targetID); err != nil {
 						rollback()
-						return nil, fmt.Errorf("entry[%d] conditional delete %s/%s: %w", i, op.Input.ResType, targetID, err)
+						return nil, fmt.Errorf("entry[%d] conditional delete %s/%s: %w", idx, op.Input.ResType, targetID, err)
 					}
 				}
 			}
 			rec, err := s.deleteUnlockedSQL(ctx, op.Input.TenantID, op.Input.ResType, targetID, op.Input.ExpectedVersion, beforeMutate)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] delete %s/%s: %w", i, op.Input.ResType, targetID, err)
+				return nil, fmt.Errorf("entry[%d] delete %s/%s: %w", idx, op.Input.ResType, targetID, err)
 			}
 			ver := 0
 			var lastUpd time.Time
@@ -903,11 +1094,11 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 			sr, err := s.searchSQL(ctx, *op.IfNoneExist)
 			if err != nil {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] conditional create %s: %w", i, op.Input.ResType, err)
+				return nil, fmt.Errorf("entry[%d] conditional create %s: %w", idx, op.Input.ResType, err)
 			}
 			if sr.Total > 1 {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] conditional create %s: %w: If-None-Exist matched %d existing %s resources", i, op.Input.ResType, store.ErrPreconditionFailed, sr.Total, op.Input.ResType)
+				return nil, fmt.Errorf("entry[%d] conditional create %s: %w: If-None-Exist matched %d existing %s resources", idx, op.Input.ResType, store.ErrPreconditionFailed, sr.Total, op.Input.ResType)
 			}
 			var (
 				rec     *store.ResourceRecord
@@ -921,7 +1112,7 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 			}
 			if err != nil {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] conditional create %s: %w", i, op.Input.ResType, err)
+				return nil, fmt.Errorf("entry[%d] conditional create %s: %w", idx, op.Input.ResType, err)
 			}
 			status := "200 OK"
 			if created {
@@ -948,11 +1139,11 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 			sr, err := s.searchSQL(ctx, condParams)
 			if err != nil {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] conditional update %s: %w", i, op.Input.ResType, err)
+				return nil, fmt.Errorf("entry[%d] conditional update %s: %w", idx, op.Input.ResType, err)
 			}
 			if sr.Total > 1 {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] conditional update %s: %w: conditional update matched %d existing %s resources", i, op.Input.ResType, store.ErrPreconditionFailed, sr.Total, op.Input.ResType)
+				return nil, fmt.Errorf("entry[%d] conditional update %s: %w: conditional update matched %d existing %s resources", idx, op.Input.ResType, store.ErrPreconditionFailed, sr.Total, op.Input.ResType)
 			}
 			matchedID := ""
 			isExisting := false
@@ -963,12 +1154,12 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 			built, err := op.BuildWriteInput(matchedID, isExisting)
 			if err != nil {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] conditional update %s: %w", i, op.Input.ResType, err)
+				return nil, fmt.Errorf("entry[%d] conditional update %s: %w", idx, op.Input.ResType, err)
 			}
 			rec, err := s.writeUnlockedSQL(ctx, built, beforeMutate)
 			if err != nil {
 				rollback()
-				return nil, fmt.Errorf("entry[%d] conditional update %s: %w", i, op.Input.ResType, err)
+				return nil, fmt.Errorf("entry[%d] conditional update %s: %w", idx, op.Input.ResType, err)
 			}
 			status := "200 OK"
 			if rec.Created {
@@ -989,12 +1180,12 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 
 		if strings.TrimSpace(writeInput.TenantID) == "" {
 			rollback()
-			return nil, fmt.Errorf("entry[%d] resource %s/%s: %w", i, writeInput.ResType, writeInput.ResID, store.ErrNoTenant)
+			return nil, fmt.Errorf("entry[%d] resource %s/%s: %w", idx, writeInput.ResType, writeInput.ResID, store.ErrNoTenant)
 		}
 		rec, err := s.writeUnlockedSQL(ctx, writeInput, beforeMutate)
 		if err != nil {
 			rollback()
-			return nil, fmt.Errorf("entry[%d] resource %s/%s: %w", i, writeInput.ResType, writeInput.ResID, err)
+			return nil, fmt.Errorf("entry[%d] resource %s/%s: %w", idx, writeInput.ResType, writeInput.ResID, err)
 		}
 		status := "200 OK"
 		if strings.EqualFold(op.Method, "POST") || rec.Created {
