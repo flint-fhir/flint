@@ -2270,13 +2270,15 @@ func hasEnumeratedInclude(vsMeta txValueSetMeta) bool {
 // buildExpansionFromEvaluation constructs a FHIR R4 ValueSet expansion response with R5->R4 property extensions.
 func buildExpansionFromEvaluation(vsMeta txValueSetMeta, ec *txEvalContext, concepts []terminologyConcept, req txRequestParams) map[string]any {
 	activeOnly := strings.EqualFold(req.Values["activeOnly"], "true")
+	excludeNotForUI := strings.EqualFold(req.Values["excludeNotForUI"], "true")
 	excludeNested := !strings.EqualFold(req.Values["excludeNested"], "false")
 	if !req.Explicit["excludeNested"] {
 		excludeNested = false
 	}
 	includeDef := strings.EqualFold(req.Values["includeDefinition"], "true")
 	includeDesignations := strings.EqualFold(req.Values["includeDesignations"], "true")
-	filter := strings.ToLower(strings.TrimSpace(req.Values["filter"]))
+	rawFilter := strings.TrimSpace(req.Values["filter"])
+	filter := strings.ToLower(rawFilter)
 
 	dispLang := ec.DisplayLanguage
 
@@ -2293,10 +2295,13 @@ func buildExpansionFromEvaluation(vsMeta txValueSetMeta, ec *txEvalContext, conc
 		requestedProps = appendUniqueString(requestedProps, cp)
 	}
 
-	// Filter concepts by activeOnly & text filter
+	// Filter concepts by activeOnly, excludeNotForUI & text filter
 	filtered := make([]terminologyConcept, 0, len(concepts))
 	for _, c := range concepts {
 		if activeOnly && c.Inactive {
+			continue
+		}
+		if excludeNotForUI && (c.Abstract || (c.ExplicitNotSelectable != nil && *c.ExplicitNotSelectable)) {
 			continue
 		}
 		disp := selectDisplayForLanguage(c, dispLang)
@@ -2331,8 +2336,14 @@ func buildExpansionFromEvaluation(vsMeta txValueSetMeta, ec *txEvalContext, conc
 	if req.Explicit["activeOnly"] {
 		expParams = append(expParams, map[string]any{"name": "activeOnly", "valueBoolean": activeOnly})
 	}
+	if req.Explicit["excludeNotForUI"] {
+		expParams = append(expParams, map[string]any{"name": "excludeNotForUI", "valueBoolean": excludeNotForUI})
+	}
 	if includeDef {
 		expParams = append(expParams, map[string]any{"name": "includeDefinition", "valueBoolean": true})
+	}
+	if rawFilter != "" {
+		expParams = append(expParams, map[string]any{"name": "filter", "valueString": rawFilter})
 	}
 	if req.Explicit["count"] {
 		expParams = append(expParams, map[string]any{"name": "count", "valueInteger": count})

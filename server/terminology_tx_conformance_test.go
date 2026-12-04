@@ -457,3 +457,142 @@ func TestTxConformance_ValidateBatchLookupTranslateClosure(t *testing.T) {
 	assert.Contains(t, string(clBytes), "subsumes")
 	assert.NotContains(t, string(clBytes), "specializes")
 }
+
+func TestTxConformance_ExpandExcludeNotForUIAndFilterParams(t *testing.T) {
+	_, base := newTxConformanceTestServer(t)
+
+	cs := map[string]any{
+		"resourceType": "CodeSystem",
+		"url":          "http://example.org/fhir/CodeSystem/parameters-count",
+		"version":      "1.0.0",
+		"status":       "active",
+		"content":      "complete",
+		"property": []map[string]any{
+			{"code": "notSelectable", "uri": "http://hl7.org/fhir/concept-properties#notSelectable", "type": "boolean"},
+			{"code": "status", "uri": "http://hl7.org/fhir/concept-properties#status", "type": "code"},
+		},
+		"concept": []map[string]any{
+			{"code": "a", "display": "Alpha"},
+			{"code": "b", "display": "Beta", "property": []map[string]any{{"code": "status", "valueCode": "retired"}}},
+			{"code": "c", "display": "Gamma", "property": []map[string]any{{"code": "notSelectable", "valueBoolean": true}}},
+			{"code": "c1", "display": "Gamma one"},
+			{"code": "c2", "display": "Gamma two"},
+			{
+				"code":    "d",
+				"display": "Delta",
+				"property": []map[string]any{
+					{"code": "notSelectable", "valueBoolean": true},
+					{"code": "status", "valueCode": "retired"},
+				},
+			},
+			{"code": "e", "display": "Epsilon"},
+		},
+	}
+	vs := map[string]any{
+		"resourceType": "ValueSet",
+		"url":          "http://example.org/fhir/ValueSet/parameters-count-all",
+		"version":      "1.0.0",
+		"status":       "active",
+		"compose": map[string]any{
+			"include": []map[string]any{
+				{"system": "http://example.org/fhir/CodeSystem/parameters-count"},
+			},
+		},
+	}
+	for _, res := range []map[string]any{cs, vs} {
+		rt := res["resourceType"].(string)
+		status, _ := postTxJSON(t, base+"/"+rt, res)
+		require.Equal(t, http.StatusCreated, status)
+	}
+
+	hasExpParam := func(exp map[string]any, name string) (map[string]any, bool) {
+		params, _ := exp["parameter"].([]any)
+		for _, item := range params {
+			if pm, ok := item.(map[string]any); ok && pm["name"] == name {
+				return pm, true
+			}
+		}
+		return nil, false
+	}
+
+	// 1. excludeNotForUI=true filters abstract concepts c and d and records parameter
+	status, out1 := postTxJSON(t, base+"/ValueSet/$expand", map[string]any{
+		"resourceType": "Parameters",
+		"parameter": []map[string]any{
+			{"name": "url", "valueUri": "http://example.org/fhir/ValueSet/parameters-count-all"},
+			{"name": "excludeNested", "valueBoolean": true},
+			{"name": "excludeNotForUI", "valueBoolean": true},
+		},
+	})
+	require.Equal(t, http.StatusOK, status)
+	exp1, _ := out1["expansion"].(map[string]any)
+	assert.EqualValues(t, 5, exp1["total"])
+	contains1, _ := exp1["contains"].([]any)
+	require.Len(t, contains1, 5)
+	for _, rawItem := range contains1 {
+		item, _ := rawItem.(map[string]any)
+		assert.NotEqual(t, "c", item["code"])
+		assert.NotEqual(t, "d", item["code"])
+	}
+	pNF1, ok := hasExpParam(exp1, "excludeNotForUI")
+	require.True(t, ok)
+	assert.Equal(t, true, pNF1["valueBoolean"])
+
+	// 2. excludeNotForUI=true with count=0 reports total=5 and omits contains
+	status, out2 := postTxJSON(t, base+"/ValueSet/$expand", map[string]any{
+		"resourceType": "Parameters",
+		"parameter": []map[string]any{
+			{"name": "url", "valueUri": "http://example.org/fhir/ValueSet/parameters-count-all"},
+			{"name": "excludeNested", "valueBoolean": true},
+			{"name": "excludeNotForUI", "valueBoolean": true},
+			{"name": "count", "valueInteger": 0},
+		},
+	})
+	require.Equal(t, http.StatusOK, status)
+	exp2, _ := out2["expansion"].(map[string]any)
+	assert.EqualValues(t, 5, exp2["total"])
+	assert.Nil(t, exp2["contains"])
+	pCnt2, ok := hasExpParam(exp2, "count")
+	require.True(t, ok)
+	assert.EqualValues(t, 0, pCnt2["valueInteger"])
+	pNF2, ok := hasExpParam(exp2, "excludeNotForUI")
+	require.True(t, ok)
+	assert.Equal(t, true, pNF2["valueBoolean"])
+
+	// 3. filter="gamma" records filter parameter
+	status, out3 := postTxJSON(t, base+"/ValueSet/$expand", map[string]any{
+		"resourceType": "Parameters",
+		"parameter": []map[string]any{
+			{"name": "url", "valueUri": "http://example.org/fhir/ValueSet/parameters-count-all"},
+			{"name": "excludeNested", "valueBoolean": true},
+			{"name": "filter", "valueString": "gamma"},
+		},
+	})
+	require.Equal(t, http.StatusOK, status)
+	exp3, _ := out3["expansion"].(map[string]any)
+	assert.EqualValues(t, 3, exp3["total"])
+	pFilter3, ok := hasExpParam(exp3, "filter")
+	require.True(t, ok)
+	assert.Equal(t, "gamma", pFilter3["valueString"])
+
+	// 4. activeOnly=true + excludeNotForUI=true + filter="gamma" + count=0 -> total=2 and all params recorded
+	status, out4 := postTxJSON(t, base+"/ValueSet/$expand", map[string]any{
+		"resourceType": "Parameters",
+		"parameter": []map[string]any{
+			{"name": "url", "valueUri": "http://example.org/fhir/ValueSet/parameters-count-all"},
+			{"name": "excludeNested", "valueBoolean": true},
+			{"name": "activeOnly", "valueBoolean": true},
+			{"name": "excludeNotForUI", "valueBoolean": true},
+			{"name": "filter", "valueString": "gamma"},
+			{"name": "count", "valueInteger": 0},
+		},
+	})
+	require.Equal(t, http.StatusOK, status)
+	exp4, _ := out4["expansion"].(map[string]any)
+	assert.EqualValues(t, 2, exp4["total"])
+	assert.Nil(t, exp4["contains"])
+	for _, name := range []string{"excludeNested", "activeOnly", "excludeNotForUI", "filter", "count"} {
+		_, found := hasExpParam(exp4, name)
+		assert.True(t, found, "expected expansion.parameter %q", name)
+	}
+}
