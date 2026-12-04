@@ -162,7 +162,7 @@ func TestTenantIsolationIdentifiersAndSchemaMigrations(t *testing.T) {
 	}
 
 	tenantDDLs := doris.TenantSchemaDDL(doris.SchemaOptions{ReplicationNum: 3})
-	assert.Len(t, tenantDDLs, 17)
+	assert.Len(t, tenantDDLs, 37)
 	for _, ddl := range tenantDDLs {
 		assert.Contains(t, ddl, `"replication_num" = "3"`)
 	}

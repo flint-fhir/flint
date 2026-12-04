@@ -2537,7 +2537,7 @@ func (s *Server) transpileViewDefinitionToZeroJSONSQL(tenant string, opts viewRu
 
 	if dialect == "doris" {
 		coreTable, isCore := store.CoreResourceTableName(resType)
-		targetTable := "fhir_resource"
+		targetTable := "fhir_resource_index"
 		if isCore {
 			targetTable = coreTable
 		}

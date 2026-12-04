@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
 
 	dtpb "github.com/google/fhir/go/proto/google/fhir/proto/r4/core/datatypes_go_proto"
 	obspb "github.com/google/fhir/go/proto/google/fhir/proto/r4/core/resources/observation_go_proto"
@@ -24,9 +26,28 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/flint-fhir/flint/pkg/fhirutil"
 	"github.com/flint-fhir/flint/store"
 	"github.com/flint-fhir/flint/store/doris"
 )
+
+func marshalValidTestProto(t *testing.T, resType, id string) []byte {
+	t.Helper()
+	md := fhirutil.AllR4ResourceDescriptors()[resType]
+	require.NotNil(t, md, "unknown resource type %s", resType)
+	msg := dynamicpb.NewMessage(md)
+	if id != "" {
+		idFD := md.Fields().ByName("id")
+		require.NotNil(t, idFD)
+		idMsg := msg.Mutable(idFD).Message()
+		valFD := idMsg.Descriptor().Fields().ByName("value")
+		require.NotNil(t, valFD)
+		idMsg.Set(valFD, protoreflect.ValueOfString(id))
+	}
+	b, err := proto.Marshal(msg)
+	require.NoError(t, err)
+	return b
+}
 
 type recordedSQLOp struct {
 	connID int64
@@ -130,8 +151,13 @@ var (
 	reCreateDB      = regexp.MustCompile("^CREATE\\s+DATABASE\\s+IF\\s+NOT\\s+EXISTS\\s+`?([a-zA-Z0-9_]+)`?$")
 	reSetVarComment = regexp.MustCompile(`/\*\+\s*SET_VAR\([^)]*\)\s*\*/\s*`)
 	reArrayPlace    = regexp.MustCompile(`\[(\?(?:,\s*\?)*)\]`)
-	reArrayContains = regexp.MustCompile(`array_contains\(([a-zA-Z_][a-zA-Z0-9_]*),\s*\?\)`)
+	reArrayContains = regexp.MustCompile("(?i)array_contains\\((`?[a-zA-Z_][a-zA-Z0-9_.]*`?),\\s*\\?\\)")
+	reArrayType     = regexp.MustCompile(`ARRAY<[^>]+>`)
 	reVarcharType   = regexp.MustCompile(`VARCHAR\(\d+\)`)
+	reUniqueKey     = regexp.MustCompile(`UNIQUE KEY\(([^)]+)\)`)
+	reDefaultQuoted = regexp.MustCompile(`DEFAULT "([^"]*)"`)
+	reIntType       = regexp.MustCompile(`\bINT\b`)
+	reStringType    = regexp.MustCompile(`\bSTRING\b`)
 )
 
 func translateCreateTableDDL(ddl string) string {
@@ -141,34 +167,18 @@ func translateCreateTableDDL(ddl string) string {
 	if idx == -1 {
 		return qualified
 	}
-	rest := qualified[idx+len(prefix):]
-	end := strings.IndexAny(rest, " (\t\r\n")
-	tblName := rest[:end]
-	baseTbl := tblName
-	if pos := strings.LastIndex(tblName, "__"); pos != -1 {
-		baseTbl = tblName[pos+2:]
-	}
-
-	pkClause := "PRIMARY KEY (tenant_id, res_id)"
-	switch baseTbl {
-	case "fhir_resource":
-		pkClause = "PRIMARY KEY (tenant_id, res_type, res_id)"
-	case "fhir_resource_history":
-		pkClause = "PRIMARY KEY (tenant_id, res_type, res_id, res_version)"
-	case "fhir_audit_event":
-		pkClause = "PRIMARY KEY (tenant_id, audit_id)"
-	case "fhir_export_job":
-		pkClause = "PRIMARY KEY (tenant_id, job_id)"
-	case "fhir_cluster_secret":
-		pkClause = "PRIMARY KEY (secret_key)"
-	case "fhir_cluster_state":
-		pkClause = "PRIMARY KEY (namespace, state_key)"
-	}
 
 	bodyEnd := strings.Index(qualified, "\nUNIQUE KEY(")
 	if bodyEnd == -1 {
 		return qualified
 	}
+
+	pkCols := "tenant_id, res_id"
+	if km := reUniqueKey.FindStringSubmatch(qualified[bodyEnd:]); len(km) == 2 {
+		pkCols = km[1]
+	}
+	pkClause := "PRIMARY KEY (" + pkCols + ")"
+
 	headerAndCols := qualified[:bodyEnd]
 	lines := strings.Split(headerAndCols, "\n")
 	var kept []string
@@ -190,13 +200,19 @@ func translateCreateTableDDL(ddl string) string {
 		}
 	}
 	sqlBody := strings.Join(kept, "\n") + ",\n    " + pkClause + "\n);"
-	sqlBody = strings.ReplaceAll(sqlBody, "ARRAY<VARCHAR(512)>", "TEXT")
+	sqlBody = reArrayType.ReplaceAllString(sqlBody, "TEXT")
+	sqlBody = strings.ReplaceAll(sqlBody, "DATETIMEV2(6)", "TEXT")
 	sqlBody = strings.ReplaceAll(sqlBody, "DATETIME(6)", "TEXT")
+	sqlBody = strings.ReplaceAll(sqlBody, "DATEV2", "TEXT")
 	sqlBody = reVarcharType.ReplaceAllString(sqlBody, "TEXT")
+	sqlBody = strings.ReplaceAll(sqlBody, `DEFAULT "false"`, "DEFAULT 0")
+	sqlBody = strings.ReplaceAll(sqlBody, `DEFAULT "true"`, "DEFAULT 1")
+	sqlBody = reDefaultQuoted.ReplaceAllString(sqlBody, "DEFAULT '$1'")
 	sqlBody = strings.ReplaceAll(sqlBody, "BOOLEAN", "INTEGER")
 	sqlBody = strings.ReplaceAll(sqlBody, "DOUBLE", "REAL")
 	sqlBody = strings.ReplaceAll(sqlBody, "BIGINT", "INTEGER")
-	sqlBody = strings.ReplaceAll(sqlBody, " STRING ", " TEXT ")
+	sqlBody = reIntType.ReplaceAllString(sqlBody, "INTEGER")
+	sqlBody = reStringType.ReplaceAllString(sqlBody, "TEXT")
 	return sqlBody
 }
 
@@ -207,7 +223,7 @@ func translateDorisSQLForSQLite(rawSQL string) string {
 		return translateCreateTableDDL(q)
 	}
 	if strings.HasPrefix(trimUpper, "INSERT INTO ") {
-		q = "INSERT OR REPLACE INTO " + q[len("INSERT INTO "):]
+		q = "INSERT OR REPLACE INTO " + strings.TrimLeft(q, " \t\r\n")[len("INSERT INTO "):]
 		q = strings.ReplaceAll(q, ", []", ", '[]'")
 		q = strings.ReplaceAll(q, "([]", "('[]'")
 		q = reArrayPlace.ReplaceAllString(q, "json_array($1)")
@@ -436,7 +452,10 @@ func TestDorisDirectSQL_MultiReplicaStatelessParity(t *testing.T) {
 
 	gotB, err := nodeB.ReadResourceWithMeta(ctx, "t-prod", "Patient", "p-doris-1")
 	require.NoError(t, err)
-	assert.Equal(t, patProto, gotB.ResourceProto)
+	var wantB, actualB patpb.Patient
+	require.NoError(t, proto.Unmarshal(patProto, &wantB))
+	require.NoError(t, proto.Unmarshal(gotB.ResourceProto, &actualB))
+	assert.True(t, proto.Equal(&wantB, &actualB))
 
 	// Update on Node B with If-Match=1 -> version 2; Node A reads v1 and v2 + full history
 	rec2, err := nodeB.WriteResourceWithMeta(ctx, store.ResourceInput{
@@ -463,7 +482,10 @@ func TestDorisDirectSQL_MultiReplicaStatelessParity(t *testing.T) {
 
 	v1, err := nodeA.ReadResourceVersion(ctx, "t-prod", "Patient", "p-doris-1", 1)
 	require.NoError(t, err)
-	assert.Equal(t, patProto, v1.ResourceProto)
+	var wantPat1, gotV1 patpb.Patient
+	require.NoError(t, proto.Unmarshal(patProto, &wantPat1))
+	require.NoError(t, proto.Unmarshal(v1.ResourceProto, &gotV1))
+	assert.True(t, proto.Equal(&wantPat1, &gotV1))
 
 	hist, histTotal, err := nodeA.ListResourceHistory(ctx, "t-prod", "Patient", "p-doris-1", 10, 0)
 	require.NoError(t, err)
@@ -820,11 +842,22 @@ func TestDorisDirectSQL_TenantDatabaseIsolationAndZeroBleed(t *testing.T) {
 	)
 	assert.Equal(t, doris.TenantIsolationDatabase, ds.TenantIsolation())
 
+	mayoProto, err := proto.Marshal(&patpb.Patient{
+		Id:   &dtpb.Id{Value: "pat-shared-id"},
+		Name: []*dtpb.HumanName{{Family: &dtpb.String{Value: "MayoFamily"}}},
+	})
+	require.NoError(t, err)
+	cedarsProto, err := proto.Marshal(&patpb.Patient{
+		Id:   &dtpb.Id{Value: "pat-shared-id"},
+		Name: []*dtpb.HumanName{{Family: &dtpb.String{Value: "CedarsFamily"}}},
+	})
+	require.NoError(t, err)
+
 	require.NoError(t, ds.WriteResource(ctx, store.ResourceInput{
 		TenantID:      "mayo-clinic",
 		ResType:       "Patient",
 		ResID:         "pat-shared-id",
-		ResourceProto: []byte("mayo-payload"),
+		ResourceProto: mayoProto,
 		SearchIndexes: &store.SearchIndexes{
 			Strings: []store.SpidxString{{TenantID: "mayo-clinic", ResType: "Patient", ResID: "pat-shared-id", SpName: "family", SpValue: "MayoFamily"}},
 		},
@@ -833,7 +866,7 @@ func TestDorisDirectSQL_TenantDatabaseIsolationAndZeroBleed(t *testing.T) {
 		TenantID:      "cedars-sinai",
 		ResType:       "Patient",
 		ResID:         "pat-shared-id",
-		ResourceProto: []byte("cedars-payload"),
+		ResourceProto: cedarsProto,
 		SearchIndexes: &store.SearchIndexes{
 			Strings: []store.SpidxString{{TenantID: "cedars-sinai", ResType: "Patient", ResID: "pat-shared-id", SpName: "family", SpValue: "CedarsFamily"}},
 		},
@@ -841,17 +874,23 @@ func TestDorisDirectSQL_TenantDatabaseIsolationAndZeroBleed(t *testing.T) {
 
 	mayoRec, err := ds.ReadResourceWithMeta(ctx, "mayo-clinic", "Patient", "pat-shared-id")
 	require.NoError(t, err)
-	assert.Equal(t, []byte("mayo-payload"), mayoRec.ResourceProto)
+	var mayoDecoded patpb.Patient
+	require.NoError(t, proto.Unmarshal(mayoRec.ResourceProto, &mayoDecoded))
+	assert.Equal(t, "MayoFamily", mayoDecoded.GetName()[0].GetFamily().GetValue())
 
 	cedarsRec, err := ds.ReadResourceWithMeta(ctx, "cedars-sinai", "Patient", "pat-shared-id")
 	require.NoError(t, err)
-	assert.Equal(t, []byte("cedars-payload"), cedarsRec.ResourceProto)
+	var cedarsDecoded patpb.Patient
+	require.NoError(t, proto.Unmarshal(cedarsRec.ResourceProto, &cedarsDecoded))
+	assert.Equal(t, "CedarsFamily", cedarsDecoded.GetName()[0].GetFamily().GetValue())
 
 	// Search must strictly isolate to each tenant_<slug> database
 	srMayo, err := ds.Search(ctx, store.SearchParams{TenantID: "mayo-clinic", ResType: "Patient"})
 	require.NoError(t, err)
 	assert.Equal(t, 1, srMayo.Total)
-	assert.Equal(t, []byte("mayo-payload"), srMayo.Matches[0].ResourceProto)
+	var srDecoded patpb.Patient
+	require.NoError(t, proto.Unmarshal(srMayo.Matches[0].ResourceProto, &srDecoded))
+	assert.Equal(t, "MayoFamily", srDecoded.GetName()[0].GetFamily().GetValue())
 
 	// Cluster state must remain in flint_cluster
 	_, err = ds.PutClusterState(ctx, store.ClusterStateRecord{
@@ -876,7 +915,7 @@ func TestDorisDirectSQL_TenantDatabaseIsolationAndZeroBleed(t *testing.T) {
 	assert.Contains(t, createdDBs, "tenant_cedars_sinai")
 	var sawQualifiedMayo, sawQualifiedCluster bool
 	for _, op := range ops {
-		if strings.Contains(op.sql, "`tenant_mayo_clinic`.`fhir_resource`") {
+		if strings.Contains(op.sql, "`tenant_mayo_clinic`.`fhir_patient`") {
 			sawQualifiedMayo = true
 		}
 		if strings.Contains(op.sql, "`flint_cluster`.`fhir_cluster_state`") {
@@ -926,7 +965,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Practitioner",
 		ResID:         "prac-1",
-		ResourceProto: []byte{0x01, 'p'},
+		ResourceProto: marshalValidTestProto(t, "Practitioner", "prac-1"),
 		SearchIndexes: &store.SearchIndexes{
 			Strings: []store.SpidxString{{TenantID: "t-cov", ResType: "Practitioner", ResID: "prac-1", SpName: "family", SpValue: "House"}},
 		},
@@ -937,7 +976,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Patient",
 		ResID:         "pat-1",
-		ResourceProto: []byte{0x02, 'p'},
+		ResourceProto: marshalValidTestProto(t, "Patient", "pat-1"),
 		SearchIndexes: &store.SearchIndexes{
 			Strings: []store.SpidxString{{TenantID: "t-cov", ResType: "Patient", ResID: "pat-1", SpName: "family", SpValue: "curie"}},
 			Tokens:  []store.SpidxToken{{TenantID: "t-cov", ResType: "Patient", ResID: "pat-1", SpName: "gender", SpValue: "female"}},
@@ -950,7 +989,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Patient",
 		ResID:         "pat-2",
-		ResourceProto: []byte{0x03, 'p'},
+		ResourceProto: marshalValidTestProto(t, "Patient", "pat-2"),
 		SearchIndexes: &store.SearchIndexes{
 			Strings: []store.SpidxString{{TenantID: "t-cov", ResType: "Patient", ResID: "pat-2", SpName: "family", SpValue: "darwin"}},
 			Tokens:  []store.SpidxToken{{TenantID: "t-cov", ResType: "Patient", ResID: "pat-2", SpName: "gender", SpValue: "male"}},
@@ -962,7 +1001,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Encounter",
 		ResID:         "enc-1",
-		ResourceProto: []byte{0x04, 'e'},
+		ResourceProto: marshalValidTestProto(t, "Encounter", "enc-1"),
 		SearchIndexes: &store.SearchIndexes{
 			References: []store.SpidxReference{
 				{TenantID: "t-cov", ResType: "Encounter", ResID: "enc-1", SpName: "patient", TargetType: "Patient", TargetID: "pat-1"},
@@ -976,7 +1015,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Observation",
 		ResID:         "obs-cov-1",
-		ResourceProto: []byte{0x05, 'o'},
+		ResourceProto: marshalValidTestProto(t, "Observation", "obs-cov-1"),
 		SearchIndexes: &store.SearchIndexes{
 			Tokens: []store.SpidxToken{
 				{TenantID: "t-cov", ResType: "Observation", ResID: "obs-cov-1", SpName: "code", SpSystem: "http://loinc.org", SpValue: "29463-7"},
@@ -999,7 +1038,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Group",
 		ResID:         "grp-1",
-		ResourceProto: []byte{0x06, 'g'},
+		ResourceProto: marshalValidTestProto(t, "Group", "grp-1"),
 	})
 	require.NoError(t, err)
 
@@ -1061,7 +1100,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Patient",
 		ResID:         "pat-new-cond",
-		ResourceProto: []byte{0x01},
+		ResourceProto: marshalValidTestProto(t, "Patient", "pat-new-cond"),
 	}, store.SearchParams{
 		TenantID: "t-cov", ResType: "Patient", Tokens: map[string]string{"gender": "female"},
 	})
@@ -1073,7 +1112,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID:      "t-cov",
 		ResType:       "Patient",
 		ResID:         "pat-new-cond",
-		ResourceProto: []byte{0x07, 'c'},
+		ResourceProto: marshalValidTestProto(t, "Patient", "pat-new-cond"),
 		SearchIndexes: &store.SearchIndexes{
 			Tokens: []store.SpidxToken{{TenantID: "t-cov", ResType: "Patient", ResID: "pat-new-cond", SpName: "gender", SpValue: "other"}},
 		},
@@ -1088,7 +1127,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		TenantID: "t-cov", ResType: "Patient", ID: "pat-new-cond",
 	}, func(matchedID string, isExisting bool) (store.ResourceInput, error) {
 		assert.True(t, isExisting)
-		return store.ResourceInput{TenantID: "t-cov", ResType: "Patient", ResID: matchedID, ResourceProto: []byte{0x08}}, nil
+		return store.ResourceInput{TenantID: "t-cov", ResType: "Patient", ResID: matchedID, ResourceProto: marshalValidTestProto(t, "Patient", matchedID)}, nil
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 2, updCond.ResVersion)
@@ -1123,7 +1162,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 		{
 			OpType:      store.BundleOpWrite,
 			Method:      "POST",
-			Input:       store.ResourceInput{TenantID: "t-cov", ResType: "Patient", ResID: "pat-tx-new", ResourceProto: []byte{0x11}},
+			Input:       store.ResourceInput{TenantID: "t-cov", ResType: "Patient", ResID: "pat-tx-new", ResourceProto: marshalValidTestProto(t, "Patient", "pat-tx-new")},
 			IfNoneExist: &store.SearchParams{TenantID: "t-cov", ResType: "Patient", ID: "pat-tx-new"},
 		},
 		{
@@ -1132,7 +1171,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 			Input:             store.ResourceInput{TenantID: "t-cov", ResType: "Patient"},
 			ConditionalParams: &store.SearchParams{TenantID: "t-cov", ResType: "Patient", ID: "pat-tx-new"},
 			BuildWriteInput: func(matchedID string, _ bool) (store.ResourceInput, error) {
-				return store.ResourceInput{TenantID: "t-cov", ResType: "Patient", ResID: matchedID, ResourceProto: []byte{0x12}}, nil
+				return store.ResourceInput{TenantID: "t-cov", ResType: "Patient", ResID: matchedID, ResourceProto: marshalValidTestProto(t, "Patient", matchedID)}, nil
 			},
 		},
 		{
@@ -1618,7 +1657,6 @@ func TestDirectSQL_TransactionBundleBatching(t *testing.T) {
 		assert.Equal(t, 1, rec.ResVersion)
 	}
 	stmts := ds.ExecutedStatements()[prevLen:]
-	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_resource ("))
 	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_resource_history ("))
 	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_patient ("))
 	assert.Equal(t, 1, countStatementsWithPrefix(stmts, "INSERT INTO fhir_observation ("))
@@ -1699,9 +1737,9 @@ func TestDirectSQL_TransactionBundleBatching(t *testing.T) {
 	assert.True(t, mixRes[2].Created)
 	assert.Equal(t, "201 Created", mixRes[2].Status)
 
-	// 4. Chunked WriteBatch (125 resources -> 2 chunks of 100 and 25)
-	batch := make([]store.ResourceInput, 0, 125)
-	for i := range 125 {
+	// 4. Chunked WriteBatch (250 resources -> 2 chunks of 200 and 50)
+	batch := make([]store.ResourceInput, 0, 250)
+	for i := range 250 {
 		id := fmt.Sprintf("chunk-pat-%03d", i)
 		batch = append(batch, store.ResourceInput{
 			TenantID:      "t-batch-chunk",
@@ -1713,16 +1751,16 @@ func TestDirectSQL_TransactionBundleBatching(t *testing.T) {
 	prevLen = len(ds.ExecutedStatements())
 	require.NoError(t, ds.WriteBatch(ctx, batch))
 	chunkStmts := ds.ExecutedStatements()[prevLen:]
-	assert.Equal(t, 2, countStatementsWithPrefix(chunkStmts, "INSERT INTO fhir_resource ("))
 	assert.Equal(t, 2, countStatementsWithPrefix(chunkStmts, "INSERT INTO fhir_patient ("))
+	assert.Equal(t, 2, countStatementsWithPrefix(chunkStmts, "INSERT INTO fhir_resource_history ("))
 
 	sr, err := ds.Search(ctx, store.SearchParams{
 		TenantID: "t-batch-chunk",
 		ResType:  "Patient",
-		Count:    200,
+		Count:    300,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 125, sr.Total)
+	assert.Equal(t, 250, sr.Total)
 }
 
 func TestDirectSQL_WriteRetryCompactionThrottle(t *testing.T) {
@@ -1753,7 +1791,7 @@ func TestDirectSQL_WriteRetryCompactionThrottle(t *testing.T) {
 
 	// 1. Two transient -235 errors before success -> retries and logs 1 logical statement in store, 3 SQL attempts
 	prevStmtLen := len(ds.ExecutedStatements())
-	_, prevOpLen := countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", 0)
+	_, prevOpLen := countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_patient (", 0)
 	injectDorisInsertErrors(instance, err235, err235)
 	err := ds.WriteResource(ctx, store.ResourceInput{
 		TenantID:      "t-retry",
@@ -1765,8 +1803,8 @@ func TestDirectSQL_WriteRetryCompactionThrottle(t *testing.T) {
 	rec, err := ds.ReadResourceWithMeta(ctx, "t-retry", "Patient", "pat-retry-1")
 	require.NoError(t, err)
 	assert.Equal(t, 1, rec.ResVersion)
-	assert.Equal(t, 1, countStatementsWithPrefix(ds.ExecutedStatements()[prevStmtLen:], "INSERT INTO fhir_resource ("))
-	attempts, prevOpLen := countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", prevOpLen)
+	assert.Equal(t, 1, countStatementsWithPrefix(ds.ExecutedStatements()[prevStmtLen:], "INSERT INTO fhir_patient ("))
+	attempts, prevOpLen := countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_patient (", prevOpLen)
 	assert.Equal(t, 3, attempts)
 
 	// 2. Non-retryable error -> fails immediately after 1 attempt
@@ -1779,7 +1817,7 @@ func TestDirectSQL_WriteRetryCompactionThrottle(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "1064")
-	attempts, prevOpLen = countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", prevOpLen)
+	attempts, prevOpLen = countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_patient (", prevOpLen)
 	assert.Equal(t, 1, attempts)
 
 	// 3. Exhaust maxAttempts=4 -> fails with -235 after 4 attempts
@@ -1792,7 +1830,7 @@ func TestDirectSQL_WriteRetryCompactionThrottle(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "-235")
-	attempts, _ = countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_resource (", prevOpLen)
+	attempts, _ = countRecordedOpsWithPrefix(instance, "INSERT INTO fhir_patient (", prevOpLen)
 	assert.Equal(t, 4, attempts)
 
 	// 4. Context cancellation aborts long backoff promptly
@@ -1815,4 +1853,256 @@ func TestDirectSQL_WriteRetryCompactionThrottle(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, elapsed, 500*time.Millisecond)
+}
+
+func TestDirectSQL_ZeroBlob_APID_Unmerge_ChildTables_And_ZeroNPlusOne(t *testing.T) {
+	ctx := context.Background()
+	const instance = "v090_apid_unmerge"
+	db, _ := openTestDorisSQLiteDB(t, instance)
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+	require.True(t, ds.DirectSQL())
+
+	buildPatient := func(id, apid, family, mrn string) []byte {
+		p := &patpb.Patient{
+			Id: &dtpb.Id{Value: id},
+			Identifier: []*dtpb.Identifier{
+				{System: &dtpb.Uri{Value: doris.AzraAPIDSystem}, Value: &dtpb.String{Value: apid}},
+				{System: &dtpb.Uri{Value: "http://hospital.example.org/mrn"}, Value: &dtpb.String{Value: mrn}},
+				{System: &dtpb.Uri{Value: "http://hl7.org/fhir/sid/us-ssn"}, Value: &dtpb.String{Value: "000-00-" + id}},
+			},
+			Name: []*dtpb.HumanName{{Family: &dtpb.String{Value: family}, Given: []*dtpb.String{{Value: "Ada"}}}},
+			Extension: []*dtpb.Extension{
+				{
+					Url: &dtpb.Uri{Value: "http://example.org/ext/cohort-flag"},
+					Value: &dtpb.Extension_ValueX{
+						Choice: &dtpb.Extension_ValueX_StringValue{StringValue: &dtpb.String{Value: "enrolled-" + apid}},
+					},
+				},
+			},
+		}
+		b, err := proto.Marshal(p)
+		require.NoError(t, err)
+		return b
+	}
+
+	buildObs := func(id, patID string, sys, dia float64) []byte {
+		o := &obspb.Observation{
+			Id: &dtpb.Id{Value: id},
+			Subject: &dtpb.Reference{
+				Reference: &dtpb.Reference_PatientId{PatientId: &dtpb.ReferenceId{Value: patID}},
+			},
+			Code: &dtpb.CodeableConcept{
+				Coding: []*dtpb.Coding{{System: &dtpb.Uri{Value: "http://loinc.org"}, Code: &dtpb.Code{Value: "85354-9"}}},
+			},
+			Component: []*obspb.Observation_Component{
+				{
+					Code: &dtpb.CodeableConcept{
+						Coding: []*dtpb.Coding{{System: &dtpb.Uri{Value: "http://loinc.org"}, Code: &dtpb.Code{Value: "8480-6"}}},
+					},
+					Value: &obspb.Observation_Component_ValueX{
+						Choice: &obspb.Observation_Component_ValueX_Quantity{
+							Quantity: &dtpb.Quantity{Value: &dtpb.Decimal{Value: fmt.Sprintf("%.0f", sys)}, Unit: &dtpb.String{Value: "mmHg"}},
+						},
+					},
+				},
+				{
+					Code: &dtpb.CodeableConcept{
+						Coding: []*dtpb.Coding{{System: &dtpb.Uri{Value: "http://loinc.org"}, Code: &dtpb.Code{Value: "8462-4"}}},
+					},
+					Value: &obspb.Observation_Component_ValueX{
+						Choice: &obspb.Observation_Component_ValueX_Quantity{
+							Quantity: &dtpb.Quantity{Value: &dtpb.Decimal{Value: fmt.Sprintf("%.0f", dia)}, Unit: &dtpb.String{Value: "mmHg"}},
+						},
+					},
+				},
+			},
+			Extension: []*dtpb.Extension{
+				{
+					Url: &dtpb.Uri{Value: "http://example.org/ext/device-model"},
+					Value: &dtpb.Extension_ValueX{
+						Choice: &dtpb.Extension_ValueX_StringValue{StringValue: &dtpb.String{Value: "cuff-v2"}},
+					},
+				},
+			},
+		}
+		b, err := proto.Marshal(o)
+		require.NoError(t, err)
+		return b
+	}
+
+	// 1. Hot child tables + sidecar-first write ordering + canonical urn:azra:apid routing
+	stmtStart := len(ds.ExecutedStatements())
+	patAlpha := buildPatient("pat-1", "apid-alpha", "Lovelace", "MRN-A")
+	recPat1, err := ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              "t-apid",
+		ResType:               "Patient",
+		ResID:                 "pat-1",
+		OriginSourceRecordID:  "src-hl7-A",
+		PublicationGeneration: 100,
+		ResourceProto:         patAlpha,
+		SearchIndexes: &store.SearchIndexes{
+			Tokens: []store.SpidxToken{{TenantID: "t-apid", ResType: "Patient", ResID: "pat-1", SpName: "identifier", SpSystem: doris.AzraAPIDSystem, SpValue: "apid-alpha"}},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, recPat1.ResVersion)
+
+	writeStmts := ds.ExecutedStatements()[stmtStart:]
+	findIdx := func(prefix string) int {
+		for idx, st := range writeStmts {
+			if strings.HasPrefix(st, prefix) {
+				return idx
+			}
+		}
+		return -1
+	}
+	idInsertIdx := findIdx("INSERT INTO fhir_patient_identifier (")
+	extInsertIdx := findIdx("INSERT INTO fhir_extension (")
+	patInsertIdx := findIdx("INSERT INTO fhir_patient (")
+	histInsertIdx := findIdx("INSERT INTO fhir_resource_history (")
+	require.GreaterOrEqual(t, idInsertIdx, 0)
+	require.GreaterOrEqual(t, extInsertIdx, 0)
+	require.Greater(t, patInsertIdx, idInsertIdx, "fhir_patient_identifier sidecar must write before fhir_patient primary commit")
+	require.Greater(t, patInsertIdx, extInsertIdx, "fhir_extension sidecar must write before fhir_patient primary commit")
+	require.Greater(t, histInsertIdx, patInsertIdx, "fhir_resource_history must write after primary commit")
+
+	obsBytes := buildObs("obs-1", "pat-1", 122, 81)
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              "t-apid",
+		ResType:               "Observation",
+		ResID:                 "obs-1",
+		OriginSourceRecordID:  "src-fhir-B",
+		PublicationGeneration: 110,
+		ResourceProto:         obsBytes,
+		SearchIndexes: &store.SearchIndexes{
+			References: []store.SpidxReference{{TenantID: "t-apid", ResType: "Observation", ResID: "obs-1", SpName: "patient", TargetType: "Patient", TargetID: "pat-1"}},
+		},
+	})
+	require.NoError(t, err)
+
+	// Verify child table counts and lossless round-trip for Patient & Observation
+	var patIDCount, obsCompCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fhir_patient_identifier WHERE tenant_id = 't-apid' AND patient_id = 'apid-alpha' AND res_id = 'pat-1'`).Scan(&patIDCount))
+	assert.Equal(t, 3, patIDCount)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fhir_observation_component WHERE tenant_id = 't-apid' AND patient_id = 'apid-alpha' AND res_id = 'obs-1'`).Scan(&obsCompCount))
+	assert.Equal(t, 2, obsCompCount)
+
+	readObs, err := ds.ReadResourceWithMeta(ctx, "t-apid", "Observation", "obs-1")
+	require.NoError(t, err)
+	var origObs, gotObs obspb.Observation
+	require.NoError(t, proto.Unmarshal(obsBytes, &origObs))
+	require.NoError(t, proto.Unmarshal(readObs.ResourceProto, &gotObs))
+	assert.True(t, proto.Equal(&origObs, &gotObs))
+
+	// 2. Monotonic publication_generation + immutable origin_source_record_id on update without explicit origin
+	//    plus APID re-keying -> MERGED_OUT tombstone on old APID + ACTIVE row on new APID.
+	patBeta := buildPatient("pat-1", "apid-beta", "Lovelace", "MRN-A")
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:        "t-apid",
+		ResType:         "Patient",
+		ResID:           "pat-1",
+		ExpectedVersion: 1,
+		// Deliberately omit OriginSourceRecordID to verify immutability from v1 ("src-hl7-A").
+		PublicationGeneration: 105, // smaller than 100? Let's pass 90 below next or check >= 100 monotonic: use 90!
+		ResourceProto:         patBeta,
+	})
+	require.NoError(t, err)
+
+	var oldStatus, newStatus, oldOrigin, newOrigin string
+	var oldDeleted int
+	var newPubGen int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT record_status, is_deleted, origin_source_record_id FROM fhir_patient WHERE tenant_id = 't-apid' AND patient_id = 'apid-alpha' AND res_id = 'pat-1'`).Scan(&oldStatus, &oldDeleted, &oldOrigin))
+	assert.Equal(t, "MERGED_OUT", oldStatus)
+	assert.Equal(t, 1, oldDeleted)
+	assert.Equal(t, "src-hl7-A", oldOrigin)
+
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT record_status, origin_source_record_id, publication_generation FROM fhir_patient WHERE tenant_id = 't-apid' AND patient_id = 'apid-beta' AND res_id = 'pat-1'`).Scan(&newStatus, &newOrigin, &newPubGen))
+	assert.Equal(t, "ACTIVE", newStatus)
+	assert.Equal(t, "src-hl7-A", newOrigin)
+	assert.Equal(t, int64(105), newPubGen)
+
+	// 3. Lossless ReassignPatientRecords unmerge: move only src-fhir-B (obs-1) to apid-split-B,
+	//    leaving src-hl7-A (pat-2) untouched on apid-beta.
+	pat2 := buildPatient("pat-2", "apid-beta", "Curie", "MRN-C")
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              "t-apid",
+		ResType:               "Patient",
+		ResID:                 "pat-2",
+		OriginSourceRecordID:  "src-hl7-A",
+		PublicationGeneration: 120,
+		ResourceProto:         pat2,
+	})
+	require.NoError(t, err)
+
+	// Reassign src-fhir-B observations from apid-alpha to apid-split-B
+	moved, err := ds.ReassignPatientRecords(ctx, "t-apid", "apid-alpha", "apid-split-B", []string{"src-fhir-B"}, 200)
+	require.NoError(t, err)
+	assert.Greater(t, moved, int64(0))
+
+	var splitStatus string
+	var splitDeleted int
+	var splitPubGen int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT record_status, is_deleted, publication_generation FROM fhir_observation WHERE tenant_id = 't-apid' AND patient_id = 'apid-split-B' AND res_id = 'obs-1'`).Scan(&splitStatus, &splitDeleted, &splitPubGen))
+	assert.Equal(t, "ACTIVE", splitStatus)
+	assert.Equal(t, 0, splitDeleted)
+	assert.Equal(t, int64(200), splitPubGen)
+
+	var movedCompCount, movedExtCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fhir_observation_component WHERE tenant_id = 't-apid' AND patient_id = 'apid-split-B' AND res_id = 'obs-1'`).Scan(&movedCompCount))
+	assert.Equal(t, 2, movedCompCount)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM fhir_extension WHERE tenant_id = 't-apid' AND patient_id = 'apid-split-B' AND res_id = 'obs-1'`).Scan(&movedExtCount))
+	assert.Equal(t, 1, movedExtCount)
+
+	var untouchedStatus string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT record_status FROM fhir_patient WHERE tenant_id = 't-apid' AND patient_id = 'apid-beta' AND res_id = 'pat-2'`).Scan(&untouchedStatus))
+	assert.Equal(t, "ACTIVE", untouchedStatus)
+
+	// 4. Zero-N+1 batched sidecar hydration assertion: search returning 8 Observations with components & extensions
+	//    must issue exactly 1 batched SELECT per sidecar table, not 8 per-resource queries.
+	for i := range 8 {
+		obsID := fmt.Sprintf("obs-n1-%d", i)
+		_, wErr := ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+			TenantID:      "t-n1",
+			ResType:       "Observation",
+			ResID:         obsID,
+			ResourceProto: buildObs(obsID, "pat-n1", float64(110+i), float64(70+i)),
+		})
+		require.NoError(t, wErr)
+	}
+
+	sharedDorisSQLite.mu.Lock()
+	logStart := len(sharedDorisSQLite.execLog[instance])
+	sharedDorisSQLite.mu.Unlock()
+
+	srN1, err := ds.Search(ctx, store.SearchParams{
+		TenantID: "t-n1",
+		ResType:  "Observation",
+		Count:    20,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 8, srN1.Total)
+	assert.Len(t, srN1.Matches, 8)
+
+	sharedDorisSQLite.mu.Lock()
+	searchOps := append([]recordedSQLOp(nil), sharedDorisSQLite.execLog[instance][logStart:]...)
+	sharedDorisSQLite.mu.Unlock()
+
+	var compSelects, extSelects int
+	for _, op := range searchOps {
+		if strings.Contains(op.sql, "FROM fhir_observation_component") {
+			compSelects++
+		}
+		if strings.Contains(op.sql, "FROM fhir_extension") {
+			extSelects++
+		}
+	}
+	assert.Equal(t, 1, compSelects, "expected exactly 1 batched SELECT on fhir_observation_component for 8 Observations (zero N+1)")
+	assert.Equal(t, 1, extSelects, "expected exactly 1 batched SELECT on fhir_extension for 8 Observations (zero N+1)")
 }

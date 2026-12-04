@@ -35,6 +35,7 @@ import (
 	"github.com/flint-fhir/flint/automq"
 	"github.com/flint-fhir/flint/pkg/auth"
 	"github.com/flint-fhir/flint/pkg/hl7v2"
+	"github.com/flint-fhir/flint/pkg/mpi"
 	"github.com/flint-fhir/flint/pkg/telemetry"
 	"github.com/flint-fhir/flint/pkg/txclient"
 	"github.com/flint-fhir/flint/server"
@@ -91,6 +92,12 @@ type cliOptions struct {
 	mllpTenant           string
 	tlsCertFile          string
 	tlsKeyFile           string
+	matcherMode          string
+	matcherEndpoint      string
+	matcherTimeout       string
+	matcherAuthHeader    string
+	matcherFailOpen      string
+	matcherInsecureGRPC  string
 }
 
 func main() {
@@ -140,6 +147,12 @@ func parseCLIOptions(args []string, errOut io.Writer) (cliOptions, error) {
 	fs.StringVar(&opts.mllpTenant, "mllp-tenant", "", "Target FHIR tenant ID for incoming MLLP connections (default 'default')")
 	fs.StringVar(&opts.tlsCertFile, "tls-cert-file", "", "Optional PEM TLS certificate file to serve HTTPS (enforces TLS 1.2+)")
 	fs.StringVar(&opts.tlsKeyFile, "tls-key-file", "", "Optional PEM TLS private key file to serve HTTPS (requires --tls-cert-file)")
+	fs.StringVar(&opts.matcherMode, "patient-matcher-mode", "", "Patient/$match backend mode: 'builtin' (default), 'connect' (ConnectRPC), or 'grpc'")
+	fs.StringVar(&opts.matcherEndpoint, "patient-matcher-endpoint", "", "External Patient/$match MPI service base URL / gRPC target")
+	fs.StringVar(&opts.matcherTimeout, "patient-matcher-timeout", "", "Per-request timeout for external Patient/$match calls (e.g. '3s')")
+	fs.StringVar(&opts.matcherAuthHeader, "patient-matcher-auth-header", "", "Optional auth header for external Patient/$match calls (e.g. 'Bearer <token>')")
+	fs.StringVar(&opts.matcherFailOpen, "patient-matcher-fail-open", "", "Fail-open ('true') vs fail-closed ('false', default) when external Patient/$match is unavailable")
+	fs.StringVar(&opts.matcherInsecureGRPC, "patient-matcher-insecure-grpc", "", "Allow plaintext gRPC transport ('true'/'false') for external Patient/$match")
 	if err := fs.Parse(args); err != nil {
 		return cliOptions{}, err
 	}
@@ -235,6 +248,51 @@ func configureTelemetry(srv *server.Server, cliOpts cliOptions, logger *slog.Log
 	srv.SetTracer(tr)
 	logger.Info("OpenTelemetry OTLP/HTTP distributed tracing enabled", "endpoint", tr.Endpoint(), "protocol", tr.Protocol(), "service_name", svcName)
 	return nil
+}
+
+func configurePatientMatcher(srv *server.Server, cliOpts cliOptions, logger *slog.Logger, getenv func(string) string) (func(), error) {
+	rawMode := firstNonEmpty(cliOpts.matcherMode, getenv("FLINT_PATIENT_MATCHER_MODE"))
+	mode, err := mpi.ParseMode(rawMode)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := firstNonEmpty(cliOpts.matcherEndpoint, getenv("FLINT_PATIENT_MATCHER_ENDPOINT"))
+	if mode == mpi.ModeBuiltin {
+		if endpoint == "" {
+			return nil, nil
+		}
+		mode = mpi.ModeConnect
+	}
+	timeout, err := parseOptionalDuration(firstNonEmpty(cliOpts.matcherTimeout, getenv("FLINT_PATIENT_MATCHER_TIMEOUT")), "FLINT_PATIENT_MATCHER_TIMEOUT")
+	if err != nil {
+		return nil, err
+	}
+	failOpen, err := parseOptionalBool(firstNonEmpty(cliOpts.matcherFailOpen, getenv("FLINT_PATIENT_MATCHER_FAIL_OPEN")), "FLINT_PATIENT_MATCHER_FAIL_OPEN")
+	if err != nil {
+		return nil, err
+	}
+	insecureGRPC, err := parseOptionalBool(firstNonEmpty(cliOpts.matcherInsecureGRPC, getenv("FLINT_PATIENT_MATCHER_INSECURE_GRPC")), "FLINT_PATIENT_MATCHER_INSECURE_GRPC")
+	if err != nil {
+		return nil, err
+	}
+	authHeader := firstNonEmpty(cliOpts.matcherAuthHeader, getenv("FLINT_PATIENT_MATCHER_AUTH_HEADER"))
+
+	rm, err := mpi.NewRemoteMatcher(mpi.Config{
+		Mode:         mode,
+		Endpoint:     endpoint,
+		Timeout:      timeout,
+		AuthHeader:   authHeader,
+		FailOpen:     failOpen,
+		InsecureGRPC: insecureGRPC,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init remote patient matcher: %w", err)
+	}
+	srv.SetPatientMatcher(server.NewRemotePatientMatcherAdapter(srv, rm, server.NewBuiltinPatientMatcher(srv)))
+	if logger != nil {
+		logger.Info("External Patient/$match delegation configured", "mode", string(mode), "endpoint", endpoint, "fail_open", failOpen)
+	}
+	return func() { _ = rm.Close() }, nil
 }
 
 func configureTerminologyClient(srv *server.Server, cliOpts cliOptions, logger *slog.Logger, getenv func(string) string) error {
@@ -674,6 +732,28 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 			return nil, nil, fmt.Errorf("invalid FLINT_DORIS_REPLICATION_NUM %q: must be >= 1", rawRep)
 		}
 	}
+	tenantBuckets := doris.DefaultTenantBuckets
+	if rawBuckets := strings.TrimSpace(getenv("FLINT_DORIS_TENANT_BUCKETS")); rawBuckets != "" {
+		tenantBuckets, err = parseOptionalInt(rawBuckets, "FLINT_DORIS_TENANT_BUCKETS")
+		if err != nil {
+			return nil, nil, err
+		}
+		if tenantBuckets < 1 {
+			return nil, nil, fmt.Errorf("invalid FLINT_DORIS_TENANT_BUCKETS %q: must be >= 1", rawBuckets)
+		}
+	}
+	colocateGroup := strings.TrimSpace(getenv("FLINT_DORIS_COLOCATE_GROUP"))
+	if colocateGroup == "" {
+		colocateGroup = doris.DefaultColocateGroup
+	}
+	storageVault := strings.TrimSpace(getenv("FLINT_DORIS_STORAGE_VAULT"))
+	groupCommitIntervalMs, err := parseOptionalInt(getenv("FLINT_DORIS_GROUP_COMMIT_INTERVAL_MS"), "FLINT_DORIS_GROUP_COMMIT_INTERVAL_MS")
+	if err != nil {
+		return nil, nil, err
+	}
+	if groupCommitIntervalMs < 0 {
+		return nil, nil, fmt.Errorf("invalid FLINT_DORIS_GROUP_COMMIT_INTERVAL_MS %d: must be >= 0", groupCommitIntervalMs)
+	}
 	requireNonRoot, err := parseOptionalBool(getenv("FLINT_DORIS_REQUIRE_NON_ROOT"), "FLINT_DORIS_REQUIRE_NON_ROOT")
 	if err != nil {
 		return nil, nil, err
@@ -735,9 +815,13 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 			return nil, nil, fmt.Errorf("ping doris db: %w", err)
 		}
 		if err := doris.RunMigrationsWithOptions(context.Background(), dorisDB, doris.MigrationOptions{
-			Database:        dbName,
-			TenantIsolation: isolation,
-			ReplicationNum:  repNum,
+			Database:              dbName,
+			TenantIsolation:       isolation,
+			ReplicationNum:        repNum,
+			TenantBuckets:         tenantBuckets,
+			ColocateGroup:         colocateGroup,
+			StorageVaultName:      storageVault,
+			GroupCommitIntervalMs: groupCommitIntervalMs,
 		}); err != nil {
 			closeDBs()
 			return nil, nil, fmt.Errorf("run doris migrations: %w", err)
@@ -751,6 +835,10 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 		doris.WithTenantIsolation(isolation),
 		doris.WithAutoProvision(autoProvision),
 		doris.WithReplicationNum(repNum),
+		doris.WithTenantBuckets(tenantBuckets),
+		doris.WithColocateGroup(colocateGroup),
+		doris.WithStorageVaultName(storageVault),
+		doris.WithGroupCommitIntervalMs(groupCommitIntervalMs),
 		doris.WithResourceLimits(limits),
 		doris.WithSessionGroupCommitConfigured(sessionGroupConfigured),
 	}
@@ -990,6 +1078,11 @@ func run(
 
 	if err := configureTerminologyClient(srv, cliOpts, logger, getenv); err != nil {
 		return err
+	}
+	if cleanupMatcher, err := configurePatientMatcher(srv, cliOpts, logger, getenv); err != nil {
+		return err
+	} else if cleanupMatcher != nil {
+		defer cleanupMatcher()
 	}
 
 	// Optional AutoMQ / Kafka CDC producer configuration

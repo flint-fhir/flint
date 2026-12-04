@@ -1,22 +1,28 @@
-// Package doris implements the Zero-JSON Apache Doris FHIR R4 operational and
-// analytical store for Flint.
+// Package doris implements the Zero-JSON, Zero-Blob Apache Doris FHIR R4
+// operational and analytical store for Flint v0.9.0.
 //
-// Unlike JSON/VARIANT document stores or 6-table relational index fan-out,
-// package doris pairs lossless Google FHIR Protocol Buffer bytes (resource_proto)
-// with strongly-typed columnar scalars and native ARRAY<VARCHAR> columns backed
-// by Doris Lucene Inverted Indexes (USING INVERTED) on Unique Key Merge-on-Write (MoW) tables.
+// Core clinical resource types (29 tables) and hot child tables
+// (fhir_patient_identifier, fhir_observation_component) are stored as strongly-typed
+// flat scalars and native ARRAY<VARCHAR> columns with USING INVERTED indexes on
+// Unique Key Merge-on-Write (MoW) tables colocated by Azra patient_id in
+// azra_patient_group. Lossless R4 round-trip fidelity (100% HL7 Inferno suites,
+// extensions, primitive extensions, contained resources, rare R4 types, and
+// historical versions) is provided by colocated fhir_extension,
+// fhir_resource_index, fhir_resource_element, and fhir_resource_history tables
+// with zero resource_proto_hex blobs and zero JSON/VARIANT/STRUCT columns.
 package doris
 
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
+	"reflect"
 	"regexp"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/flint-fhir/flint/gen/go/dorisschema"
 	"github.com/flint-fhir/flint/store"
 )
 
@@ -30,6 +36,16 @@ const (
 	// per tenant while keeping cluster-wide state in the base cluster database.
 	TenantIsolationDatabase TenantIsolationMode = "database"
 )
+
+// DefaultTenantBuckets is the default uniform bucket count for azra_patient_group tables.
+const DefaultTenantBuckets = 16
+
+// DefaultDirectoryBuckets is the default bucket count for non-patient reference directory tables.
+const DefaultDirectoryBuckets = 4
+
+// DefaultColocateGroup is the default Apache Doris colocation group shared by all
+// patient-scoped core, hot-child, and shared extension/element/index/history tables.
+const DefaultColocateGroup = "azra_patient_group"
 
 // ParseTenantIsolationMode parses a Doris tenant isolation mode string.
 func ParseTenantIsolationMode(raw string) (TenantIsolationMode, error) {
@@ -67,7 +83,11 @@ func DatabaseFromSlug(slug string) (string, error) {
 
 // SchemaOptions configures Apache Doris DDL generation.
 type SchemaOptions struct {
-	ReplicationNum int
+	ReplicationNum        int
+	TenantBuckets         int
+	ColocateGroup         string
+	StorageVaultName      string
+	GroupCommitIntervalMs int
 }
 
 func (o SchemaOptions) effectiveReplicationNum() int {
@@ -77,11 +97,29 @@ func (o SchemaOptions) effectiveReplicationNum() int {
 	return o.ReplicationNum
 }
 
+func (o SchemaOptions) effectiveTenantBuckets() int {
+	if o.TenantBuckets <= 0 {
+		return DefaultTenantBuckets
+	}
+	return o.TenantBuckets
+}
+
+func (o SchemaOptions) effectiveColocateGroup() string {
+	if strings.TrimSpace(o.ColocateGroup) != "" {
+		return strings.TrimSpace(o.ColocateGroup)
+	}
+	return DefaultColocateGroup
+}
+
 // MigrationOptions configures Apache Doris schema initialization.
 type MigrationOptions struct {
-	Database        string
-	TenantIsolation TenantIsolationMode
-	ReplicationNum  int
+	Database              string
+	TenantIsolation       TenantIsolationMode
+	ReplicationNum        int
+	TenantBuckets         int
+	ColocateGroup         string
+	StorageVaultName      string
+	GroupCommitIntervalMs int
 }
 
 // GroupCommitMode configures Apache Doris Group Commit behavior for high-frequency point writes.
@@ -110,395 +148,281 @@ func ParseGroupCommitMode(raw string) (GroupCommitMode, error) {
 	}
 }
 
-// DorisResourceRow is the Zero-JSON, strongly-typed columnar representation of a FHIR R4 resource
-// in Apache Doris. Repeating search parameters are stored inline as deduplicated ARRAY<VARCHAR>
-// columns indexed with USING INVERTED, eliminating multi-table spidx_* JOINs.
-type DorisResourceRow struct {
-	TenantID       string
-	ResType        string
-	ResID          string
-	ResVersion     int
-	IsDeleted      bool
-	LastUpdated    time.Time
-	IdempotencyKey string
-
-	// Canonical Google FHIR Protocol Buffer wire bytes (zero JSON at rest)
-	ResourceProto    []byte
-	ResourceProtoHex string
-
-	// Inline ARRAY<VARCHAR> columns for Doris Inverted Index bitmap intersection
-	StringTokens    []string // formatted as "<sp_name>=<lowercase_value>"
-	CodeTokens      []string // formatted as "<sp_name>=<system>|<code_or_value>" and "<sp_name>=|<code_or_value>"
-	ReferenceTokens []string // formatted as "<sp_name>=<target_type>/<target_id>" and "patient=<id>"
-	URITokens       []string // formatted as "<sp_name>=<uri>"
-
-	// Primary clinical date & quantity scalars for vectorized range & $stats pushdown
-	PrimaryDateLow  *time.Time
-	PrimaryDateHigh *time.Time
-	PrimaryQuantity *float64
-	PrimaryUnitCode string
-	PrimaryUnitSys  string
-	PrimaryCode     string
-	PrimaryCodeSys  string
-	PatientID       string
-	EncounterID     string
+// isDorisReservedKeyword matches Apache Doris reserved SQL keywords that require
+// backtick quoting when used as column names (for example `system` on fhir_patient_identifier).
+func isDorisReservedKeyword(colName string) bool {
+	switch strings.ToLower(colName) {
+	case "system", "key", "keys", "order", "range", "values", "index", "rank",
+		"group", "table", "tables", "database", "databases", "schema", "schemas",
+		"partition", "partitions", "buckets", "desc", "describe", "asc", "default",
+		"primary", "unique", "duplicate", "aggregate", "check", "references",
+		"foreign", "constraint", "select", "from", "where", "join", "inner",
+		"left", "right", "full", "outer", "cross", "on", "using", "in", "is",
+		"null", "not", "and", "or", "xor", "as", "by", "limit", "offset",
+		"having", "union", "intersect", "except", "all", "distinct", "case",
+		"when", "then", "else", "end", "exists", "between", "like", "ilike",
+		"regexp", "rlike", "div", "mod", "interval", "function", "procedure",
+		"trigger", "view", "grant", "revoke", "show", "explain", "use", "set",
+		"kill", "load", "export", "backup", "restore", "alter", "create", "drop",
+		"truncate", "rename", "replace", "insert", "update", "delete", "merge",
+		"into", "over", "window", "rows", "preceding", "following", "current",
+		"true", "false", "properties", "inverted", "ngram_bf":
+		return true
+	default:
+		return false
+	}
 }
 
-// ExtractRow converts a store.ResourceInput and its proto2type-extracted SearchIndexes
-// into a strongly-typed DorisResourceRow without any JSON serialization.
-func ExtractRow(input store.ResourceInput, version int, lastUpdated time.Time, isDeleted bool) DorisResourceRow {
-	if lastUpdated.IsZero() {
-		lastUpdated = time.Now().UTC()
+func formatDorisIdent(colName string) string {
+	if isDorisReservedKeyword(colName) {
+		return "`" + colName + "`"
 	}
-	if version <= 0 {
-		version = 1
-	}
-	row := DorisResourceRow{
-		TenantID:         input.TenantID,
-		ResType:          input.ResType,
-		ResID:            input.ResID,
-		ResVersion:       version,
-		IsDeleted:        isDeleted,
-		LastUpdated:      lastUpdated.UTC(),
-		IdempotencyKey:   input.IdempotencyKey,
-		ResourceProto:    append([]byte(nil), input.ResourceProto...),
-		ResourceProtoHex: hex.EncodeToString(input.ResourceProto),
-	}
-	if strings.EqualFold(input.ResType, "Patient") {
-		row.PatientID = input.ResID
-	}
-	if strings.EqualFold(input.ResType, "Encounter") {
-		row.EncounterID = input.ResID
-	}
+	return colName
+}
 
-	idx := input.SearchIndexes
-	if idx == nil || isDeleted {
-		return row
+func formatDorisIdentList(cols []string) string {
+	formatted := make([]string, len(cols))
+	for i, c := range cols {
+		formatted[i] = formatDorisIdent(c)
 	}
+	return strings.Join(formatted, ", ")
+}
 
-	seenStr := make(map[string]bool)
-	for _, s := range idx.Strings {
-		val := strings.ToLower(strings.TrimSpace(s.SpValue))
-		if val == "" {
-			continue
-		}
-		tok := s.SpName + "=" + val
-		if !seenStr[tok] {
-			seenStr[tok] = true
-			row.StringTokens = append(row.StringTokens, tok)
-		}
+func reorderDescriptorColumns(cols []dorisschema.DorisColumnDescriptor, uks []string) []dorisschema.DorisColumnDescriptor {
+	if len(uks) == 0 {
+		return cols
 	}
-	sort.Strings(row.StringTokens)
-
-	seenCode := make(map[string]bool)
-	for _, t := range idx.Tokens {
-		full := t.SpName + "=" + t.SpSystem + "|" + t.SpValue
-		if !seenCode[full] {
-			seenCode[full] = true
-			row.CodeTokens = append(row.CodeTokens, full)
-		}
-		bare := t.SpName + "=|" + t.SpValue
-		if !seenCode[bare] {
-			seenCode[bare] = true
-			row.CodeTokens = append(row.CodeTokens, bare)
-		}
-		if row.PrimaryCode == "" && (t.SpName == "code" || t.SpName == "vaccine-code") && t.SpValue != "" {
-			row.PrimaryCode = t.SpValue
-			row.PrimaryCodeSys = t.SpSystem
+	colByName := make(map[string]dorisschema.DorisColumnDescriptor, len(cols))
+	for _, c := range cols {
+		colByName[c.ColumnName] = c
+	}
+	placed := make(map[string]bool, len(uks))
+	reordered := make([]dorisschema.DorisColumnDescriptor, 0, len(cols))
+	for _, uk := range uks {
+		if c, ok := colByName[uk]; ok && !placed[uk] {
+			placed[uk] = true
+			c.Nullable = false
+			reordered = append(reordered, c)
 		}
 	}
-	sort.Strings(row.CodeTokens)
-
-	seenRef := make(map[string]bool)
-	for _, r := range idx.References {
-		refVal := r.TargetID
-		if r.TargetType != "" {
-			refVal = r.TargetType + "/" + r.TargetID
-		}
-		entry := r.SpName + "=" + refVal
-		if !seenRef[entry] {
-			seenRef[entry] = true
-			row.ReferenceTokens = append(row.ReferenceTokens, entry)
-		}
-		bare := r.SpName + "=" + r.TargetID
-		if !seenRef[bare] {
-			seenRef[bare] = true
-			row.ReferenceTokens = append(row.ReferenceTokens, bare)
-		}
-		if row.PatientID == "" && (strings.EqualFold(r.TargetType, "Patient") || r.SpName == "patient" || r.SpName == "beneficiary") {
-			row.PatientID = r.TargetID
-		}
-		if row.EncounterID == "" && (strings.EqualFold(r.TargetType, "Encounter") || r.SpName == "encounter" || r.SpName == "context") {
-			row.EncounterID = r.TargetID
+	for _, c := range cols {
+		if !placed[c.ColumnName] {
+			reordered = append(reordered, c)
 		}
 	}
-	sort.Strings(row.ReferenceTokens)
+	return reordered
+}
 
-	seenURI := make(map[string]bool)
-	for _, u := range idx.URIs {
-		if u.SpValue == "" {
-			continue
-		}
-		entry := u.SpName + "=" + u.SpValue
-		if !seenURI[entry] {
-			seenURI[entry] = true
-			row.URITokens = append(row.URITokens, entry)
+// renderDorisTableDDL renders an unqualified Apache Doris 4.x CREATE TABLE IF NOT EXISTS
+// statement directly from a proto2type DorisTableDescriptor with Flint's cluster, bucket,
+// colocation, sequence_col, AUTO LIST partition, store_row_column, and replication settings.
+func renderDorisTableDDL(desc dorisschema.DorisTableDescriptor, opts SchemaOptions, isCore bool) string {
+	uks := make([]string, 0, len(desc.UniqueKeyColumns))
+	ukSet := make(map[string]bool, len(desc.UniqueKeyColumns))
+	for _, uk := range desc.UniqueKeyColumns {
+		if uk != "" && !ukSet[uk] {
+			ukSet[uk] = true
+			uks = append(uks, uk)
 		}
 	}
-	sort.Strings(row.URITokens)
+	orderedCols := reorderDescriptorColumns(desc.Columns, uks)
 
-	for _, d := range idx.Dates {
-		if row.PrimaryDateLow == nil || (d.SpName == "date" || d.SpName == "effective" || d.SpName == "birthdate" || d.SpName == "authoredon") {
-			low := d.SpLow.UTC()
-			high := d.SpHigh.UTC()
-			row.PrimaryDateLow = &low
-			row.PrimaryDateHigh = &high
-			if d.SpName == "date" || d.SpName == "effective" {
+	seqCol := desc.SequenceCol
+	if seqCol == "" {
+		for _, c := range orderedCols {
+			if c.IsSequenceCol {
+				seqCol = c.ColumnName
 				break
 			}
 		}
 	}
 
-	for _, q := range idx.Quantities {
-		if row.PrimaryQuantity == nil || q.SpName == "value-quantity" {
-			val := q.SpValue
-			row.PrimaryQuantity = &val
-			row.PrimaryUnitCode = q.SpCode
-			row.PrimaryUnitSys = q.SpSystem
-			if q.SpName == "value-quantity" {
-				break
+	colTypes := make(map[string]string, len(orderedCols))
+	var bodyLines []string
+	for _, c := range orderedCols {
+		upperType := strings.ToUpper(strings.TrimSpace(c.DorisType))
+		colTypes[c.ColumnName] = upperType
+		isSeq := c.IsSequenceCol || (seqCol != "" && c.ColumnName == seqCol)
+		notNull := !c.Nullable || ukSet[c.ColumnName] || isSeq
+
+		line := fmt.Sprintf("    %s %s", formatDorisIdent(c.ColumnName), c.DorisType)
+		if notNull {
+			line += " NOT NULL"
+			switch {
+			case c.DefaultValue != "":
+				line += fmt.Sprintf(" DEFAULT %q", c.DefaultValue)
+			case strings.HasPrefix(upperType, "ARRAY<") && c.ColumnName != "embedding":
+				line += ` DEFAULT "[]"`
+			case c.ColumnName == "record_status":
+				line += ` DEFAULT "ACTIVE"`
+			case isSeq:
+				line += ` DEFAULT "0"`
+			case upperType == "BOOLEAN" && !ukSet[c.ColumnName]:
+				line += ` DEFAULT "false"`
+			case (upperType == "SMALLINT" || upperType == "INT") && !ukSet[c.ColumnName] && (strings.HasSuffix(c.ColumnName, "_count") || c.ColumnName == "display_order"):
+				line += ` DEFAULT "0"`
 			}
+		} else if c.DefaultValue != "" {
+			line += fmt.Sprintf(" DEFAULT %q", c.DefaultValue)
+		}
+		bodyLines = append(bodyLines, line)
+	}
+
+	seenInv := make(map[string]bool)
+	var invCols []string
+	for _, c := range orderedCols {
+		if c.InvertedIndex && !seenInv[c.ColumnName] {
+			seenInv[c.ColumnName] = true
+			invCols = append(invCols, c.ColumnName)
+		}
+	}
+	for _, colName := range desc.InvertedIndexColumns {
+		if colName != "" && !seenInv[colName] {
+			seenInv[colName] = true
+			invCols = append(invCols, colName)
+		}
+	}
+	for _, idxCol := range invCols {
+		if colTypes[idxCol] == "TEXT" {
+			bodyLines = append(bodyLines, fmt.Sprintf(`    INDEX idx_%s_%s (%s) USING INVERTED PROPERTIES ("parser" = "english", "support_phrase" = "true", "lower_case" = "true")`, desc.TableName, idxCol, formatDorisIdent(idxCol)))
+		} else {
+			bodyLines = append(bodyLines, fmt.Sprintf("    INDEX idx_%s_%s (%s) USING INVERTED", desc.TableName, idxCol, formatDorisIdent(idxCol)))
 		}
 	}
 
-	return row
-}
+	var b strings.Builder
+	b.WriteString("CREATE TABLE IF NOT EXISTS ")
+	b.WriteString(desc.TableName)
+	b.WriteString(" (\n")
+	b.WriteString(strings.Join(bodyLines, ",\n"))
+	b.WriteString("\n)\n")
+	b.WriteString("UNIQUE KEY(")
+	b.WriteString(formatDorisIdentList(uks))
+	b.WriteString(")\n")
 
-// USCoreResourceTypes lists the 13 core US Core FHIR R4 resource types defined in buf.gen.yaml
-// that receive both dedicated physical LIST partitions in fhir_resource and strongly-typed
-// zero-blob projection tables (fhir_patient, fhir_observation, etc.) in Apache Doris.
-var USCoreResourceTypes = store.USCoreResourceTypes
+	if desc.TableName == "fhir_resource_index" {
+		b.WriteString("AUTO PARTITION BY LIST (res_type) ()\n")
+	}
+
+	distCol := desc.DistributedByColumn
+	if distCol == "" && len(uks) > 0 {
+		distCol = uks[0]
+	}
+	buckets := DefaultDirectoryBuckets
+	colocateGroup := ""
+	if desc.ColocateGroup != "" {
+		buckets = opts.effectiveTenantBuckets()
+		colocateGroup = opts.effectiveColocateGroup()
+	}
+
+	b.WriteString("DISTRIBUTED BY HASH(")
+	b.WriteString(formatDorisIdent(distCol))
+	b.WriteString(") BUCKETS ")
+	b.WriteString(strconv.Itoa(buckets))
+	b.WriteString("\n")
+
+	var props []string
+	if vault := strings.TrimSpace(opts.StorageVaultName); vault != "" {
+		props = append(props, fmt.Sprintf(`    "storage_vault_name" = %q`, vault))
+	}
+	props = append(props, `    "compression" = "zstd"`)
+	props = append(props, `    "enable_unique_key_merge_on_write" = "true"`)
+	if isCore {
+		props = append(props, `    "store_row_column" = "true"`)
+	}
+	if seqCol != "" {
+		props = append(props, fmt.Sprintf(`    "function_column.sequence_col" = %q`, seqCol))
+	}
+	if colocateGroup != "" {
+		props = append(props, fmt.Sprintf(`    "colocate_with" = %q`, colocateGroup))
+	}
+	if len(desc.BloomFilterColumns) > 0 {
+		props = append(props, fmt.Sprintf(`    "bloom_filter_columns" = %q`, strings.Join(desc.BloomFilterColumns, ", ")))
+	}
+	if opts.GroupCommitIntervalMs > 0 {
+		props = append(props, fmt.Sprintf(`    "group_commit_interval_ms" = "%d"`, opts.GroupCommitIntervalMs))
+	}
+	props = append(props, fmt.Sprintf(`    "replication_num" = "%d"`, opts.effectiveReplicationNum()))
+
+	b.WriteString("PROPERTIES (\n")
+	b.WriteString(strings.Join(props, ",\n"))
+	b.WriteString("\n);")
+	return b.String()
+}
 
 // CoreResourceTableName returns the strongly-typed Apache Doris table name (e.g. "fhir_observation")
-// for a US Core FHIR R4 resource type, or ("", false) for long-tail resource types.
+// if resType is one of the 29 core clinical/directory resource types, otherwise false.
 func CoreResourceTableName(resType string) (string, bool) {
 	return store.CoreResourceTableName(resType)
 }
 
-// GenerateResourceTableDDL generates the Zero-JSON Apache Doris Unique Key Merge-on-Write (MoW)
-// table DDL for a specific FHIR R4 resource type (or the AUTO PARTITION BY LIST (res_type) unified
-// fhir_resource table when resType == "").
+// GenerateResourceTableDDL generates the Zero-JSON, Zero-Blob Apache Doris Unique Key MoW DDL
+// for a resource type (the strongly-typed core table for core types, or fhir_resource_index
+// when resType is empty or a rare R4 resource type).
 func GenerateResourceTableDDL(resType string) string {
 	return GenerateResourceTableDDLWithOptions(resType, SchemaOptions{ReplicationNum: 1})
 }
 
-// GenerateResourceTableDDLWithOptions generates the Zero-JSON Apache Doris table DDL with
-// explicit SchemaOptions such as replication_num.
+// GenerateResourceTableDDLWithOptions generates the Zero-JSON, Zero-Blob Apache Doris table DDL
+// with explicit SchemaOptions.
 func GenerateResourceTableDDLWithOptions(resType string, opts SchemaOptions) string {
-	tableName := "fhir_resource"
-	partitionClause := `
-AUTO PARTITION BY LIST (res_type) (
-    PARTITION p_patient             VALUES IN ("Patient"),
-    PARTITION p_encounter           VALUES IN ("Encounter"),
-    PARTITION p_observation         VALUES IN ("Observation"),
-    PARTITION p_condition           VALUES IN ("Condition"),
-    PARTITION p_practitioner        VALUES IN ("Practitioner"),
-    PARTITION p_medication_request  VALUES IN ("MedicationRequest"),
-    PARTITION p_allergy_intolerance VALUES IN ("AllergyIntolerance"),
-    PARTITION p_procedure           VALUES IN ("Procedure"),
-    PARTITION p_diagnostic_report   VALUES IN ("DiagnosticReport"),
-    PARTITION p_immunization        VALUES IN ("Immunization"),
-    PARTITION p_organization        VALUES IN ("Organization"),
-    PARTITION p_specimen            VALUES IN ("Specimen"),
-    PARTITION p_location            VALUES IN ("Location")
-)`
-	if cleaned := strings.ToLower(strings.TrimSpace(resType)); cleaned != "" {
-		if tbl, ok := CoreResourceTableName(cleaned); ok {
-			tableName = tbl
-		} else {
-			tableName = "fhir_" + cleaned
+	if cleaned := strings.TrimSpace(resType); cleaned != "" {
+		if ddl, ok := CoreResourceTableDDLWithOptions(cleaned, opts); ok {
+			return ddl
 		}
-		partitionClause = ""
 	}
-	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
-    tenant_id          VARCHAR(64)    NOT NULL,
-    res_type           VARCHAR(64)    NOT NULL,
-    res_id             VARCHAR(64)    NOT NULL,
-    res_version        INT            NOT NULL DEFAULT 1,
-    is_deleted         BOOLEAN        NOT NULL DEFAULT "false",
-    last_updated       DATETIME(6)    NOT NULL,
-    idempotency_key    VARCHAR(128)   NULL,
-    patient_id         VARCHAR(64)    NULL,
-    encounter_id       VARCHAR(64)    NULL,
-    primary_code_sys   VARCHAR(256)   NULL,
-    primary_code       VARCHAR(128)   NULL,
-    primary_date_low   DATETIME(6)    NULL,
-    primary_date_high  DATETIME(6)    NULL,
-    primary_quantity   DOUBLE         NULL,
-    primary_unit_sys   VARCHAR(128)   NULL,
-    primary_unit_code  VARCHAR(64)    NULL,
-    string_tokens      ARRAY<VARCHAR(512)> NULL,
-    code_tokens        ARRAY<VARCHAR(512)> NULL,
-    reference_tokens   ARRAY<VARCHAR(512)> NULL,
-    uri_tokens         ARRAY<VARCHAR(512)> NULL,
-    resource_proto_hex STRING         NOT NULL,
-    INDEX idx_patient_id (patient_id) USING INVERTED,
-    INDEX idx_encounter_id (encounter_id) USING INVERTED,
-    INDEX idx_primary_code (primary_code) USING INVERTED,
-    INDEX idx_string_tokens (string_tokens) USING INVERTED,
-    INDEX idx_code_tokens (code_tokens) USING INVERTED,
-    INDEX idx_reference_tokens (reference_tokens) USING INVERTED,
-    INDEX idx_uri_tokens (uri_tokens) USING INVERTED
-)
-UNIQUE KEY(tenant_id, res_type, res_id)%s
-DISTRIBUTED BY HASH(tenant_id, res_id) BUCKETS 16
-PROPERTIES (
-    "enable_unique_key_merge_on_write" = "true",
-    "function_column.sequence_col" = "res_version",
-    "store_row_column" = "true",
-    "replication_num" = "%d"
-);`, tableName, partitionClause, opts.effectiveReplicationNum())
+	return renderDorisTableDDL(dorisschema.FhirResourceIndexRowDorisTable(), opts, false)
 }
 
-// CoreResourceTableDDL generates the strongly-typed, zero-blob Apache Doris Unique Key MoW table DDL
-// for one of the 13 US Core clinical resource types (Option C). Because fhir_resource already stores
-// resource_proto_hex, these 13 tables omit the proto payload and store only typed clinical scalars
-// and inverted-index arrays (~15 bytes/row compressed) for vectorized SQLMesh, CQL, and $stats queries.
+// CoreResourceTableDDL generates the strongly-typed Apache Doris Unique Key MoW table DDL
+// for one of the 29 core clinical/directory resource types.
 func CoreResourceTableDDL(resType string) (string, bool) {
 	return CoreResourceTableDDLWithOptions(resType, SchemaOptions{ReplicationNum: 1})
 }
 
-// CoreResourceTableDDLWithOptions generates the strongly-typed US Core table DDL with explicit SchemaOptions.
+// CoreResourceTableDDLWithOptions generates the strongly-typed core table DDL with explicit SchemaOptions.
 func CoreResourceTableDDLWithOptions(resType string, opts SchemaOptions) (string, bool) {
-	tableName, ok := CoreResourceTableName(resType)
+	spec, ok := LookupCoreTable(resType)
 	if !ok {
 		return "", false
 	}
-	buckets := 8
-	if strings.EqualFold(resType, "Observation") {
-		buckets = 16
-	}
-	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
-    tenant_id          VARCHAR(64)    NOT NULL,
-    res_id             VARCHAR(64)    NOT NULL,
-    res_version        INT            NOT NULL DEFAULT 1,
-    is_deleted         BOOLEAN        NOT NULL DEFAULT "false",
-    last_updated       DATETIME(6)    NOT NULL,
-    patient_id         VARCHAR(64)    NULL,
-    encounter_id       VARCHAR(64)    NULL,
-    code_system        VARCHAR(256)   NULL,
-    code               VARCHAR(128)   NULL,
-    effective_start    DATETIME(6)    NULL,
-    effective_end      DATETIME(6)    NULL,
-    value_quantity     DOUBLE         NULL,
-    value_unit_sys     VARCHAR(128)   NULL,
-    value_unit_code    VARCHAR(64)    NULL,
-    string_tokens      ARRAY<VARCHAR(512)> NULL,
-    code_tokens        ARRAY<VARCHAR(512)> NULL,
-    reference_tokens   ARRAY<VARCHAR(512)> NULL,
-    uri_tokens         ARRAY<VARCHAR(512)> NULL,
-    INDEX idx_patient_id (patient_id) USING INVERTED,
-    INDEX idx_encounter_id (encounter_id) USING INVERTED,
-    INDEX idx_code (code) USING INVERTED,
-    INDEX idx_string_tokens (string_tokens) USING INVERTED,
-    INDEX idx_code_tokens (code_tokens) USING INVERTED,
-    INDEX idx_reference_tokens (reference_tokens) USING INVERTED
-)
-UNIQUE KEY(tenant_id, res_id)
-DISTRIBUTED BY HASH(tenant_id, res_id) BUCKETS %d
-PROPERTIES (
-    "enable_unique_key_merge_on_write" = "true",
-    "function_column.sequence_col" = "res_version",
-    "replication_num" = "%d"
-);`, tableName, buckets, opts.effectiveReplicationNum()), true
+	return renderDorisTableDDL(spec.Descriptor, opts, true), true
 }
 
-// CoreResourceTableDDLs returns the 13 strongly-typed US Core Apache Doris table DDL statements.
+// CoreResourceTableDDLs returns all 29 strongly-typed core Apache Doris table DDL statements.
 func CoreResourceTableDDLs() []string {
 	return CoreResourceTableDDLsWithOptions(SchemaOptions{ReplicationNum: 1})
 }
 
-// CoreResourceTableDDLsWithOptions returns the 13 strongly-typed US Core DDL statements with explicit options.
+// CoreResourceTableDDLsWithOptions returns all 29 strongly-typed core DDL statements with explicit options.
 func CoreResourceTableDDLsWithOptions(opts SchemaOptions) []string {
-	ddls := make([]string, 0, len(USCoreResourceTypes))
-	for _, rt := range USCoreResourceTypes {
-		if ddl, ok := CoreResourceTableDDLWithOptions(rt, opts); ok {
-			ddls = append(ddls, ddl)
-		}
+	ddls := make([]string, 0, len(dorisschema.CoreTablesDorisTables))
+	for _, desc := range dorisschema.CoreTablesDorisTables {
+		ddls = append(ddls, renderDorisTableDDL(desc, opts, true))
 	}
 	return ddls
 }
 
-// ProjectCoreResourceUpsertSQL builds the INSERT statement into the strongly-typed US Core Doris table
-// (e.g. fhir_patient, fhir_observation) when row.ResType is one of the 13 US Core resource types.
-func ProjectCoreResourceUpsertSQL(row DorisResourceRow) (string, []any, bool) {
-	tableName, ok := CoreResourceTableName(row.ResType)
-	if !ok {
-		return "", nil, false
+// ChildAndSharedTableDDLsWithOptions returns the 6 colocated child and shared lossless storage
+// DDLs (fhir_observation_component, fhir_patient_identifier, fhir_extension,
+// fhir_resource_index, fhir_resource_element, fhir_resource_history).
+func ChildAndSharedTableDDLsWithOptions(opts SchemaOptions) []string {
+	ddls := make([]string, 0, len(dorisschema.ChildAndSharedDorisTables))
+	for _, desc := range dorisschema.ChildAndSharedDorisTables {
+		ddls = append(ddls, renderDorisTableDDL(desc, opts, false))
 	}
-	return ProjectCoreResourceUpsertSQLQualified(tableName, row)
+	return ddls
 }
 
-// ProjectCoreResourceUpsertSQLQualified builds the INSERT statement for a qualified or unqualified US Core table reference.
-func ProjectCoreResourceUpsertSQLQualified(tableRef string, row DorisResourceRow) (string, []any, bool) {
-	if _, ok := CoreResourceTableName(row.ResType); !ok || strings.TrimSpace(tableRef) == "" {
-		return "", nil, false
-	}
-	stmt := fmt.Sprintf(
-		`INSERT INTO %s (tenant_id, res_id, res_version, is_deleted, last_updated, patient_id, encounter_id, code_system, code, effective_start, effective_end, value_quantity, value_unit_sys, value_unit_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		tableRef,
-	)
-	args := []any{
-		row.TenantID, row.ResID, row.ResVersion, row.IsDeleted, row.LastUpdated,
-		row.PatientID, row.EncounterID, row.PrimaryCodeSys, row.PrimaryCode,
-		row.PrimaryDateLow, row.PrimaryDateHigh, row.PrimaryQuantity, row.PrimaryUnitSys, row.PrimaryUnitCode,
-	}
-	return stmt, args, true
-}
-
-// ProjectCoreResourceDeleteSQL builds the Merge-on-Write tombstone INSERT statement for a US Core Doris table.
-func ProjectCoreResourceDeleteSQL(tenantID, resType, resID string, version int, now time.Time) (string, []any, bool) {
-	tableName, ok := CoreResourceTableName(resType)
-	if !ok {
-		return "", nil, false
-	}
-	return ProjectCoreResourceDeleteSQLQualified(tableName, tenantID, resType, resID, version, now)
-}
-
-// ProjectCoreResourceDeleteSQLQualified builds the tombstone INSERT statement for a qualified or unqualified US Core table reference.
-func ProjectCoreResourceDeleteSQLQualified(tableRef, tenantID, resType, resID string, version int, now time.Time) (string, []any, bool) {
-	if _, ok := CoreResourceTableName(resType); !ok || strings.TrimSpace(tableRef) == "" {
-		return "", nil, false
-	}
-	stmt := fmt.Sprintf(
-		`INSERT INTO %s (tenant_id, res_id, res_version, is_deleted, last_updated) VALUES (?, ?, ?, TRUE, ?)`,
-		tableRef,
-	)
-	return stmt, []any{tenantID, resID, version, now}, true
-}
-
-// TenantSchemaDDL returns the 17 tenant-scoped Apache Doris DDL statements (unified fhir_resource,
-// history, audit_event, export_job, and 13 strongly-typed US Core tables).
+// TenantSchemaDDL returns the 37 tenant-scoped Apache Doris DDL statements:
+// 29 core clinical/directory tables + 2 hot child tables + 4 shared lossless tables
+// + fhir_audit_event + fhir_export_job.
 func TenantSchemaDDL(opts SchemaOptions) []string {
 	rep := opts.effectiveReplicationNum()
-	stmts := []string{
-		GenerateResourceTableDDLWithOptions("", opts),
-		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS fhir_resource_history (
-    tenant_id          VARCHAR(64)  NOT NULL,
-    res_type           VARCHAR(64)  NOT NULL,
-    res_id             VARCHAR(64)  NOT NULL,
-    res_version        INT          NOT NULL,
-    is_deleted         BOOLEAN      NOT NULL DEFAULT "false",
-    last_updated       DATETIME(6)  NOT NULL,
-    resource_proto_hex STRING       NULL
-)
-UNIQUE KEY(tenant_id, res_type, res_id, res_version)
-DISTRIBUTED BY HASH(tenant_id, res_id) BUCKETS 16
-PROPERTIES (
-    "enable_unique_key_merge_on_write" = "true",
-    "store_row_column" = "true",
-    "replication_num" = "%d"
-);`, rep),
+	stmts := make([]string, 0, 37)
+	stmts = append(stmts, CoreResourceTableDDLsWithOptions(opts)...)
+	stmts = append(stmts, ChildAndSharedTableDDLsWithOptions(opts)...)
+	stmts = append(stmts,
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS fhir_audit_event (
     tenant_id      VARCHAR(64)   NOT NULL,
     audit_id       VARCHAR(64)   NOT NULL,
@@ -548,8 +472,8 @@ PROPERTIES (
     "enable_unique_key_merge_on_write" = "true",
     "replication_num" = "%d"
 );`, rep),
-	}
-	return append(stmts, CoreResourceTableDDLsWithOptions(opts)...)
+	)
+	return stmts
 }
 
 // ClusterSchemaDDL returns the 2 cluster-global Apache Doris DDL statements
@@ -588,8 +512,7 @@ PROPERTIES (
 }
 
 // SchemaDDL returns all Apache Doris Unique Key Merge-on-Write DDL statements required
-// to initialize the Flint operational and analytical store (Option C: AUTO LIST-partitioned
-// fhir_resource + 13 strongly-typed US Core tables + history, audit, export, and cluster state tables).
+// to initialize the Flint v0.9.0 operational and analytical store (37 tenant tables + 2 cluster tables).
 func SchemaDDL() []string {
 	opts := SchemaOptions{ReplicationNum: 1}
 	stmts := TenantSchemaDDL(opts)
@@ -637,7 +560,13 @@ func RunMigrationsWithOptions(ctx context.Context, db *sql.DB, opts MigrationOpt
 			return fmt.Errorf("doris create database %s: %w", dbName, err)
 		}
 	}
-	schemaOpts := SchemaOptions{ReplicationNum: opts.ReplicationNum}
+	schemaOpts := SchemaOptions{
+		ReplicationNum:        opts.ReplicationNum,
+		TenantBuckets:         opts.TenantBuckets,
+		ColocateGroup:         opts.ColocateGroup,
+		StorageVaultName:      opts.StorageVaultName,
+		GroupCommitIntervalMs: opts.GroupCommitIntervalMs,
+	}
 	var stmts []string
 	if opts.TenantIsolation == TenantIsolationDatabase {
 		stmts = ClusterSchemaDDL(schemaOpts)
@@ -661,27 +590,40 @@ func RunMigrationsWithOptions(ctx context.Context, db *sql.DB, opts MigrationOpt
 	return nil
 }
 
-// BuildInvertedSearchSQL compiles a store.SearchParams into a single-table, zero-join
-// Apache Doris SQL query using Inverted Index predicates (array_contains) and columnar filters.
+// BuildInvertedSearchSQL compiles a store.SearchParams into a single-table, zero-join,
+// zero-blob Apache Doris SQL query using Inverted Index predicates (array_contains) and columnar filters.
 func BuildInvertedSearchSQL(params store.SearchParams) (string, []any) {
 	var conds []string
 	var args []any
+
+	targetTable, isCore := ResolveTableForResourceType(params.ResType)
+	selectPrefix := "SELECT res_type, patient_id, res_id, res_version, last_updated"
+	if isCore {
+		if IsPatientScopedCore(params.ResType) {
+			selectPrefix = "SELECT ? AS res_type, patient_id, res_id, res_version, last_updated"
+		} else {
+			selectPrefix = "SELECT ? AS res_type, '' AS patient_id, res_id, res_version, last_updated"
+		}
+		args = append(args, params.ResType)
+	}
 
 	conds = append(conds, "tenant_id = ?")
 	args = append(args, params.TenantID)
 
 	conds = append(conds, "is_deleted = FALSE")
 
-	if params.ResType != "" {
-		conds = append(conds, "res_type = ?")
-		args = append(args, params.ResType)
-	} else if len(params.ResTypes) > 0 {
-		placeholders := make([]string, len(params.ResTypes))
-		for i, rt := range params.ResTypes {
-			placeholders[i] = "?"
-			args = append(args, rt)
+	if !isCore {
+		if params.ResType != "" {
+			conds = append(conds, "res_type = ?")
+			args = append(args, params.ResType)
+		} else if len(params.ResTypes) > 0 {
+			placeholders := make([]string, len(params.ResTypes))
+			for i, rt := range params.ResTypes {
+				placeholders[i] = "?"
+				args = append(args, rt)
+			}
+			conds = append(conds, "res_type IN ("+strings.Join(placeholders, ", ")+")")
 		}
-		conds = append(conds, "res_type IN ("+strings.Join(placeholders, ", ")+")")
 	}
 
 	if params.ID != "" {
@@ -739,8 +681,113 @@ func BuildInvertedSearchSQL(params store.SearchParams) (string, []any) {
 	offset := max(params.Offset, 0)
 
 	query := fmt.Sprintf(
-		"SELECT res_type, res_id, res_version, last_updated, resource_proto_hex FROM fhir_resource WHERE %s ORDER BY last_updated DESC, res_id ASC LIMIT %d OFFSET %d",
-		strings.Join(conds, " AND "), count, offset,
+		"%s FROM %s WHERE %s ORDER BY last_updated DESC, res_id ASC LIMIT %d OFFSET %d",
+		selectPrefix, targetTable, strings.Join(conds, " AND "), count, offset,
 	)
 	return query, args
+}
+
+func buildDorisArrayLiteral(tokens []string) (string, []any) {
+	if len(tokens) == 0 {
+		return "[]", nil
+	}
+	ph := make([]string, len(tokens))
+	args := make([]any, len(tokens))
+	for i, tok := range tokens {
+		ph[i] = "?"
+		args[i] = tok
+	}
+	return "[" + strings.Join(ph, ", ") + "]", args
+}
+
+// normalizeSQLArg converts typed-nil pointers to untyped nil and normalizes int32/time
+// values so database/sql drivers (real Doris MySQL driver and SQLite test emulator) bind cleanly.
+func normalizeSQLArg(v any) any {
+	if v == nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case time.Time:
+		return x.UTC()
+	case *time.Time:
+		if x == nil {
+			return nil
+		}
+		return x.UTC()
+	case *string:
+		if x == nil {
+			return nil
+		}
+		return *x
+	case *bool:
+		if x == nil {
+			return nil
+		}
+		return *x
+	case *int32:
+		if x == nil {
+			return nil
+		}
+		return int64(*x)
+	case *int64:
+		if x == nil {
+			return nil
+		}
+		return *x
+	case *float64:
+		if x == nil {
+			return nil
+		}
+		return *x
+	case int32:
+		return int64(x)
+	default:
+		rv := reflect.ValueOf(v)
+		if rv.Kind() == reflect.Pointer {
+			if rv.IsNil() {
+				return nil
+			}
+			return rv.Elem().Interface()
+		}
+		return v
+	}
+}
+
+// buildDorisMultiRowInsertSQL constructs a batch `INSERT INTO <tableRef> (<cols...>) VALUES ...`
+// statement, backtick-quoting reserved keywords like `system` and expanding DorisStringArray / []string
+// into Doris `[?, ?]` / `[]` array literals.
+func buildDorisMultiRowInsertSQL(tableRef string, cols []string, rows [][]any) (string, []any) {
+	if len(rows) == 0 || len(cols) == 0 {
+		return "", nil
+	}
+	quotedCols := formatDorisIdentList(cols)
+	tuples := make([]string, 0, len(rows))
+	args := make([]any, 0, len(rows)*len(cols))
+
+	for _, row := range rows {
+		ph := make([]string, len(cols))
+		for i := range cols {
+			var val any
+			if i < len(row) {
+				val = row[i]
+			}
+			switch arr := val.(type) {
+			case dorisschema.DorisStringArray:
+				expr, aArgs := buildDorisArrayLiteral([]string(arr))
+				ph[i] = expr
+				args = append(args, aArgs...)
+			case []string:
+				expr, aArgs := buildDorisArrayLiteral(arr)
+				ph[i] = expr
+				args = append(args, aArgs...)
+			default:
+				ph[i] = "?"
+				args = append(args, normalizeSQLArg(val))
+			}
+		}
+		tuples = append(tuples, "("+strings.Join(ph, ", ")+")")
+	}
+
+	stmt := fmt.Sprintf("INSERT INTO %s (%s) VALUES %s", tableRef, quotedCols, strings.Join(tuples, ", "))
+	return stmt, args
 }

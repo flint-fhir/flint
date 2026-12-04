@@ -90,6 +90,8 @@ type Server struct {
 	refreshTokens              map[string]refreshTokenEntry
 	revokedTokens              map[string]time.Time
 	validator                  validation.Validator
+	matcherMu                  sync.RWMutex
+	patientMatcher             PatientMatcher
 	auditRecorder              audit.Recorder
 	cdcPublisher               automq.Publisher
 	exportMu                   sync.RWMutex
@@ -344,6 +346,14 @@ func RegisterDefaultResourceTypes(srv *Server) {
 	srv.RegisterResourceType("Organization", &orgpb.Organization{})
 	srv.RegisterResourceType("Specimen", &specpb.Specimen{})
 	srv.RegisterResourceType("Location", &locpb.Location{})
+}
+
+// SetPatientMatcher configures a pluggable PatientMatcher for Patient/$match delegation.
+// Passing nil resets Patient/$match to Flint's built-in matcher.
+func (s *Server) SetPatientMatcher(m PatientMatcher) {
+	s.matcherMu.Lock()
+	s.patientMatcher = m
+	s.matcherMu.Unlock()
 }
 
 // SetCDCPublisher configures the optional AutoMQ / Kafka CDC publisher for lakehouse streaming.

@@ -282,9 +282,15 @@ type srvDorisSQLiteState struct {
 var (
 	regSrvDorisOnce  sync.Once
 	srvDorisState    = &srvDorisSQLiteState{dsns: make(map[string]string)}
+	srvReSetVar      = regexp.MustCompile(`/\*\+\s*SET_VAR\([^)]*\)\s*\*/\s*`)
 	srvReArrayPlace  = regexp.MustCompile(`\[(\?(?:,\s*\?)*)\]`)
-	srvReArrContains = regexp.MustCompile(`array_contains\(([a-zA-Z_][a-zA-Z0-9_]*),\s*\?\)`)
+	srvReArrContains = regexp.MustCompile("(?i)array_contains\\((`?[a-zA-Z_][a-zA-Z0-9_.]*`?),\\s*\\?\\)")
+	srvReArrayType   = regexp.MustCompile(`ARRAY<[^>]+>`)
 	srvReVarchar     = regexp.MustCompile(`VARCHAR\(\d+\)`)
+	srvReUniqueKey   = regexp.MustCompile(`UNIQUE KEY\(([^)]+)\)`)
+	srvReDefQuoted   = regexp.MustCompile(`DEFAULT "([^"]*)"`)
+	srvReInt         = regexp.MustCompile(`\bINT\b`)
+	srvReString      = regexp.MustCompile(`\bSTRING\b`)
 )
 
 type srvDorisDriver struct{ st *srvDorisSQLiteState }
@@ -324,25 +330,12 @@ func (c *srvDorisConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driv
 func srvTranslateSQL(q string) string {
 	up := strings.ToUpper(strings.TrimLeft(q, " \t\r\n"))
 	if strings.HasPrefix(up, "CREATE TABLE") {
-		idx := strings.Index(q, "CREATE TABLE IF NOT EXISTS ")
-		rest := q[idx+len("CREATE TABLE IF NOT EXISTS "):]
-		tbl := rest[:strings.IndexAny(rest, " (\t\r\n")]
-		pk := "PRIMARY KEY (tenant_id, res_id)"
-		switch tbl {
-		case "fhir_resource":
-			pk = "PRIMARY KEY (tenant_id, res_type, res_id)"
-		case "fhir_resource_history":
-			pk = "PRIMARY KEY (tenant_id, res_type, res_id, res_version)"
-		case "fhir_audit_event":
-			pk = "PRIMARY KEY (tenant_id, audit_id)"
-		case "fhir_export_job":
-			pk = "PRIMARY KEY (tenant_id, job_id)"
-		case "fhir_cluster_secret":
-			pk = "PRIMARY KEY (secret_key)"
-		case "fhir_cluster_state":
-			pk = "PRIMARY KEY (namespace, state_key)"
-		}
 		if bodyEnd := strings.Index(q, "\nUNIQUE KEY("); bodyEnd != -1 {
+			pkCols := "tenant_id, res_id"
+			if km := srvReUniqueKey.FindStringSubmatch(q[bodyEnd:]); len(km) == 2 {
+				pkCols = km[1]
+			}
+			pk := "PRIMARY KEY (" + pkCols + ")"
 			var kept []string
 			for _, line := range strings.Split(q[:bodyEnd], "\n") {
 				tr := strings.TrimSpace(line)
@@ -355,21 +348,29 @@ func srvTranslateSQL(q string) string {
 				kept[n-1] = strings.TrimSuffix(strings.TrimRight(kept[n-1], " \t\r"), ",")
 			}
 			out := strings.Join(kept, "\n") + ",\n    " + pk + "\n);"
-			out = strings.ReplaceAll(out, "ARRAY<VARCHAR(512)>", "TEXT")
+			out = srvReArrayType.ReplaceAllString(out, "TEXT")
+			out = strings.ReplaceAll(out, "DATETIMEV2(6)", "TEXT")
 			out = strings.ReplaceAll(out, "DATETIME(6)", "TEXT")
+			out = strings.ReplaceAll(out, "DATEV2", "TEXT")
 			out = srvReVarchar.ReplaceAllString(out, "TEXT")
+			out = strings.ReplaceAll(out, `DEFAULT "false"`, "DEFAULT 0")
+			out = strings.ReplaceAll(out, `DEFAULT "true"`, "DEFAULT 1")
+			out = srvReDefQuoted.ReplaceAllString(out, "DEFAULT '$1'")
 			out = strings.ReplaceAll(out, "BOOLEAN", "INTEGER")
 			out = strings.ReplaceAll(out, "DOUBLE", "REAL")
 			out = strings.ReplaceAll(out, "BIGINT", "INTEGER")
-			return strings.ReplaceAll(out, " STRING ", " TEXT ")
+			out = srvReInt.ReplaceAllString(out, "INTEGER")
+			return srvReString.ReplaceAllString(out, "TEXT")
 		}
 	}
 	if strings.HasPrefix(up, "INSERT INTO ") {
-		q = "INSERT OR REPLACE INTO " + q[len("INSERT INTO "):]
+		q = "INSERT OR REPLACE INTO " + strings.TrimLeft(q, " \t\r\n")[len("INSERT INTO "):]
 		q = strings.ReplaceAll(q, ", []", ", '[]'")
+		q = strings.ReplaceAll(q, "([]", "('[]'")
 		return srvReArrayPlace.ReplaceAllString(q, "json_array($1)")
 	}
 	if strings.HasPrefix(up, "SELECT") {
+		q = srvReSetVar.ReplaceAllString(q, "")
 		return srvReArrContains.ReplaceAllString(q, "EXISTS (SELECT 1 FROM json_each($1) WHERE value = ?)")
 	}
 	return q

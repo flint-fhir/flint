@@ -1,0 +1,239 @@
+syntax = "proto3";
+
+package flint.doris.v1;
+
+import "google/protobuf/timestamp.proto";
+import "proto/proto2type/options.proto";
+
+option go_package = "github.com/flint-fhir/flint/gen/go/flint/doris/v1;dorisv1";
+
+// ============================================================================
+// 2 Hot Colocated Child Tables (colocate_with = "azra_patient_group")
+// ============================================================================
+
+message FhirObservationComponentRow {
+  option (proto2type.message).table = {
+    table_name: "fhir_observation_component"
+    database_scope: "TENANT"
+    sync_tier: "WHOLE_TABLE"
+    unique_key_columns: ["patient_id", "res_id", "tenant_id", "res_version", "ordinal"]
+    colocate_group: "azra_patient_group"
+    sequence_col: "publication_generation"
+    distributed_by_column: "patient_id"
+    bloom_filter_columns: ["patient_id", "res_id"]
+  };
+
+  string patient_id = 1 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_id = 2 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  string tenant_id = 3 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  int32 res_version = 4 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+  int32 ordinal = 5 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+
+  optional string code_system = 6 [(proto2type.field).column = {doris_type: "VARCHAR(256)", inverted_index: true}];
+  optional string code = 7 [(proto2type.field).column = {doris_type: "VARCHAR(128)", inverted_index: true}];
+  optional string code_display = 8 [(proto2type.field).column = {doris_type: "VARCHAR(512)"}];
+  repeated string all_codes = 9 [(proto2type.field).column = {doris_type: "ARRAY<VARCHAR(256)>", iceberg_type: "LIST<STRING>", inverted_index: true}];
+  optional string value_kind = 10 [(proto2type.field).column = {doris_type: "VARCHAR(24)"}];
+  optional double value_quantity = 11 [(proto2type.field).column = {doris_type: "DOUBLE"}];
+  optional string value_quantity_raw = 12 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  optional string value_comparator = 13 [(proto2type.field).column = {doris_type: "VARCHAR(16)"}];
+  optional string value_unit = 14 [(proto2type.field).column = {doris_type: "VARCHAR(128)"}];
+  optional string value_unit_sys = 15 [(proto2type.field).column = {doris_type: "VARCHAR(128)"}];
+  optional string value_unit_code = 16 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  optional string value_code_sys = 17 [(proto2type.field).column = {doris_type: "VARCHAR(256)"}];
+  optional string value_code = 18 [(proto2type.field).column = {doris_type: "VARCHAR(128)", inverted_index: true}];
+  optional string value_code_display = 19 [(proto2type.field).column = {doris_type: "VARCHAR(512)"}];
+  optional string value_string = 20 [(proto2type.field).column = {doris_type: "STRING"}];
+  optional bool value_boolean = 21 [(proto2type.field).column = {doris_type: "BOOLEAN"}];
+  optional int32 value_integer = 22 [(proto2type.field).column = {doris_type: "INT"}];
+  optional double value_range_low = 23 [(proto2type.field).column = {doris_type: "DOUBLE"}];
+  optional double value_range_high = 24 [(proto2type.field).column = {doris_type: "DOUBLE"}];
+  optional google.protobuf.Timestamp value_datetime = 25 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  optional string value_datetime_raw = 26 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  optional string data_absent_reason_code = 27 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  repeated string interpretation_codes = 28 [(proto2type.field).column = {doris_type: "ARRAY<VARCHAR(64)>", iceberg_type: "LIST<STRING>"}];
+  string origin_source_record_id = 29 [(proto2type.field).column = {doris_type: "VARCHAR(128)", default_value: "", inverted_index: true}];
+  int64 publication_generation = 30 [(proto2type.field).column = {doris_type: "BIGINT", iceberg_type: "LONG", is_sequence_col: true, default_value: "0"}];
+  bool is_deleted = 31 [(proto2type.field).column = {doris_type: "BOOLEAN", default_value: "false"}];
+}
+
+message FhirPatientIdentifierRow {
+  option (proto2type.message).table = {
+    table_name: "fhir_patient_identifier"
+    database_scope: "TENANT"
+    sync_tier: "WHOLE_TABLE"
+    unique_key_columns: ["patient_id", "res_id", "tenant_id", "res_version", "ordinal"]
+    colocate_group: "azra_patient_group"
+    sequence_col: "publication_generation"
+    distributed_by_column: "patient_id"
+    bloom_filter_columns: ["patient_id", "res_id"]
+  };
+
+  string patient_id = 1 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_id = 2 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  string tenant_id = 3 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  int32 res_version = 4 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+  int32 ordinal = 5 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+
+  optional string use_code = 6 [(proto2type.field).column = {doris_type: "VARCHAR(32)"}];
+  optional string type_system = 7 [(proto2type.field).column = {doris_type: "VARCHAR(256)"}];
+  optional string type_code = 8 [(proto2type.field).column = {doris_type: "VARCHAR(64)", inverted_index: true}];
+  optional string type_display = 9 [(proto2type.field).column = {doris_type: "VARCHAR(256)"}];
+  optional string system = 10 [(proto2type.field).column = {doris_type: "VARCHAR(512)", inverted_index: true}];
+  optional string value = 11 [(proto2type.field).column = {doris_type: "VARCHAR(256)", inverted_index: true}];
+  optional google.protobuf.Timestamp period_start = 12 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  optional string period_start_raw = 13 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  optional google.protobuf.Timestamp period_end = 14 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  optional string period_end_raw = 15 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  optional string assigner_ref = 16 [(proto2type.field).column = {doris_type: "VARCHAR(256)"}];
+  optional string assigner_display = 17 [(proto2type.field).column = {doris_type: "VARCHAR(256)"}];
+  string origin_source_record_id = 18 [(proto2type.field).column = {doris_type: "VARCHAR(128)", default_value: "", inverted_index: true}];
+  int64 publication_generation = 19 [(proto2type.field).column = {doris_type: "BIGINT", iceberg_type: "LONG", is_sequence_col: true, default_value: "0"}];
+  bool is_deleted = 20 [(proto2type.field).column = {doris_type: "BOOLEAN", default_value: "false"}];
+}
+
+// ============================================================================
+// 4 Shared Colocated Lossless Tables (colocate_with = "azra_patient_group")
+// ============================================================================
+
+message FhirExtensionRow {
+  option (proto2type.message).table = {
+    table_name: "fhir_extension"
+    database_scope: "TENANT"
+    sync_tier: "WHOLE_TABLE"
+    unique_key_columns: ["patient_id", "res_id", "tenant_id", "res_type", "res_version", "element_path", "ext_kind", "parent_ordinal_path", "ordinal"]
+    colocate_group: "azra_patient_group"
+    sequence_col: "publication_generation"
+    distributed_by_column: "patient_id"
+    bloom_filter_columns: ["patient_id", "res_id"]
+  };
+
+  string patient_id = 1 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_id = 2 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  string tenant_id = 3 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_type = 4 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  int32 res_version = 5 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+  string element_path = 6 [(proto2type.field).column = {doris_type: "VARCHAR(512)", iceberg_type: "STRING", is_unique_key: true}];
+  string ext_kind = 7 [(proto2type.field).column = {doris_type: "VARCHAR(24)", iceberg_type: "STRING", is_unique_key: true}];
+  string parent_ordinal_path = 8 [(proto2type.field).column = {doris_type: "VARCHAR(128)", iceberg_type: "STRING", is_unique_key: true}];
+  int32 ordinal = 9 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+
+  string url = 10 [(proto2type.field).column = {doris_type: "VARCHAR(512)", default_value: "", inverted_index: true}];
+  optional string element_id = 11 [(proto2type.field).column = {doris_type: "VARCHAR(128)"}];
+  optional string value_type = 12 [(proto2type.field).column = {doris_type: "VARCHAR(48)", inverted_index: true}];
+  optional string val_string = 13 [(proto2type.field).column = {doris_type: "STRING", inverted_index: true}];
+  optional bool val_boolean = 14 [(proto2type.field).column = {doris_type: "BOOLEAN"}];
+  optional int64 val_int = 15 [(proto2type.field).column = {doris_type: "BIGINT"}];
+  optional double val_double = 16 [(proto2type.field).column = {doris_type: "DOUBLE"}];
+  optional google.protobuf.Timestamp val_datetime = 17 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  optional string val_date_precision = 18 [(proto2type.field).column = {doris_type: "VARCHAR(16)"}];
+  optional string val_date_tz = 19 [(proto2type.field).column = {doris_type: "VARCHAR(16)"}];
+  optional string val_code_system = 20 [(proto2type.field).column = {doris_type: "VARCHAR(512)"}];
+  optional string val_code = 21 [(proto2type.field).column = {doris_type: "VARCHAR(128)", inverted_index: true}];
+  optional string val_code_display = 22 [(proto2type.field).column = {doris_type: "VARCHAR(512)"}];
+  optional string val_unit_code = 23 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  optional string val_reference = 24 [(proto2type.field).column = {doris_type: "VARCHAR(512)"}];
+  optional google.protobuf.Timestamp val_period_start = 25 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  optional google.protobuf.Timestamp val_period_end = 26 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  string origin_source_record_id = 27 [(proto2type.field).column = {doris_type: "VARCHAR(128)", default_value: "", inverted_index: true}];
+  int64 publication_generation = 28 [(proto2type.field).column = {doris_type: "BIGINT", iceberg_type: "LONG", is_sequence_col: true, default_value: "0"}];
+  bool is_deleted = 29 [(proto2type.field).column = {doris_type: "BOOLEAN", default_value: "false"}];
+}
+
+message FhirResourceIndexRow {
+  option (proto2type.message).table = {
+    table_name: "fhir_resource_index"
+    database_scope: "TENANT"
+    sync_tier: "WHOLE_TABLE"
+    unique_key_columns: ["patient_id", "res_type", "res_id", "tenant_id"]
+    partition_by_columns: ["res_type"]
+    colocate_group: "azra_patient_group"
+    sequence_col: "publication_generation"
+    distributed_by_column: "patient_id"
+    bloom_filter_columns: ["patient_id", "res_id"]
+  };
+
+  string patient_id = 1 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_type = 2 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, is_partition_key: true}];
+  string res_id = 3 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  string tenant_id = 4 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+
+  string fhir_patient_ref_id = 5 [(proto2type.field).column = {doris_type: "VARCHAR(64)", default_value: "", inverted_index: true}];
+  int32 res_version = 6 [(proto2type.field).column = {doris_type: "INT", default_value: "1"}];
+  bool is_deleted = 7 [(proto2type.field).column = {doris_type: "BOOLEAN", default_value: "false"}];
+  string record_status = 8 [(proto2type.field).column = {doris_type: "VARCHAR(32)", default_value: "ACTIVE", inverted_index: true}];
+  string source_kind = 9 [(proto2type.field).column = {doris_type: "VARCHAR(32)", default_value: "FHIR_R4"}];
+  string origin_source_record_id = 10 [(proto2type.field).column = {doris_type: "VARCHAR(128)", default_value: "", inverted_index: true}];
+  int64 publication_generation = 11 [(proto2type.field).column = {doris_type: "BIGINT", iceberg_type: "LONG", is_sequence_col: true, default_value: "0"}];
+  google.protobuf.Timestamp last_updated = 12 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ", doris_nullable: false}];
+  optional string idempotency_key = 13 [(proto2type.field).column = {doris_type: "VARCHAR(128)"}];
+  bool has_extensions = 14 [(proto2type.field).column = {doris_type: "BOOLEAN", default_value: "false"}];
+  optional string encounter_id = 15 [(proto2type.field).column = {doris_type: "VARCHAR(64)", inverted_index: true}];
+  optional string primary_code_sys = 16 [(proto2type.field).column = {doris_type: "VARCHAR(256)"}];
+  optional string primary_code = 17 [(proto2type.field).column = {doris_type: "VARCHAR(128)", inverted_index: true}];
+  optional google.protobuf.Timestamp primary_date_low = 18 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  optional google.protobuf.Timestamp primary_date_high = 19 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ"}];
+  optional double primary_quantity = 20 [(proto2type.field).column = {doris_type: "DOUBLE"}];
+  optional string primary_unit_sys = 21 [(proto2type.field).column = {doris_type: "VARCHAR(128)"}];
+  optional string primary_unit_code = 22 [(proto2type.field).column = {doris_type: "VARCHAR(64)"}];
+  repeated string string_tokens = 23 [(proto2type.field).column = {doris_type: "ARRAY<VARCHAR(512)>", iceberg_type: "LIST<STRING>", inverted_index: true}];
+  repeated string code_tokens = 24 [(proto2type.field).column = {doris_type: "ARRAY<VARCHAR(512)>", iceberg_type: "LIST<STRING>", inverted_index: true}];
+  repeated string reference_tokens = 25 [(proto2type.field).column = {doris_type: "ARRAY<VARCHAR(512)>", iceberg_type: "LIST<STRING>", inverted_index: true}];
+  repeated string uri_tokens = 26 [(proto2type.field).column = {doris_type: "ARRAY<VARCHAR(512)>", iceberg_type: "LIST<STRING>", inverted_index: true}];
+}
+
+message FhirResourceElementRow {
+  option (proto2type.message).table = {
+    table_name: "fhir_resource_element"
+    database_scope: "TENANT"
+    sync_tier: "WHOLE_TABLE"
+    unique_key_columns: ["patient_id", "res_id", "tenant_id", "res_type", "res_version", "field_path"]
+    colocate_group: "azra_patient_group"
+    sequence_col: "publication_generation"
+    distributed_by_column: "patient_id"
+    bloom_filter_columns: ["patient_id", "res_id"]
+  };
+
+  string patient_id = 1 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_id = 2 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  string tenant_id = 3 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_type = 4 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  int32 res_version = 5 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+  string field_path = 6 [(proto2type.field).column = {doris_type: "VARCHAR(512)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+
+  string value_kind = 7 [(proto2type.field).column = {doris_type: "VARCHAR(16)"}];
+  optional string val_string = 8 [(proto2type.field).column = {doris_type: "STRING"}];
+  optional bool val_bool = 9 [(proto2type.field).column = {doris_type: "BOOLEAN"}];
+  optional int64 val_int = 10 [(proto2type.field).column = {doris_type: "BIGINT"}];
+  optional double val_double = 11 [(proto2type.field).column = {doris_type: "DOUBLE"}];
+  optional string val_enum = 12 [(proto2type.field).column = {doris_type: "VARCHAR(128)"}];
+  string origin_source_record_id = 13 [(proto2type.field).column = {doris_type: "VARCHAR(128)", default_value: "", inverted_index: true}];
+  int64 publication_generation = 14 [(proto2type.field).column = {doris_type: "BIGINT", iceberg_type: "LONG", is_sequence_col: true, default_value: "0"}];
+  bool is_deleted = 15 [(proto2type.field).column = {doris_type: "BOOLEAN", default_value: "false"}];
+}
+
+message FhirResourceHistoryRow {
+  option (proto2type.message).table = {
+    table_name: "fhir_resource_history"
+    database_scope: "TENANT"
+    sync_tier: "WHOLE_TABLE"
+    unique_key_columns: ["patient_id", "res_id", "tenant_id", "res_type", "res_version"]
+    colocate_group: "azra_patient_group"
+    sequence_col: "publication_generation"
+    distributed_by_column: "patient_id"
+    bloom_filter_columns: ["patient_id", "res_id"]
+  };
+
+  string patient_id = 1 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_id = 2 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  string tenant_id = 3 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true}];
+  string res_type = 4 [(proto2type.field).column = {doris_type: "VARCHAR(64)", iceberg_type: "STRING", is_unique_key: true, inverted_index: true}];
+  int32 res_version = 5 [(proto2type.field).column = {doris_type: "INT", iceberg_type: "INT", is_unique_key: true}];
+
+  string fhir_patient_ref_id = 6 [(proto2type.field).column = {doris_type: "VARCHAR(64)", default_value: ""}];
+  bool is_deleted = 7 [(proto2type.field).column = {doris_type: "BOOLEAN", default_value: "false"}];
+  string record_status = 8 [(proto2type.field).column = {doris_type: "VARCHAR(32)", default_value: "ACTIVE"}];
+  google.protobuf.Timestamp last_updated = 9 [(proto2type.field).column = {doris_type: "DATETIMEV2(6)", iceberg_type: "TIMESTAMPTZ", doris_nullable: false}];
+  string origin_source_record_id = 10 [(proto2type.field).column = {doris_type: "VARCHAR(128)", default_value: "", inverted_index: true}];
+  int64 publication_generation = 11 [(proto2type.field).column = {doris_type: "BIGINT", iceberg_type: "LONG", is_sequence_col: true, default_value: "0"}];
+}
