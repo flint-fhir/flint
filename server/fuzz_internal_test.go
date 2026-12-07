@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +242,12 @@ func FuzzWebSocketFrames(f *testing.F) {
 		{0x82, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 2, 3, 4},
 		// Unexpected continuation frame
 		buildMaskedClientWSFrame(true, wsOpContinuation, mask, []byte("orphan")),
+		// Fragmented control frame (must fail cleanly with protocol error 1002)
+		buildMaskedClientWSFrame(false, wsOpPing, mask, []byte("hb")),
+		// Oversized control frame (> 125 bytes, must fail cleanly with protocol error 1002)
+		buildMaskedClientWSFrame(true, wsOpPing, mask, bytes.Repeat([]byte{'a'}, 126)),
+		// Truncated 64 KiB frame header + 4 payload bytes (must fail cleanly with io.ErrUnexpectedEOF)
+		{0x82, 0xFE, 0xFF, 0xFF, 0x37, 0xFA, 0x21, 0x3D, 1, 2, 3, 4},
 		// Truncated header
 		{0x81},
 		{},
@@ -254,7 +262,7 @@ func FuzzWebSocketFrames(f *testing.F) {
 			id:     "fuzz-ws",
 			tenant: "default",
 			conn:   fc,
-			bufrw:  bufio.NewReadWriter(bufio.NewReader(fc), bufio.NewWriter(io.Discard)),
+			bufrw:  bufio.NewReadWriter(bufio.NewReaderSize(fc, 256), bufio.NewWriterSize(io.Discard, 256)),
 			done:   make(chan struct{}),
 		}
 		for range 8 {
@@ -272,7 +280,7 @@ func FuzzWebSocketFrames(f *testing.F) {
 				id:     "fuzz-ws-rt",
 				tenant: "default",
 				conn:   rtConn,
-				bufrw:  bufio.NewReadWriter(bufio.NewReader(rtConn), bufio.NewWriter(io.Discard)),
+				bufrw:  bufio.NewReadWriter(bufio.NewReaderSize(rtConn, 256), bufio.NewWriterSize(io.Discard, 256)),
 				done:   make(chan struct{}),
 			}
 			op, got, err := rtWS.readMessage()
@@ -284,6 +292,83 @@ func FuzzWebSocketFrames(f *testing.F) {
 			}
 			_ = rtWS.writeFrame(wsOpBinary, wire)
 			rtWS.writeClose(1000, string(wire))
+		}
+	})
+}
+
+func TestWSReadMessageHardening(t *testing.T) {
+	mask := [4]byte{0x37, 0xFA, 0x21, 0x3D}
+	newWS := func(wire []byte) *wsSubscriberConn {
+		fc := &fuzzWSNetConn{reader: bytes.NewReader(wire)}
+		return &wsSubscriberConn{
+			id:     "test-ws-hardening",
+			tenant: "default",
+			conn:   fc,
+			bufrw:  bufio.NewReadWriter(bufio.NewReaderSize(fc, 256), bufio.NewWriterSize(io.Discard, 256)),
+			done:   make(chan struct{}),
+		}
+	}
+
+	t.Run("rejects fragmented control frame", func(t *testing.T) {
+		ws := newWS(buildMaskedClientWSFrame(false, wsOpPing, mask, []byte("hb")))
+		_, _, err := ws.readMessage()
+		if err == nil || !strings.Contains(err.Error(), "invalid control frame") {
+			t.Fatalf("expected invalid control frame error, got %v", err)
+		}
+	})
+
+	t.Run("rejects oversized control frame", func(t *testing.T) {
+		ws := newWS(buildMaskedClientWSFrame(true, wsOpPing, mask, bytes.Repeat([]byte{'a'}, 126)))
+		_, _, err := ws.readMessage()
+		if err == nil || !strings.Contains(err.Error(), "invalid control frame") {
+			t.Fatalf("expected invalid control frame error, got %v", err)
+		}
+	})
+
+	t.Run("rejects excessive consecutive pings", func(t *testing.T) {
+		var buf bytes.Buffer
+		ping := buildMaskedClientWSFrame(true, wsOpPing, mask, nil)
+		for range maxWSFramesPerMessage + 1 {
+			buf.Write(ping)
+		}
+		ws := newWS(buf.Bytes())
+		_, _, err := ws.readMessage()
+		if err == nil || !strings.Contains(err.Error(), "exceeds") || !strings.Contains(err.Error(), "frames") {
+			t.Fatalf("expected frame limit error, got %v", err)
+		}
+	})
+
+	t.Run("rejects excessive continuation frames", func(t *testing.T) {
+		var buf bytes.Buffer
+		buf.Write(buildMaskedClientWSFrame(false, wsOpText, mask, []byte("a")))
+		cont := buildMaskedClientWSFrame(false, wsOpContinuation, mask, nil)
+		for range maxWSFramesPerMessage {
+			buf.Write(cont)
+		}
+		ws := newWS(buf.Bytes())
+		_, _, err := ws.readMessage()
+		if err == nil || !strings.Contains(err.Error(), "exceeds") || !strings.Contains(err.Error(), "frames") {
+			t.Fatalf("expected frame limit error, got %v", err)
+		}
+	})
+
+	t.Run("returns ErrUnexpectedEOF on truncated 64 KiB frame", func(t *testing.T) {
+		ws := newWS([]byte{0x82, 0xFE, 0xFF, 0xFF, 0x37, 0xFA, 0x21, 0x3D, 1, 2, 3, 4})
+		_, _, err := ws.readMessage()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected io.ErrUnexpectedEOF, got %v", err)
+		}
+	})
+
+	t.Run("round-trips 16 KiB frame above initial alloc threshold", func(t *testing.T) {
+		payload := bytes.Repeat([]byte{0x5A, 0xA5, 0x3C, 0xC3}, 4*1024)
+		ws := newWS(buildMaskedClientWSFrame(true, wsOpBinary, mask, payload))
+		op, got, err := ws.readMessage()
+		if err != nil {
+			t.Fatalf("unexpected error decoding 16 KiB frame: %v", err)
+		}
+		if op != wsOpBinary || !bytes.Equal(got, payload) {
+			t.Fatalf("16 KiB frame mismatch: got op=0x%x len=%d, want op=0x%x len=%d", op, len(got), wsOpBinary, len(payload))
 		}
 	})
 }

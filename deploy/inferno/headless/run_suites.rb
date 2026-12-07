@@ -85,6 +85,29 @@ if external_validator_mode && defined?(Inferno::DSL::FHIRResourceValidation::Val
       if !ONLY_SUITES.empty? && Inferno::DSL::FHIRResourceValidation::Validator.method_defined?(:warm_up)
         define_method(:warm_up) { |*_args| nil }
       end
+
+      if Inferno::DSL::FHIRResourceValidation::Validator.method_defined?(:call_validator)
+        define_method(:call_validator) do |*args, **kwargs|
+          max_attempts = 4
+          attempt = 0
+          transient_errors = [Faraday::Error, Errno::ECONNRESET, Errno::ECONNREFUSED]
+          transient_errors << Timeout::Error if defined?(Timeout::Error)
+          loop do
+            attempt += 1
+            begin
+              resp = kwargs.empty? ? super(*args) : super(*args, **kwargs)
+              return resp unless resp.respond_to?(:status) && resp.status.to_i >= 500 && attempt < max_attempts
+
+              warn "    [Validator Retry #{attempt}/#{max_attempts}] HTTP #{resp.status} from external validator; retrying in #{attempt * 2}s"
+            rescue *transient_errors => e
+              raise if attempt >= max_attempts
+
+              warn "    [Validator Retry #{attempt}/#{max_attempts}] #{e.class}: #{e.message}; retrying in #{attempt * 2}s"
+            end
+            sleep(attempt * 2)
+          end
+        end
+      end
     end
   )
 end

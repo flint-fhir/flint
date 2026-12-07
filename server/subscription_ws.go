@@ -32,6 +32,9 @@ const (
 	defaultWSBindTokenTTL      = 5 * time.Minute
 	defaultWSInitialBindWait   = 10 * time.Second
 	maxWSMessageBytes          = 64 * 1024
+	maxWSControlPayloadBytes   = 125
+	maxWSFramesPerMessage      = 1024
+	wsReadInitialAllocBytes    = 4096
 
 	backportHeartbeatExtURL      = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-heartbeat-period"
 	backportPayloadContentExtURL = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-payload-content"
@@ -181,16 +184,47 @@ func (c *wsSubscriberConn) writeClose(code uint16, reason string) {
 	_ = c.writeFrame(wsOpClose, payload)
 }
 
+func readWSFramePayload(r io.Reader, payloadLen uint64) ([]byte, error) {
+	if payloadLen == 0 {
+		return nil, nil
+	}
+	if payloadLen <= wsReadInitialAllocBytes {
+		buf := make([]byte, payloadLen)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, wsReadInitialAllocBytes))
+	n, err := io.CopyN(buf, r, int64(payloadLen))
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	if uint64(n) < payloadLen {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return buf.Bytes(), nil
+}
+
 func (c *wsSubscriberConn) readMessage() (byte, []byte, error) {
 	var (
 		msgOpcode   byte
 		accumulated []byte
 		inFragment  bool
+		framesRead  int
 	)
 	for {
 		var hdr [2]byte
 		if _, err := io.ReadFull(c.bufrw, hdr[:]); err != nil {
 			return 0, nil, err
+		}
+		framesRead++
+		if framesRead > maxWSFramesPerMessage {
+			c.writeClose(1009, "too many frames")
+			return 0, nil, fmt.Errorf("websocket message exceeds %d frames", maxWSFramesPerMessage)
 		}
 		fin := (hdr[0] & 0x80) != 0
 		rsv := hdr[0] & 0x70
@@ -221,6 +255,11 @@ func (c *wsSubscriberConn) readMessage() (byte, []byte, error) {
 			c.writeClose(1002, "client frames must be masked")
 			return 0, nil, fmt.Errorf("websocket protocol error: unmasked client frame")
 		}
+		isControl := opcode >= 0x08
+		if isControl && (!fin || payloadLen > maxWSControlPayloadBytes) {
+			c.writeClose(1002, "invalid control frame")
+			return 0, nil, fmt.Errorf("websocket protocol error: invalid control frame (opcode=0x%x fin=%v len=%d)", opcode, fin, payloadLen)
+		}
 		if payloadLen > maxWSMessageBytes || uint64(len(accumulated))+payloadLen > maxWSMessageBytes {
 			c.writeClose(1009, "message too big")
 			return 0, nil, fmt.Errorf("websocket message exceeds %d bytes", maxWSMessageBytes)
@@ -230,14 +269,12 @@ func (c *wsSubscriberConn) readMessage() (byte, []byte, error) {
 		if _, err := io.ReadFull(c.bufrw, maskKey[:]); err != nil {
 			return 0, nil, err
 		}
-		framePayload := make([]byte, payloadLen)
-		if payloadLen > 0 {
-			if _, err := io.ReadFull(c.bufrw, framePayload); err != nil {
-				return 0, nil, err
-			}
-			for i := range framePayload {
-				framePayload[i] ^= maskKey[i%4]
-			}
+		framePayload, err := readWSFramePayload(c.bufrw, payloadLen)
+		if err != nil {
+			return 0, nil, err
+		}
+		for i := range framePayload {
+			framePayload[i] ^= maskKey[i%4]
 		}
 
 		// Control frames (Close, Ping, Pong) may arrive mid-fragmentation per RFC 6455 §5.5.
