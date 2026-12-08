@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
+### Added
+
+- **Apache Doris Write-Scaling Hardening — Phase 1 ([#233](https://github.com/flint-fhir/flint/pull/233)) (`store/doris/`, `cmd/flintd/`)**:
+  - Replaced pod-global `txMu` with per-tenant striped locks (`txStripes [64]sync.RWMutex`) so a transaction `Bundle` on one tenant does not serialize concurrent writes on unrelated tenants.
+  - Parallelized `flushEncodedBatchSQL` using `errgroup` across independent tables within three ordering stages (Stage 1: sidecar tables; Stage 2: primary core and `fhir_resource_index` tables; Stage 3: `fhir_resource_history` after primary commit).
+  - Added buffered/batched `fhir_audit_event` writes (`AuditBufferConfig`, `WithAuditBuffer`, `FlushAuditBuffer`, `AuditBufferStats`, flush-on-read in `ReadAuditEvent`/`QueryAuditEvents`, graceful `Close()` drain), enabled by default in `flintd` (`FLINT_DORIS_AUDIT_BUFFER`, `FLINT_DORIS_AUDIT_FLUSH_INTERVAL`, `FLINT_DORIS_AUDIT_BATCH_SIZE`, `FLINT_DORIS_AUDIT_QUEUE_SIZE`).
+  - Added Postgres-backed `ClusterStateBackend` (`PostgresClusterStateBackend`) for `fhir_cluster_state` (OAuth2 auth codes, refresh tokens, revocations, replay nonces, cluster state), wired when `FLINT_DORIS_LOCK_POSTGRES_DSN` is set.
+- **Native Apache Doris HTTP Stream Load — Phase 2 ([#234](https://github.com/flint-fhir/flint/pull/234)) (`store/doris/`, `cmd/flintd/`)**:
+  - Added NDJSON HTTP Stream Load transport (`StreamLoadConfig`, `WithStreamLoad`, `StreamLoadStats`, `FLINT_DORIS_HTTP_ADDR`, `FLINT_DORIS_STREAM_LOAD_TIMEOUT`, `FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD`) with FE `307`/`308` -> BE Basic Auth redirect preservation, `sql.Null*`/`driver.Valuer` UTC formatting, non-nil JSON arrays, and automatic `sync_mode`/`async_mode`/labeled routing (with MySQL `INSERT` fallback when `FLINT_DORIS_HTTP_ADDR` is unset).
+  - Added transient `-235`/5xx retry with exponential backoff and idempotent `Label Already Exists` (`VISIBLE`/`FINISHED`) recovery.
+
+### Changed
+
+- Synchronized runtime, container, OCI Helm chart (`deploy/helm/flint/Chart.yaml`), installer, analytics (`analytics/pyproject.toml` & `analytics/uv.lock`), Touchstone `TestScript`s, `CapabilityStatement.software.version`, documentation, and public website version reporting to `0.10.0`.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

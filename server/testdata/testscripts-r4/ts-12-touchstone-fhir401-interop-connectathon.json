@@ -2,7 +2,7 @@
   "resourceType": "TestScript",
   "id": "ts-12-touchstone-fhir401-interop-connectathon",
   "url": "http://flint.fhir.org/TestScript/ts-12-touchstone-fhir401-interop-connectathon",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "name": "AEGISTouchstoneFHIR401InteropConnectathon",
   "title": "AEGIS Touchstone FHIR4-0-1-Interop: Subscriptions $status, SMART Health Links ($shlink), SQL-on-FHIR ViewDefinition/$run & C-CDA $ccda",
   "status": "active",
