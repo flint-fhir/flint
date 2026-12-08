@@ -230,6 +230,9 @@ type Store struct {
 	writeRetryBaseDelay          time.Duration
 	auditBufCfg                  AuditBufferConfig
 	auditBuf                     *auditBuffer
+	streamLoadCfg                StreamLoadConfig
+	streamLoader                 *streamLoader
+	streamLoadInitErr            error
 
 	provisionMu        sync.Mutex
 	provisionedTenants sync.Map
@@ -292,6 +295,14 @@ func New(db *sql.DB, opts ...Option) *Store {
 	if s.auditBufCfg.Enabled && s.db != nil {
 		s.auditBuf = newAuditBuffer(s, s.auditBufCfg)
 	}
+	if strings.TrimSpace(s.streamLoadCfg.HTTPAddr) != "" {
+		loader, err := newStreamLoader(s.streamLoadCfg)
+		if err != nil {
+			s.streamLoadInitErr = err
+		} else {
+			s.streamLoader = loader
+		}
+	}
 	return s
 }
 
@@ -317,6 +328,19 @@ func (s *Store) AuditBufferStats() (AuditBufferStats, bool) {
 		return AuditBufferStats{}, false
 	}
 	return s.auditBuf.stats(), true
+}
+
+// StreamLoadEnabled reports whether native Apache Doris HTTP Stream Load transport is configured.
+func (s *Store) StreamLoadEnabled() bool {
+	return s != nil && s.streamLoader != nil
+}
+
+// StreamLoadStats returns cumulative Stream Load request and throughput counters.
+func (s *Store) StreamLoadStats() StreamLoadStats {
+	if s == nil || s.streamLoader == nil {
+		return StreamLoadStats{}
+	}
+	return s.streamLoader.stats()
 }
 
 func (s *Store) tenantTxMu(tenantID string) *sync.RWMutex {
@@ -532,6 +556,32 @@ func isDorisRetryableWriteError(err error) bool {
 		strings.Contains(msg, "version count exceeds")
 }
 
+func dorisRetryBackoff(ctx context.Context, attempt int, baseDelay time.Duration) error {
+	wait := baseDelay
+	if wait <= 0 {
+		wait = defaultWriteRetryBaseDelay
+	}
+	for sft := 0; sft < attempt && wait < maxWriteRetryDelay; sft++ {
+		if wait > maxWriteRetryDelay/2 {
+			wait = maxWriteRetryDelay
+			break
+		}
+		wait *= 2
+	}
+	if wait > maxWriteRetryDelay {
+		wait = maxWriteRetryDelay
+	}
+	jitter := time.Duration(mathrand.Int64N(int64(wait/2) + 1))
+	timer := time.NewTimer(wait + jitter)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (s *Store) execDorisSQL(ctx context.Context, stmt string, args ...any) error {
 	s.recordSQL(stmt)
 	if s.db == nil {
@@ -570,24 +620,8 @@ func (s *Store) execDorisSQL(ctx context.Context, stmt string, args ...any) erro
 		if err == nil || !isInsert || !isDorisRetryableWriteError(err) || attempt+1 >= maxAttempts {
 			return err
 		}
-		wait := baseDelay
-		for sft := 0; sft < attempt && wait < maxWriteRetryDelay; sft++ {
-			if wait > maxWriteRetryDelay/2 {
-				wait = maxWriteRetryDelay
-				break
-			}
-			wait *= 2
-		}
-		if wait > maxWriteRetryDelay {
-			wait = maxWriteRetryDelay
-		}
-		jitter := time.Duration(mathrand.Int64N(int64(wait/2) + 1))
-		timer := time.NewTimer(wait + jitter)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if waitErr := dorisRetryBackoff(ctx, attempt, baseDelay); waitErr != nil {
+			return waitErr
 		}
 	}
 	return nil

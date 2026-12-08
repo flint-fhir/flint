@@ -706,9 +706,35 @@ func (s *Store) archiveCoreStubToElementsSQL(ctx context.Context, tenantID strin
 	return s.execChunkedInsertsSQL(ctx, elemTbl, cols, rows)
 }
 
-func (s *Store) execChunkedInsertsSQL(ctx context.Context, tableRef string, cols []string, rows [][]any) error {
-	if len(rows) == 0 {
+func (s *Store) execTableRowsSQL(ctx context.Context, tableRef string, cols []string, rows [][]any, asyncAudit bool) error {
+	if len(rows) == 0 || len(cols) == 0 {
 		return nil
+	}
+	if s.streamLoadInitErr != nil {
+		return s.streamLoadInitErr
+	}
+	if s.streamLoader != nil {
+		if dbName, tblName, ok := parseTableRef(tableRef, s.database); ok {
+			var mode streamLoadMode
+			switch {
+			case asyncAudit:
+				if s.groupCommit != GroupCommitOff {
+					mode = streamLoadModeGroupCommitAsync
+				} else {
+					mode = streamLoadModeLabeled
+				}
+			case len(rows) < s.streamLoader.batchThreshold && s.groupCommit != GroupCommitOff:
+				if s.groupCommit == GroupCommitAsync {
+					mode = streamLoadModeGroupCommitAsync
+				} else {
+					mode = streamLoadModeGroupCommitSync
+				}
+			default:
+				mode = streamLoadModeLabeled
+			}
+			s.recordSQL(fmt.Sprintf("STREAM LOAD %s (%s) [%d rows, mode=%s]", tableRef, formatDorisIdentList(cols), len(rows), mode))
+			return s.streamLoader.load(ctx, dbName, tblName, cols, rows, mode, s.writeMaxAttempts, s.writeRetryBaseDelay)
+		}
 	}
 	for start := 0; start < len(rows); start += dorisWriteChunkSize {
 		chunk := rows[start:min(start+dorisWriteChunkSize, len(rows))]
@@ -721,6 +747,10 @@ func (s *Store) execChunkedInsertsSQL(ctx context.Context, tableRef string, cols
 		}
 	}
 	return nil
+}
+
+func (s *Store) execChunkedInsertsSQL(ctx context.Context, tableRef string, cols []string, rows [][]any) error {
+	return s.execTableRowsSQL(ctx, tableRef, cols, rows, false)
 }
 
 func runFlushTasks(ctx context.Context, tasks []func(context.Context) error) error {

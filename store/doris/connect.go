@@ -121,6 +121,19 @@ func NormalizeDSN(rawDSN string, opts DSNOptions) (string, error) {
 	return cfg.FormatDSN(), nil
 }
 
+// ParseDSNCredentials extracts the username and password from an Apache Doris MySQL DSN.
+func ParseDSNCredentials(rawDSN string) (user, password string, err error) {
+	trimmed := strings.TrimSpace(rawDSN)
+	if trimmed == "" {
+		return "", "", fmt.Errorf("doris dsn must not be empty")
+	}
+	cfg, err := mysql.ParseDSN(trimmed)
+	if err != nil {
+		return "", "", fmt.Errorf("parse doris dsn: %w", err)
+	}
+	return cfg.User, cfg.Passwd, nil
+}
+
 // ConfigurePool applies production connection pool limits to a Doris *sql.DB handle.
 func ConfigurePool(db *sql.DB, maxOpen, maxIdle int, maxLifetime, maxIdleTime time.Duration) {
 	if db == nil {
