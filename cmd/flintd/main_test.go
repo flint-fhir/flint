@@ -907,6 +907,8 @@ func TestOpenDorisStoreProductionConfigurationAndErrors(t *testing.T) {
 	assert.Equal(t, []string{"mysql", "postgres"}, seenDrivers)
 	assert.Contains(t, seenDSNs[0], "interpolateParams=true")
 	assert.Contains(t, seenDSNs[0], "/flint_meta?")
+	_, auditBufEnabled := ds.AuditBufferStats()
+	assert.True(t, auditBufEnabled, "audit buffer should be enabled by default when Doris DB is configured")
 
 	// End-to-end run with -store=doris exercises run() database isolation cleanup branch
 	// (omit FLINT_DORIS_LOCK_POSTGRES_DSN since flintd_stub_ok returns zero rows on RETURNING)
@@ -1006,6 +1008,16 @@ func TestOpenDorisStoreProductionConfigurationAndErrors(t *testing.T) {
 			overrides: map[string]string{"FLINT_DORIS_LOCK_POSTGRES_DSN": "postgres://bad"},
 			openFn:    func(_, _ string) (*sql.DB, error) { return sql.Open("flintd_stub_mig_err", "") },
 			errSub:    "ensure doris row lock table",
+		},
+		{
+			name:      "invalid audit buffer bool",
+			overrides: map[string]string{"FLINT_DORIS_AUDIT_BUFFER": "maybe"},
+			errSub:    "FLINT_DORIS_AUDIT_BUFFER",
+		},
+		{
+			name:      "invalid audit flush interval",
+			overrides: map[string]string{"FLINT_DORIS_AUDIT_FLUSH_INTERVAL": "-5s"},
+			errSub:    "FLINT_DORIS_AUDIT_FLUSH_INTERVAL",
 		},
 	}
 

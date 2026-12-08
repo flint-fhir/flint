@@ -71,8 +71,9 @@ func (s *Store) ReassignPatientRecords(
 		return 0, fmt.Errorf("doris unmerge: originSourceRecordIDs must not be empty")
 	}
 
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	rel, err := s.acquireRowLock(ctx, "unmerge:"+tenantID+":"+fromPatientID)
 	if err != nil {
 		return 0, err

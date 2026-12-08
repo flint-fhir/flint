@@ -2543,8 +2543,9 @@ func (s *Store) evaluateCohortCountsSQL(ctx context.Context, tenantID string, re
 }
 
 func (s *Store) purgePatientCompartmentSQL(ctx context.Context, tenantID, patientID string, hardExpunge bool) ([]store.ResourceRecord, error) {
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	bucketPatID, fhirPatID, _, err := s.resolvePatientCompartmentBucketSQL(ctx, tenantID, patientID)
 	if err != nil {
 		if !errors.Is(err, store.ErrResourceDeleted) || !hardExpunge {
@@ -2663,8 +2664,9 @@ func (s *Store) purgePatientCompartmentSQL(ctx context.Context, tenantID, patien
 }
 
 func (s *Store) expungeResourcesSQL(ctx context.Context, params store.ExpungeParams) (int, error) {
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(params.TenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	if !params.ExpungeDeletedResources && !params.ExpungePreviousVersions && !params.ExpungeEverything {
 		params.ExpungeDeletedResources = true
 	}
@@ -2744,8 +2746,9 @@ func (s *Store) expungeResourcesSQL(ctx context.Context, params store.ExpungePar
 }
 
 func (s *Store) reindexSQL(ctx context.Context, params store.ReindexParams) (*store.ReindexResult, error) {
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(params.TenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	if params.ResType != "" && params.ResID != "" {
 		if _, err := s.readResourceWithMetaSQL(ctx, params.TenantID, params.ResType, params.ResID); err != nil {
 			return nil, err
@@ -3376,7 +3379,7 @@ func (s *Store) saveAuthCodeSQL(ctx context.Context, rawCode string, rec store.O
 	if err != nil {
 		return err
 	}
-	_, err = s.putClusterStateSQL(ctx, store.ClusterStateRecord{
+	_, err = s.PutClusterState(ctx, store.ClusterStateRecord{
 		Namespace: dorisNSOAuthAuthCode,
 		Key:       hashToken(rawCode),
 		TenantID:  rec.TenantID,
@@ -3387,7 +3390,7 @@ func (s *Store) saveAuthCodeSQL(ctx context.Context, rawCode string, rec store.O
 }
 
 func (s *Store) consumeAuthCodeSQL(ctx context.Context, rawCode string) (store.OAuthAuthCodeRecord, bool, error) {
-	cs, ok, err := s.consumeClusterStateSQL(ctx, dorisNSOAuthAuthCode, hashToken(rawCode))
+	cs, ok, err := s.ConsumeClusterState(ctx, dorisNSOAuthAuthCode, hashToken(rawCode))
 	if err != nil || !ok || cs == nil {
 		return store.OAuthAuthCodeRecord{}, false, err
 	}
@@ -3406,7 +3409,7 @@ func (s *Store) saveRefreshTokenSQL(ctx context.Context, rawToken string, rec st
 	if err != nil {
 		return err
 	}
-	_, err = s.putClusterStateSQL(ctx, store.ClusterStateRecord{
+	_, err = s.PutClusterState(ctx, store.ClusterStateRecord{
 		Namespace: dorisNSOAuthRefresh,
 		Key:       hashToken(rawToken),
 		TenantID:  rec.TenantID,
@@ -3417,7 +3420,7 @@ func (s *Store) saveRefreshTokenSQL(ctx context.Context, rawToken string, rec st
 }
 
 func (s *Store) peekRefreshTokenSQL(ctx context.Context, rawToken string) (store.OAuthRefreshTokenRecord, bool, error) {
-	cs, ok, err := s.getClusterStateSQL(ctx, dorisNSOAuthRefresh, hashToken(rawToken))
+	cs, ok, err := s.GetClusterState(ctx, dorisNSOAuthRefresh, hashToken(rawToken))
 	if err != nil || !ok || cs == nil {
 		return store.OAuthRefreshTokenRecord{}, false, err
 	}
@@ -3432,7 +3435,7 @@ func (s *Store) peekRefreshTokenSQL(ctx context.Context, rawToken string) (store
 }
 
 func (s *Store) consumeRefreshTokenSQL(ctx context.Context, rawToken string) (store.OAuthRefreshTokenRecord, bool, error) {
-	cs, ok, err := s.consumeClusterStateSQL(ctx, dorisNSOAuthRefresh, hashToken(rawToken))
+	cs, ok, err := s.ConsumeClusterState(ctx, dorisNSOAuthRefresh, hashToken(rawToken))
 	if err != nil || !ok || cs == nil {
 		return store.OAuthRefreshTokenRecord{}, false, err
 	}
@@ -3448,11 +3451,11 @@ func (s *Store) consumeRefreshTokenSQL(ctx context.Context, rawToken string) (st
 
 func (s *Store) revokeTokenSQL(ctx context.Context, rawToken string, ttl time.Duration) error {
 	h := hashToken(rawToken)
-	if _, err := s.deleteClusterStateSQL(ctx, dorisNSOAuthRefresh, h); err != nil {
+	if _, err := s.DeleteClusterState(ctx, dorisNSOAuthRefresh, h); err != nil {
 		return err
 	}
 	exp := time.Now().UTC().Add(ttl)
-	_, err := s.putClusterStateSQL(ctx, store.ClusterStateRecord{
+	_, err := s.PutClusterState(ctx, store.ClusterStateRecord{
 		Namespace: dorisNSOAuthRevoked,
 		Key:       h,
 		Value:     []byte{1},
@@ -3462,13 +3465,13 @@ func (s *Store) revokeTokenSQL(ctx context.Context, rawToken string, ttl time.Du
 }
 
 func (s *Store) isTokenRevokedSQL(ctx context.Context, rawToken string) (bool, error) {
-	_, ok, err := s.getClusterStateSQL(ctx, dorisNSOAuthRevoked, hashToken(rawToken))
+	_, ok, err := s.GetClusterState(ctx, dorisNSOAuthRevoked, hashToken(rawToken))
 	return ok, err
 }
 
 func (s *Store) claimNonceSQL(ctx context.Context, nonceKey string, ttl time.Duration) (bool, error) {
 	exp := time.Now().UTC().Add(ttl)
-	_, swapped, err := s.compareAndSwapClusterStateSQL(ctx, 0, store.ClusterStateRecord{
+	_, swapped, err := s.CompareAndSwapClusterState(ctx, 0, store.ClusterStateRecord{
 		Namespace: dorisNSReplayNonce,
 		Key:       hashToken("nonce:" + nonceKey),
 		Value:     []byte{1},

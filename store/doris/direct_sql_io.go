@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
@@ -722,9 +723,30 @@ func (s *Store) execChunkedInsertsSQL(ctx context.Context, tableRef string, cols
 	return nil
 }
 
+func runFlushTasks(ctx context.Context, tasks []func(context.Context) error) error {
+	switch len(tasks) {
+	case 0:
+		return nil
+	case 1:
+		return tasks[0](ctx)
+	default:
+		g, gCtx := errgroup.WithContext(ctx)
+		for _, fn := range tasks {
+			task := fn
+			g.Go(func() error {
+				return task(gCtx)
+			})
+		}
+		return g.Wait()
+	}
+}
+
 // flushEncodedBatchSQL writes encoded zero-blob resources (core tables or fhir_resource_index,
 // fhir_patient_identifier, fhir_observation_component, fhir_extension, fhir_resource_element,
-// and metadata-only fhir_resource_history) in chunked multi-row INSERTs.
+// and metadata-only fhir_resource_history) in three stages of chunked multi-row INSERTs:
+// Stage 1: version-scoped sidecar tables (in parallel),
+// Stage 2: primary core and rare-index tables (in parallel, after sidecars),
+// Stage 3: metadata history table (after primary tables commit).
 func (s *Store) flushEncodedBatchSQL(ctx context.Context, tenantID string, encoded []*EncodedResource) error {
 	if len(encoded) == 0 {
 		return nil
@@ -788,82 +810,70 @@ func (s *Store) flushEncodedBatchSQL(ctx context.Context, tenantID string, encod
 		histRows = append(histRows, e.HistoryRow.Values())
 	}
 
-	// Write version-scoped sidecar rows FIRST so readers hydrating via curStub.resVersion
-	// never observe a new version on the primary core/index table with missing sidecars.
-	// Orphaned sidecar rows from a mid-flush crash remain invisible until the primary row commits.
-	if len(patIDRows) > 0 {
-		tblRef, err := s.tenantTableRef(ctx, tenantID, "fhir_patient_identifier")
+	// Stage 1: Write version-scoped sidecar rows FIRST (in parallel across independent tables)
+	// so readers hydrating via curStub.resVersion never observe a new version on the primary
+	// core/index table with missing sidecars.
+	var sidecarTasks []func(context.Context) error
+	addStageTask := func(dst *[]func(context.Context) error, baseTbl string, cols []string, rows [][]any) error {
+		if len(rows) == 0 {
+			return nil
+		}
+		tblRef, err := s.tenantTableRef(ctx, tenantID, baseTbl)
 		if err != nil {
 			return err
 		}
-		if err := s.execChunkedInsertsSQL(ctx, tblRef, patIDCols, patIDRows); err != nil {
-			return fmt.Errorf("doris upsert fhir_patient_identifier: %w", err)
-		}
-	}
-	if len(obsCompRows) > 0 {
-		tblRef, err := s.tenantTableRef(ctx, tenantID, "fhir_observation_component")
-		if err != nil {
-			return err
-		}
-		if err := s.execChunkedInsertsSQL(ctx, tblRef, obsCompCols, obsCompRows); err != nil {
-			return fmt.Errorf("doris upsert fhir_observation_component: %w", err)
-		}
-	}
-	if len(extRows) > 0 {
-		tblRef, err := s.tenantTableRef(ctx, tenantID, "fhir_extension")
-		if err != nil {
-			return err
-		}
-		if err := s.execChunkedInsertsSQL(ctx, tblRef, extCols, extRows); err != nil {
-			return fmt.Errorf("doris upsert fhir_extension: %w", err)
-		}
-	}
-	if len(elemRows) > 0 {
-		tblRef, err := s.tenantTableRef(ctx, tenantID, "fhir_resource_element")
-		if err != nil {
-			return err
-		}
-		if err := s.execChunkedInsertsSQL(ctx, tblRef, elemCols, elemRows); err != nil {
-			return fmt.Errorf("doris upsert fhir_resource_element: %w", err)
-		}
+		*dst = append(*dst, func(taskCtx context.Context) error {
+			if err := s.execChunkedInsertsSQL(taskCtx, tblRef, cols, rows); err != nil {
+				return fmt.Errorf("doris upsert %s: %w", baseTbl, err)
+			}
+			return nil
+		})
+		return nil
 	}
 
+	if err := addStageTask(&sidecarTasks, "fhir_patient_identifier", patIDCols, patIDRows); err != nil {
+		return err
+	}
+	if err := addStageTask(&sidecarTasks, "fhir_observation_component", obsCompCols, obsCompRows); err != nil {
+		return err
+	}
+	if err := addStageTask(&sidecarTasks, "fhir_extension", extCols, extRows); err != nil {
+		return err
+	}
+	if err := addStageTask(&sidecarTasks, "fhir_resource_element", elemCols, elemRows); err != nil {
+		return err
+	}
+	if err := runFlushTasks(ctx, sidecarTasks); err != nil {
+		return err
+	}
+
+	// Stage 2: Write primary core and rare-index tables in parallel after sidecars commit.
 	sort.Strings(coreOrder)
+	var primaryTasks []func(context.Context) error
 	for _, tblName := range coreOrder {
-		tblRef, err := s.tenantTableRef(ctx, tenantID, tblName)
-		if err != nil {
-			return err
-		}
 		cRows := coreByTbl[tblName]
 		cols := cRows[0].Columns()
 		vals := make([][]any, 0, len(cRows))
 		for _, cr := range cRows {
 			vals = append(vals, cr.Values())
 		}
-		if err := s.execChunkedInsertsSQL(ctx, tblRef, cols, vals); err != nil {
-			return fmt.Errorf("doris upsert %s: %w", tblName, err)
+		if err := addStageTask(&primaryTasks, tblName, cols, vals); err != nil {
+			return err
 		}
+	}
+	if err := addStageTask(&primaryTasks, "fhir_resource_index", indexCols, indexRows); err != nil {
+		return err
+	}
+	if err := runFlushTasks(ctx, primaryTasks); err != nil {
+		return err
 	}
 
-	if len(indexRows) > 0 {
-		tblRef, err := s.tenantTableRef(ctx, tenantID, "fhir_resource_index")
-		if err != nil {
-			return err
-		}
-		if err := s.execChunkedInsertsSQL(ctx, tblRef, indexCols, indexRows); err != nil {
-			return fmt.Errorf("doris upsert fhir_resource_index: %w", err)
-		}
+	// Stage 3: Write metadata-only history after primary commit succeeds.
+	var historyTasks []func(context.Context) error
+	if err := addStageTask(&historyTasks, "fhir_resource_history", histCols, histRows); err != nil {
+		return err
 	}
-	if len(histRows) > 0 {
-		tblRef, err := s.tenantTableRef(ctx, tenantID, "fhir_resource_history")
-		if err != nil {
-			return err
-		}
-		if err := s.execChunkedInsertsSQL(ctx, tblRef, histCols, histRows); err != nil {
-			return fmt.Errorf("doris upsert fhir_resource_history: %w", err)
-		}
-	}
-	return nil
+	return runFlushTasks(ctx, historyTasks)
 }
 
 // persistPatientAPIDTombstoneSQL tombstones the old (prevPatientID, resID) MoW row
