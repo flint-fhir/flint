@@ -781,13 +781,48 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 		return nil, nil, err
 	}
 
+	auditBufferEnabled := false
+	hasAuditBufferEnv := false
+	if rawAuditBuf := strings.TrimSpace(getenv("FLINT_DORIS_AUDIT_BUFFER")); rawAuditBuf != "" {
+		hasAuditBufferEnv = true
+		auditBufferEnabled, err = parseOptionalBool(rawAuditBuf, "FLINT_DORIS_AUDIT_BUFFER")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	auditFlushInterval, err := parseOptionalDuration(getenv("FLINT_DORIS_AUDIT_FLUSH_INTERVAL"), "FLINT_DORIS_AUDIT_FLUSH_INTERVAL")
+	if err != nil {
+		return nil, nil, err
+	}
+	if auditFlushInterval < 0 {
+		return nil, nil, fmt.Errorf("invalid FLINT_DORIS_AUDIT_FLUSH_INTERVAL %v: must be >= 0", auditFlushInterval)
+	}
+	auditBatchSize, err := parseOptionalInt(getenv("FLINT_DORIS_AUDIT_BATCH_SIZE"), "FLINT_DORIS_AUDIT_BATCH_SIZE")
+	if err != nil {
+		return nil, nil, err
+	}
+	if auditBatchSize < 0 {
+		return nil, nil, fmt.Errorf("invalid FLINT_DORIS_AUDIT_BATCH_SIZE %d: must be >= 0", auditBatchSize)
+	}
+	auditQueueSize, err := parseOptionalInt(getenv("FLINT_DORIS_AUDIT_QUEUE_SIZE"), "FLINT_DORIS_AUDIT_QUEUE_SIZE")
+	if err != nil {
+		return nil, nil, err
+	}
+	if auditQueueSize < 0 {
+		return nil, nil, fmt.Errorf("invalid FLINT_DORIS_AUDIT_QUEUE_SIZE %d: must be >= 0", auditQueueSize)
+	}
+
 	dbName := strings.TrimSpace(getenv("FLINT_DORIS_DATABASE"))
 	var (
 		dorisDB                *sql.DB
 		lockDB                 *sql.DB
+		ds                     *doris.Store
 		sessionGroupConfigured bool
 	)
 	closeDBs := func() {
+		if ds != nil {
+			_ = ds.Close()
+		}
 		if lockDB != nil {
 			_ = lockDB.Close()
 		}
@@ -829,6 +864,10 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 		sessionGroupConfigured = true
 	}
 
+	if !hasAuditBufferEnv {
+		auditBufferEnabled = dorisDB != nil
+	}
+
 	opts := []doris.Option{
 		doris.WithGroupCommit(groupCommit),
 		doris.WithDatabase(dbName),
@@ -841,6 +880,12 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 		doris.WithGroupCommitIntervalMs(groupCommitIntervalMs),
 		doris.WithResourceLimits(limits),
 		doris.WithSessionGroupCommitConfigured(sessionGroupConfigured),
+		doris.WithAuditBuffer(doris.AuditBufferConfig{
+			Enabled:       auditBufferEnabled,
+			FlushInterval: auditFlushInterval,
+			MaxBatchSize:  auditBatchSize,
+			MaxQueueSize:  auditQueueSize,
+		}),
 	}
 
 	if lockPGDSN := strings.TrimSpace(getenv("FLINT_DORIS_LOCK_POSTGRES_DSN")); lockPGDSN != "" {
@@ -862,10 +907,19 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 			closeDBs()
 			return nil, nil, fmt.Errorf("ensure doris row lock table: %w", err)
 		}
-		opts = append(opts, doris.WithRowLocker(locker))
+		pgState, err := doris.NewPostgresClusterStateBackend(lockDB)
+		if err != nil {
+			closeDBs()
+			return nil, nil, fmt.Errorf("create doris postgres cluster state backend: %w", err)
+		}
+		if err := pgState.EnsureTable(context.Background()); err != nil {
+			closeDBs()
+			return nil, nil, fmt.Errorf("ensure doris postgres cluster state table: %w", err)
+		}
+		opts = append(opts, doris.WithRowLocker(locker), doris.WithClusterStateBackend(pgState))
 	}
 
-	ds := doris.New(dorisDB, opts...)
+	ds = doris.New(dorisDB, opts...)
 	return ds, closeDBs, nil
 }
 

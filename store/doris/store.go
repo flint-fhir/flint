@@ -87,6 +87,14 @@ func WithRowLocker(locker RowLocker) Option {
 	}
 }
 
+// WithClusterStateBackend attaches an external OLTP backend (such as PostgresClusterStateBackend)
+// for high-churn OAuth grants, refresh tokens, revocations, replay nonces, and cluster state.
+func WithClusterStateBackend(backend ClusterStateBackend) Option {
+	return func(s *Store) {
+		s.clusterState = backend
+	}
+}
+
 // WithLockTTL configures the lease TTL acquired from RowLocker (default: 15s).
 func WithLockTTL(ttl time.Duration) Option {
 	return func(s *Store) {
@@ -214,18 +222,22 @@ type Store struct {
 	groupCommitIntervalMs        int
 	resourceLimits               ResourceLimits
 	rowLocker                    RowLocker
+	clusterState                 ClusterStateBackend
 	lockTTL                      time.Duration
 	directSQL                    bool
 	sessionGroupCommitConfigured bool
 	writeMaxAttempts             int
 	writeRetryBaseDelay          time.Duration
+	auditBufCfg                  AuditBufferConfig
+	auditBuf                     *auditBuffer
 
 	provisionMu        sync.Mutex
 	provisionedTenants sync.Map
 
-	// Bundle-level RWMutex: standalone mutators hold RLock; ExecuteTransactionBundle holds Lock
-	// so snapshot capture and compensating rollback are strictly isolated from concurrent writes.
-	txMu sync.RWMutex
+	// Sharded per-tenant bundle RWMutex: standalone mutators hold RLock on their tenant's
+	// stripe; ExecuteTransactionBundle holds Lock on that tenant's stripe so one tenant's
+	// transaction Bundle never stalls concurrent writes for other tenants.
+	txStripes [64]sync.RWMutex
 
 	// Sharded concurrency coordinator for TOCTOU-free conditional writes & If-Match checks
 	stripes [64]sync.Mutex
@@ -277,7 +289,40 @@ func New(db *sql.DB, opts ...Option) *Store {
 			opt(s)
 		}
 	}
+	if s.auditBufCfg.Enabled && s.db != nil {
+		s.auditBuf = newAuditBuffer(s, s.auditBufCfg)
+	}
 	return s
+}
+
+// Close flushes any buffered audit events and stops background store workers.
+func (s *Store) Close() error {
+	if s == nil || s.auditBuf == nil {
+		return nil
+	}
+	return s.auditBuf.close()
+}
+
+// FlushAuditBuffer synchronously flushes queued audit events to Doris.
+func (s *Store) FlushAuditBuffer(ctx context.Context) error {
+	if s == nil || s.auditBuf == nil {
+		return nil
+	}
+	return s.auditBuf.flush(ctx)
+}
+
+// AuditBufferStats returns queue depth and flush/drop counters when buffered audit writing is enabled.
+func (s *Store) AuditBufferStats() (AuditBufferStats, bool) {
+	if s == nil || s.auditBuf == nil {
+		return AuditBufferStats{}, false
+	}
+	return s.auditBuf.stats(), true
+}
+
+func (s *Store) tenantTxMu(tenantID string) *sync.RWMutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(tenantID))
+	return &s.txStripes[int(h.Sum32()%uint32(len(s.txStripes)))]
 }
 
 // BackendName returns the canonical identifier of this analytical and operational backend.
@@ -585,8 +630,9 @@ func (s *Store) WriteResourceWithMeta(ctx context.Context, input store.ResourceI
 	if strings.TrimSpace(input.TenantID) == "" {
 		return nil, store.ErrNoTenant
 	}
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(input.TenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	unlock := s.lockTenantResourceType(input.TenantID, input.ResType)
 	defer unlock()
 	rel, err := s.acquireRowLock(ctx, "res:"+resKey(input.TenantID, input.ResType, input.ResID))
@@ -732,8 +778,9 @@ func (s *Store) WriteBatch(ctx context.Context, inputs []store.ResourceInput) er
 		return nil
 	}
 
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	unlockStripes := s.lockBatchStripes(inputs)
 	defer unlockStripes()
 	if s.DirectSQL() {
@@ -795,8 +842,9 @@ func (s *Store) WriteBatch(ctx context.Context, inputs []store.ResourceInput) er
 // ConditionalCreateResource evaluates an If-None-Exist search query under the distributed RowLocker
 // and sharded concurrency coordinator, preventing TOCTOU duplicate creation races on Apache Doris.
 func (s *Store) ConditionalCreateResource(ctx context.Context, input store.ResourceInput, condParams store.SearchParams) (*store.ResourceRecord, bool, error) {
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(input.TenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	unlock := s.lockTenantResourceType(input.TenantID, input.ResType)
 	defer unlock()
 	rel, err := s.acquireRowLock(ctx, "cond:"+input.TenantID+":"+input.ResType)
@@ -837,8 +885,9 @@ func (s *Store) ConditionalUpdateResource(
 	condParams store.SearchParams,
 	buildInput func(matchedID string, isExisting bool) (store.ResourceInput, error),
 ) (*store.ResourceRecord, error) {
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	unlock := s.lockTenantResourceType(tenantID, resType)
 	defer unlock()
 	rel, err := s.acquireRowLock(ctx, "cond:"+tenantID+":"+resType)
@@ -903,8 +952,9 @@ func (s *Store) ConditionalDeleteResources(
 	maxCount int,
 	verifyMatch func(matchedID string) error,
 ) ([]store.ResourceRecord, error) {
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	unlock := s.lockTenantResourceType(tenantID, resType)
 	defer unlock()
 	rel, err := s.acquireRowLock(ctx, "cond:"+tenantID+":"+resType)
@@ -964,8 +1014,9 @@ func (s *Store) ExecuteTransactionBundle(ctx context.Context, ops []store.Bundle
 		}
 	}
 
-	s.txMu.Lock()
-	defer s.txMu.Unlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.Lock()
+	defer txMu.Unlock()
 	rel, err := s.acquireRowLock(ctx, "tx:"+tenantID)
 	if err != nil {
 		return nil, err
@@ -1310,8 +1361,9 @@ func (s *Store) DeleteResourceWithMeta(ctx context.Context, tenantID, resType, r
 
 // DeleteResourceWithExpectedVersion soft-deletes a resource while enforcing If-Match when expectedVersion > 0.
 func (s *Store) DeleteResourceWithExpectedVersion(ctx context.Context, tenantID, resType, resID string, expectedVersion int) (*store.ResourceRecord, error) {
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	unlock := s.lockTenantResourceType(tenantID, resType)
 	defer unlock()
 	rel, err := s.acquireRowLock(ctx, "res:"+resKey(tenantID, resType, resID))
@@ -1406,8 +1458,9 @@ func (s *Store) Reindex(ctx context.Context, params store.ReindexParams) (*store
 	if s.DirectSQL() {
 		return s.reindexSQL(ctx, params)
 	}
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(params.TenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	if params.ResType != "" && params.ResID != "" {
 		if _, err := s.ReadResourceWithMeta(ctx, params.TenantID, params.ResType, params.ResID); err != nil {
 			return nil, err
@@ -2508,8 +2561,9 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 	if s.DirectSQL() {
 		return s.purgePatientCompartmentSQL(ctx, tenantID, patientID, hardExpunge)
 	}
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(tenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	patRec, err := s.ReadResourceWithMeta(ctx, tenantID, "Patient", patientID)
 	if err != nil {
 		if !errors.Is(err, store.ErrResourceDeleted) || !hardExpunge {
@@ -2618,8 +2672,9 @@ func (s *Store) ExpungeResources(ctx context.Context, params store.ExpungeParams
 	if s.DirectSQL() {
 		return s.expungeResourcesSQL(ctx, params)
 	}
-	s.txMu.RLock()
-	defer s.txMu.RUnlock()
+	txMu := s.tenantTxMu(params.TenantID)
+	txMu.RLock()
+	defer txMu.RUnlock()
 	if !params.ExpungeDeletedResources && !params.ExpungePreviousVersions && !params.ExpungeEverything {
 		params.ExpungeDeletedResources = true
 	}
@@ -2709,6 +2764,10 @@ func (s *Store) WriteAuditEvent(ctx context.Context, rec store.AuditRecord) erro
 		s.mu.Unlock()
 	}
 
+	if s.auditBuf != nil && s.auditBuf.enqueue(auditRecordToRow(rec, outcomeDesc)) {
+		return nil
+	}
+
 	auditTbl, err := s.tenantTableRef(ctx, rec.TenantID, "fhir_audit_event")
 	if err != nil {
 		return err
@@ -2724,6 +2783,11 @@ func (s *Store) WriteAuditEvent(ctx context.Context, rec store.AuditRecord) erro
 // ReadAuditEvent reads a single AuditRecord by (tenant_id, audit_id).
 func (s *Store) ReadAuditEvent(ctx context.Context, tenantID, auditID string) (*store.AuditRecord, error) {
 	if s.DirectSQL() {
+		if s.auditBuf != nil {
+			if err := s.auditBuf.flush(ctx); err != nil {
+				return nil, err
+			}
+		}
 		return s.readAuditEventSQL(ctx, tenantID, auditID)
 	}
 	s.mu.RLock()
@@ -2740,6 +2804,11 @@ func (s *Store) ReadAuditEvent(ctx context.Context, tenantID, auditID string) (*
 // QueryAuditEvents searches persisted AuditRecords ordered by recorded descending.
 func (s *Store) QueryAuditEvents(ctx context.Context, params store.AuditQueryParams) ([]store.AuditRecord, int, error) {
 	if s.DirectSQL() {
+		if s.auditBuf != nil {
+			if err := s.auditBuf.flush(ctx); err != nil {
+				return nil, 0, err
+			}
+		}
 		return s.queryAuditEventsSQL(ctx, params)
 	}
 	s.mu.RLock()
@@ -2798,7 +2867,7 @@ func (s *Store) SaveAuthCode(ctx context.Context, rawCode string, rec store.OAut
 	if rawCode == "" {
 		return nil
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.saveAuthCodeSQL(ctx, rawCode, rec)
 	}
 	s.mu.Lock()
@@ -2812,7 +2881,7 @@ func (s *Store) ConsumeAuthCode(ctx context.Context, rawCode string) (store.OAut
 	if rawCode == "" {
 		return store.OAuthAuthCodeRecord{}, false, nil
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.consumeAuthCodeSQL(ctx, rawCode)
 	}
 	h := hashToken(rawCode)
@@ -2834,7 +2903,7 @@ func (s *Store) SaveRefreshToken(ctx context.Context, rawToken string, rec store
 	if rawToken == "" {
 		return nil
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.saveRefreshTokenSQL(ctx, rawToken, rec)
 	}
 	s.mu.Lock()
@@ -2848,7 +2917,7 @@ func (s *Store) PeekRefreshToken(ctx context.Context, rawToken string) (store.OA
 	if rawToken == "" {
 		return store.OAuthRefreshTokenRecord{}, false, nil
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.peekRefreshTokenSQL(ctx, rawToken)
 	}
 	h := hashToken(rawToken)
@@ -2869,7 +2938,7 @@ func (s *Store) ConsumeRefreshToken(ctx context.Context, rawToken string) (store
 	if rawToken == "" {
 		return store.OAuthRefreshTokenRecord{}, false, nil
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.consumeRefreshTokenSQL(ctx, rawToken)
 	}
 	h := hashToken(rawToken)
@@ -2894,7 +2963,7 @@ func (s *Store) RevokeToken(ctx context.Context, rawToken string, ttl time.Durat
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.revokeTokenSQL(ctx, rawToken, ttl)
 	}
 	h := hashToken(rawToken)
@@ -2910,7 +2979,7 @@ func (s *Store) IsTokenRevoked(ctx context.Context, rawToken string) (bool, erro
 	if rawToken == "" {
 		return false, nil
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.isTokenRevokedSQL(ctx, rawToken)
 	}
 	h := hashToken(rawToken)
@@ -2931,7 +3000,7 @@ func (s *Store) ClaimNonce(ctx context.Context, nonceKey string, ttl time.Durati
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
-	if s.DirectSQL() {
+	if s.DirectSQL() || s.clusterState != nil {
 		return s.claimNonceSQL(ctx, nonceKey, ttl)
 	}
 	rel, err := s.acquireRowLock(ctx, "nonce:"+nonceKey)
@@ -3021,10 +3090,13 @@ func (s *Store) GetOrCreateClusterSecret(ctx context.Context, key string, genera
 	return append([]byte(nil), stored...), nil
 }
 
-// PutClusterState upserts a versioned cluster state entry in Doris.
+// PutClusterState upserts a versioned cluster state entry in Doris (or configured ClusterStateBackend).
 func (s *Store) PutClusterState(ctx context.Context, rec store.ClusterStateRecord) (store.ClusterStateRecord, error) {
 	if rec.Namespace == "" || rec.Key == "" {
 		return rec, nil
+	}
+	if s.clusterState != nil {
+		return s.clusterState.PutClusterState(ctx, rec)
 	}
 	if s.DirectSQL() {
 		return s.putClusterStateSQL(ctx, rec)
@@ -3065,6 +3137,9 @@ func (s *Store) GetClusterState(ctx context.Context, namespace, key string) (*st
 	if namespace == "" || key == "" {
 		return nil, false, nil
 	}
+	if s.clusterState != nil {
+		return s.clusterState.GetClusterState(ctx, namespace, key)
+	}
 	if s.DirectSQL() {
 		return s.getClusterStateSQL(ctx, namespace, key)
 	}
@@ -3083,6 +3158,9 @@ func (s *Store) GetClusterState(ctx context.Context, namespace, key string) (*st
 func (s *Store) GetClusterStateBySecondary(ctx context.Context, namespace, secondaryKey string) (*store.ClusterStateRecord, bool, error) {
 	if namespace == "" || secondaryKey == "" {
 		return nil, false, nil
+	}
+	if s.clusterState != nil {
+		return s.clusterState.GetClusterStateBySecondary(ctx, namespace, secondaryKey)
 	}
 	if s.DirectSQL() {
 		return s.getClusterStateBySecondarySQL(ctx, namespace, secondaryKey)
@@ -3111,6 +3189,9 @@ func (s *Store) GetClusterStateBySecondary(ctx context.Context, namespace, secon
 func (s *Store) CompareAndSwapClusterState(ctx context.Context, expectedVersion int64, rec store.ClusterStateRecord) (store.ClusterStateRecord, bool, error) {
 	if rec.Namespace == "" || rec.Key == "" {
 		return store.ClusterStateRecord{}, false, nil
+	}
+	if s.clusterState != nil {
+		return s.clusterState.CompareAndSwapClusterState(ctx, expectedVersion, rec)
 	}
 	if s.DirectSQL() {
 		return s.compareAndSwapClusterStateSQL(ctx, expectedVersion, rec)
@@ -3163,6 +3244,9 @@ func (s *Store) ConsumeClusterState(ctx context.Context, namespace, key string) 
 	if namespace == "" || key == "" {
 		return nil, false, nil
 	}
+	if s.clusterState != nil {
+		return s.clusterState.ConsumeClusterState(ctx, namespace, key)
+	}
 	if s.DirectSQL() {
 		return s.consumeClusterStateSQL(ctx, namespace, key)
 	}
@@ -3196,6 +3280,9 @@ func (s *Store) DeleteClusterState(ctx context.Context, namespace, key string) (
 	if namespace == "" || key == "" {
 		return false, nil
 	}
+	if s.clusterState != nil {
+		return s.clusterState.DeleteClusterState(ctx, namespace, key)
+	}
 	if s.DirectSQL() {
 		return s.deleteClusterStateSQL(ctx, namespace, key)
 	}
@@ -3216,6 +3303,9 @@ func (s *Store) DeleteClusterState(ctx context.Context, namespace, key string) (
 func (s *Store) ListClusterStates(ctx context.Context, namespace, tenantID string) ([]store.ClusterStateRecord, error) {
 	if namespace == "" {
 		return nil, nil
+	}
+	if s.clusterState != nil {
+		return s.clusterState.ListClusterStates(ctx, namespace, tenantID)
 	}
 	if s.DirectSQL() {
 		return s.listClusterStatesSQL(ctx, namespace, tenantID)
