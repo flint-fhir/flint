@@ -812,6 +812,30 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 		return nil, nil, fmt.Errorf("invalid FLINT_DORIS_AUDIT_QUEUE_SIZE %d: must be >= 0", auditQueueSize)
 	}
 
+	streamLoadAddr := strings.TrimSpace(getenv("FLINT_DORIS_HTTP_ADDR"))
+	streamLoadTimeout, err := parseOptionalDuration(getenv("FLINT_DORIS_STREAM_LOAD_TIMEOUT"), "FLINT_DORIS_STREAM_LOAD_TIMEOUT")
+	if err != nil {
+		return nil, nil, err
+	}
+	if streamLoadTimeout < 0 {
+		return nil, nil, fmt.Errorf("invalid FLINT_DORIS_STREAM_LOAD_TIMEOUT %v: must be >= 0", streamLoadTimeout)
+	}
+	streamLoadBatchThreshold, err := parseOptionalInt(getenv("FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD"), "FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD")
+	if err != nil {
+		return nil, nil, err
+	}
+	if streamLoadBatchThreshold < 0 {
+		return nil, nil, fmt.Errorf("invalid FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD %d: must be >= 0", streamLoadBatchThreshold)
+	}
+	streamLoadCfg := doris.StreamLoadConfig{
+		HTTPAddr:       streamLoadAddr,
+		Timeout:        streamLoadTimeout,
+		BatchThreshold: streamLoadBatchThreshold,
+	}
+	if err := doris.ValidateStreamLoadConfig(streamLoadCfg); err != nil {
+		return nil, nil, err
+	}
+
 	dbName := strings.TrimSpace(getenv("FLINT_DORIS_DATABASE"))
 	var (
 		dorisDB                *sql.DB
@@ -831,7 +855,8 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 		}
 	}
 
-	if dorisDSN := strings.TrimSpace(getenv("FLINT_DORIS_DSN")); dorisDSN != "" {
+	dorisDSN := strings.TrimSpace(getenv("FLINT_DORIS_DSN"))
+	if dorisDSN != "" {
 		normalizedDSN, err := doris.NormalizeDSN(dorisDSN, doris.DSNOptions{
 			DefaultDatabase: dbName,
 			GroupCommit:     groupCommit,
@@ -886,6 +911,18 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 			MaxBatchSize:  auditBatchSize,
 			MaxQueueSize:  auditQueueSize,
 		}),
+	}
+	if streamLoadAddr != "" {
+		if dorisDSN != "" {
+			slUser, slPass, err := doris.ParseDSNCredentials(dorisDSN)
+			if err != nil {
+				closeDBs()
+				return nil, nil, err
+			}
+			streamLoadCfg.User = slUser
+			streamLoadCfg.Password = slPass
+		}
+		opts = append(opts, doris.WithStreamLoad(streamLoadCfg))
 	}
 
 	if lockPGDSN := strings.TrimSpace(getenv("FLINT_DORIS_LOCK_POSTGRES_DSN")); lockPGDSN != "" {

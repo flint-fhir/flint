@@ -218,7 +218,7 @@ func (b *auditBuffer) flush(ctx context.Context) error {
 			}
 			continue
 		}
-		if err := b.store.execChunkedInsertsSQL(ctx, auditTbl, dorisAuditInsertCols, rows); err != nil {
+		if err := b.store.execTableRowsSQL(ctx, auditTbl, dorisAuditInsertCols, rows, true); err != nil {
 			b.flushErrors.Add(1)
 			if firstErr == nil {
 				firstErr = fmt.Errorf("doris flush fhir_audit_event batch: %w", err)

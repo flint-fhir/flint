@@ -868,19 +868,22 @@ func TestOpenDorisStoreProductionConfigurationAndErrors(t *testing.T) {
 	var seenDrivers []string
 	var seenDSNs []string
 	env := map[string]string{
-		"FLINT_DORIS_DSN":               "flint_svc:secret@tcp(doris-fe:9030)/",
-		"FLINT_DORIS_DATABASE":          "flint_meta",
-		"FLINT_DORIS_GROUP_COMMIT":      "async_mode",
-		"FLINT_DORIS_TENANT_ISOLATION":  "database",
-		"FLINT_DORIS_AUTO_PROVISION":    "true",
-		"FLINT_DORIS_REPLICATION_NUM":   "3",
-		"FLINT_DORIS_REQUIRE_NON_ROOT":  "true",
-		"FLINT_DORIS_WORKLOAD_GROUP":    "flint_wg",
-		"FLINT_DORIS_COMPUTE_GROUP":     "cg1",
-		"FLINT_DORIS_EXEC_MEM_LIMIT":    "1073741824",
-		"FLINT_DORIS_CPU_THREADS":       "4",
-		"FLINT_DORIS_QUERY_TIMEOUT":     "20",
-		"FLINT_DORIS_LOCK_POSTGRES_DSN": "postgres://locker@pg:5432/locks",
+		"FLINT_DORIS_DSN":                         "flint_svc:secret@tcp(doris-fe:9030)/",
+		"FLINT_DORIS_DATABASE":                    "flint_meta",
+		"FLINT_DORIS_GROUP_COMMIT":                "async_mode",
+		"FLINT_DORIS_TENANT_ISOLATION":            "database",
+		"FLINT_DORIS_AUTO_PROVISION":              "true",
+		"FLINT_DORIS_REPLICATION_NUM":             "3",
+		"FLINT_DORIS_REQUIRE_NON_ROOT":            "true",
+		"FLINT_DORIS_WORKLOAD_GROUP":              "flint_wg",
+		"FLINT_DORIS_COMPUTE_GROUP":               "cg1",
+		"FLINT_DORIS_EXEC_MEM_LIMIT":              "1073741824",
+		"FLINT_DORIS_CPU_THREADS":                 "4",
+		"FLINT_DORIS_QUERY_TIMEOUT":               "20",
+		"FLINT_DORIS_LOCK_POSTGRES_DSN":           "postgres://locker@pg:5432/locks",
+		"FLINT_DORIS_HTTP_ADDR":                   "http://doris.data.svc.cluster.local:8030",
+		"FLINT_DORIS_STREAM_LOAD_TIMEOUT":         "15s",
+		"FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD": "25",
 	}
 	ds, cleanup, err := openDorisStore(
 		func(k string) string { return env[k] },
@@ -909,6 +912,8 @@ func TestOpenDorisStoreProductionConfigurationAndErrors(t *testing.T) {
 	assert.Contains(t, seenDSNs[0], "/flint_meta?")
 	_, auditBufEnabled := ds.AuditBufferStats()
 	assert.True(t, auditBufEnabled, "audit buffer should be enabled by default when Doris DB is configured")
+	assert.True(t, ds.StreamLoadEnabled(), "stream load should be enabled when FLINT_DORIS_HTTP_ADDR is set")
+	assert.Equal(t, doris.StreamLoadStats{}, ds.StreamLoadStats())
 
 	// End-to-end run with -store=doris exercises run() database isolation cleanup branch
 	// (omit FLINT_DORIS_LOCK_POSTGRES_DSN since flintd_stub_ok returns zero rows on RETURNING)
@@ -1018,6 +1023,21 @@ func TestOpenDorisStoreProductionConfigurationAndErrors(t *testing.T) {
 			name:      "invalid audit flush interval",
 			overrides: map[string]string{"FLINT_DORIS_AUDIT_FLUSH_INTERVAL": "-5s"},
 			errSub:    "FLINT_DORIS_AUDIT_FLUSH_INTERVAL",
+		},
+		{
+			name:      "invalid stream load http addr",
+			overrides: map[string]string{"FLINT_DORIS_HTTP_ADDR": "ftp://bad"},
+			errSub:    "stream load http addr",
+		},
+		{
+			name:      "invalid stream load timeout",
+			overrides: map[string]string{"FLINT_DORIS_STREAM_LOAD_TIMEOUT": "not-a-dur"},
+			errSub:    "FLINT_DORIS_STREAM_LOAD_TIMEOUT",
+		},
+		{
+			name:      "invalid stream load batch threshold",
+			overrides: map[string]string{"FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD": "-1"},
+			errSub:    "FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD",
 		},
 	}
 
