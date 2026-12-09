@@ -46,7 +46,9 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       hl7-validator:
-        image: infernocommunity/inferno-resource-validator:latest
+        # Pin >=1.0.88-pre (org.hl7.fhir.core 7.0.9 + TerminologyClientContext fix); :latest (1.0.84)
+        # triggers tx.fhir.org upload-special-code-systems rejection on US Core v7/v8 OMB race/ethnicity.
+        image: infernocommunity/inferno-resource-validator:1.0.88-pre
         env:
           SESSION_CACHE_DURATION: "-1"
           # tx.fhir.org refuses a request over 10 MB from a client that has no terminology cache id.
