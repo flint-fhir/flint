@@ -58,6 +58,15 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Test & Vet fhirkit Submodule (Dependency Purity Gate)
+        run: |
+          cd fhirkit
+          go test -v -race -cover ./...
+          go vet ./...
+          go list -m -f '{{if and (not .Main) (not .Indirect)}}{{.Path}}{{end}}' all | awk 'NF' | sort > /tmp/fhirkit-direct-deps.txt
+          printf "github.com/google/fhir/go\ngoogle.golang.org/protobuf\n" | sort > /tmp/fhirkit-expected-deps.txt
+          diff -u /tmp/fhirkit-expected-deps.txt /tmp/fhirkit-direct-deps.txt
+
       - name: Pure-Go Embedded SDK & Installer Gate (CGO_ENABLED=0)
         run: |
           CGO_ENABLED=0 go test -v -cover ./examples/...

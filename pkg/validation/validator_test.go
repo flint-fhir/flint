@@ -635,3 +635,13 @@ func TestValidationEngine_StrictUnknownAndTypes(t *testing.T) {
 		}
 	})
 }
+
+func TestDefaultSchemas_Shim(t *testing.T) {
+	schemas := validation.DefaultSchemas()
+	if len(schemas) == 0 {
+		t.Fatal("expected DefaultSchemas to return non-empty map")
+	}
+	if _, ok := schemas["Patient"]; !ok {
+		t.Fatal("expected DefaultSchemas to include Patient")
+	}
+}
