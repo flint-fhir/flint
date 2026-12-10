@@ -3,6 +3,7 @@ module github.com/flint-fhir/flint
 go 1.26.1
 
 require (
+	github.com/flint-fhir/flint/fhirkit v0.0.0
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/google/fhir/go v0.7.4
 	github.com/google/uuid v1.6.0
@@ -10,10 +11,14 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/twmb/franz-go v1.22.1
 	go.temporal.io/sdk v1.49.0
+	golang.org/x/sync v0.24.0
+	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.12
 	hegel.dev/go/hegel v0.9.17
 	modernc.org/sqlite v1.62.0
 )
+
+replace github.com/flint-fhir/flint/fhirkit => ./fhirkit
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -38,13 +43,11 @@ require (
 	go.temporal.io/api v1.63.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/net v0.62.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 	golang.org/x/time v0.3.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261005182115-fad411399dd8 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261005182115-fad411399dd8 // indirect
-	google.golang.org/grpc v1.83.2 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
