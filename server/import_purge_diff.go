@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -22,6 +23,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/dynamicpb"
 
+	"github.com/flint-fhir/flint/fhirkit/stream"
 	"github.com/flint-fhir/flint/pkg/auth"
 	automq "github.com/flint-fhir/flint/pkg/cdc"
 	"github.com/flint-fhir/flint/pkg/fhirutil"
@@ -46,9 +48,33 @@ type importSourceBlock struct {
 	SourceURL    string
 }
 
-// handleBulkImport handles POST /fhir/r4/{tenant}/$import — HL7 Bulk Data Access NDJSON import.
-// Accepts either a FHIR Parameters resource (with inputFormat and repeated input blocks containing
-// type + url / data: URI / content) or a raw application/fhir+ndjson stream.
+// isDelimitedProtoContentType returns true for length-delimited Protobuf $import streams:
+// application/x-protobuf-delimited or application/fhir+protobuf|application/x-protobuf; framing=delimited.
+func isDelimitedProtoContentType(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	raw := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if raw == "" {
+		return false
+	}
+	mediaType, params, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(mediaType) {
+	case "application/x-protobuf-delimited":
+		return true
+	case "application/fhir+protobuf", "application/x-protobuf", "application/protobuf":
+		return strings.EqualFold(strings.TrimSpace(params["framing"]), "delimited")
+	default:
+		return false
+	}
+}
+
+// handleBulkImport handles POST /fhir/r4/{tenant}/$import — HL7 Bulk Data Access NDJSON & delimited Proto3 import.
+// Accepts a FHIR Parameters resource, raw application/fhir+ndjson stream, single Bundle protobuf,
+// or varint-delimited ContainedResource stream (application/fhir+protobuf; framing=delimited).
 // Supports both synchronous 200 OK OperationOutcome and Prefer: respond-async 202 Accepted job polling.
 func (s *Server) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
@@ -61,6 +87,11 @@ func (s *Server) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 	if hasSecCtx && auth.IsPatientRestricted(secCtx) {
 		writeOperationOutcome(w, http.StatusForbidden, "forbidden",
 			"patient-scoped tokens cannot invoke system-level $import")
+		return
+	}
+
+	if isDelimitedProtoContentType(r) {
+		s.handleBulkImportDelimitedProto(w, r, tenant, secCtx)
 		return
 	}
 
@@ -114,6 +145,45 @@ func (s *Server) handleBulkImport(w http.ResponseWriter, r *http.Request) {
 			importErrs = append(importErrs, fmt.Sprintf("input[%d] read error: %v", blockIdx, err))
 		}
 	}
+
+	s.finalizeBulkImportResponse(w, r, tenant, importedCount, countsByType, importErrs)
+}
+
+func (s *Server) handleBulkImportDelimitedProto(w http.ResponseWriter, r *http.Request, tenant string, secCtx *auth.SecurityContext) {
+	reader := stream.NewProtoDelimReader(io.LimitReader(r.Body, 50*1024*1024), 10*1024*1024)
+	importedCount := 0
+	countsByType := make(map[string]int)
+	var importErrs []string
+	frameNum := 0
+
+	for {
+		resType, protoBytes, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		frameNum++
+		if err != nil {
+			importErrs = append(importErrs, fmt.Sprintf("frame %d: %v", frameNum, err))
+			break
+		}
+		rt, _, impErr := s.importSingleProtoResource(r.Context(), tenant, resType, protoBytes, secCtx)
+		if impErr != nil {
+			importErrs = append(importErrs, fmt.Sprintf("frame %d (%s): %v", frameNum, resType, impErr))
+			continue
+		}
+		importedCount++
+		countsByType[rt]++
+	}
+
+	if frameNum == 0 && len(importErrs) == 0 {
+		writeOperationOutcome(w, http.StatusBadRequest, "required", "empty request body for $import")
+		return
+	}
+
+	s.finalizeBulkImportResponse(w, r, tenant, importedCount, countsByType, importErrs)
+}
+
+func (s *Server) finalizeBulkImportResponse(w http.ResponseWriter, r *http.Request, tenant string, importedCount int, countsByType map[string]int, importErrs []string) {
 
 	if isAsyncPrefer(r) {
 		jobID := fmt.Sprintf("imp-%s", generateID())
@@ -428,6 +498,73 @@ func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expecte
 		return "", "", fmt.Errorf("marshal %s proto: %v", resType, err)
 	}
 
+	if err := s.persistImportedProtoResource(ctx, tenant, resType, resID, protoBytes); err != nil {
+		return "", "", err
+	}
+	return resType, resID, nil
+}
+
+func (s *Server) importSingleProtoResource(ctx context.Context, tenant, resType string, protoBytes []byte, secCtx *auth.SecurityContext) (string, string, error) {
+	resType = strings.TrimSpace(resType)
+	if resType == "" {
+		return "", "", fmt.Errorf("missing resourceType")
+	}
+	md, ok := s.protoRegistry[resType]
+	if !ok {
+		return "", "", fmt.Errorf("unsupported resourceType %q", resType)
+	}
+	if secCtx != nil {
+		if !auth.Allows(secCtx, resType, auth.ActionCreate) && !auth.Allows(secCtx, resType, auth.ActionUpdate) {
+			return "", "", fmt.Errorf("insufficient SMART scope to import %s", resType)
+		}
+	}
+
+	msg := dynamicpb.NewMessage(md)
+	if err := proto.Unmarshal(protoBytes, msg); err != nil {
+		return "", "", fmt.Errorf("unmarshal %s proto: %v", resType, err)
+	}
+
+	if s.validator != nil {
+		resMap, err := fhirutil.ProtoBytesToFHIRMap(md, resType, protoBytes, 0, time.Time{})
+		if err != nil {
+			return "", "", fmt.Errorf("decode %s for validation: %v", resType, err)
+		}
+		outcome := s.validator.ValidateResource(resType, resMap)
+		if !outcome.IsValid() {
+			if len(outcome.Issues) > 0 {
+				return "", "", fmt.Errorf("validation failed for %s: %s", resType, outcome.Issues[0].Diagnostics)
+			}
+			return "", "", fmt.Errorf("validation failed for %s", resType)
+		}
+	}
+	if strings.EqualFold(resType, "Subscription") {
+		rawJSON, err := fhirutil.DenormalizeProtoJSONToFHIRJSON(md, resType, protoBytes, 0, time.Time{})
+		if err != nil {
+			return "", "", fmt.Errorf("encode Subscription for validation: %v", err)
+		}
+		if err := s.validateSubscriptionResourceJSON(resType, rawJSON); err != nil {
+			return "", "", err
+		}
+	}
+
+	resID := extractProtoResourceID(msg)
+	if resID == "" {
+		resID = generateID()
+		setProtoResourceID(msg, resID)
+		var err error
+		protoBytes, err = proto.Marshal(msg)
+		if err != nil {
+			return "", "", fmt.Errorf("marshal %s proto: %v", resType, err)
+		}
+	}
+
+	if err := s.persistImportedProtoResource(ctx, tenant, resType, resID, protoBytes); err != nil {
+		return "", "", err
+	}
+	return resType, resID, nil
+}
+
+func (s *Server) persistImportedProtoResource(ctx context.Context, tenant, resType, resID string, protoBytes []byte) error {
 	var idx *store.SearchIndexes
 	if extractor, ok := s.extractors[resType]; ok {
 		idx, _ = extractor(tenant, resID, protoBytes)
@@ -444,7 +581,7 @@ func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expecte
 		SearchIndexes: idx,
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("store %s/%s: %w", resType, resID, err)
+		return fmt.Errorf("store %s/%s: %w", resType, resID, err)
 	}
 
 	s.publishCDC(ctx, automq.Message{
@@ -455,7 +592,7 @@ func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expecte
 		Op:        "U",
 	})
 	s.dispatchSubscriptions(ctx, tenant, resType, resID, protoBytes, rec.ResVersion, rec.LastUpdated, idx)
-	return resType, resID, nil
+	return nil
 }
 
 // handleImportPoll handles GET /fhir/r4/{tenant}/$import-poll/{jobId}.

@@ -11,7 +11,7 @@ VALIDATOR_JAR="${VALIDATOR_JAR:-/tmp/flint-tx-tests/validator_cli.jar}"
 TX_OUTPUT_DIR="${TX_OUTPUT_DIR:-/tmp/flint-tx-tests/out}"
 TX_EXTERNALS="${TX_EXTERNALS:-${ROOT_DIR}/deploy/tx-tests/externals.json}"
 TX_MODE="${TX_MODE:-general}"
-TX_TEST_VERSION="${TX_TEST_VERSION:-current}"
+TX_TEST_VERSION="${TX_TEST_VERSION:-1.12.0}"
 FHIR_CACHE_DIR="${FHIR_CACHE_DIR:-/tmp/flint-tx-tests/fhir-cache}"
 USE_DOCKER="${USE_DOCKER:-auto}"
 

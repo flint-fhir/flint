@@ -6,6 +6,7 @@ WORKDIR /src
 RUN apk add --no-cache ca-certificates git
 
 COPY go.mod go.sum ./
+COPY fhirkit/go.mod fhirkit/go.sum ./fhirkit/
 RUN go mod download || (sleep 2 && go mod download) || (sleep 5 && go mod download)
 
 COPY . .
