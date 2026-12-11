@@ -31,6 +31,10 @@ const (
 
 	// DefaultTimeout is the per-request timeout applied when Config.Timeout <= 0.
 	DefaultTimeout = 3 * time.Second
+
+	// DefaultTokenMinTTL is the default minimum remaining token lifetime requested
+	// from Config.TokenSource when Config.TokenMinTTL <= 0.
+	DefaultTokenMinTTL = 30 * time.Second
 )
 
 // Mode selects the Patient/$match transport implementation.
@@ -62,6 +66,9 @@ type Config struct {
 	Endpoint     string
 	Timeout      time.Duration
 	AuthHeader   string
+	TokenSource  TenantTokenSource
+	TokenMinTTL  time.Duration
+	TenantOrgMap map[string]string
 	HTTPClient   *http.Client
 	InsecureGRPC bool
 	FailOpen     bool
@@ -96,6 +103,17 @@ func NewRemoteMatcher(cfg Config) (*RemoteMatcher, error) {
 	rm := &RemoteMatcher{
 		cfg:      cfg,
 		endpoint: ep,
+	}
+	if len(cfg.TenantOrgMap) > 0 {
+		copied := make(map[string]string, len(cfg.TenantOrgMap))
+		for k, v := range cfg.TenantOrgMap {
+			tk := strings.TrimSpace(k)
+			tv := strings.TrimSpace(v)
+			if tk != "" && tv != "" {
+				copied[tk] = tv
+			}
+		}
+		rm.cfg.TenantOrgMap = copied
 	}
 	if cfg.Mode == ModeConnect {
 		hc := cfg.HTTPClient
@@ -138,9 +156,22 @@ func (m *RemoteMatcher) MatchPatients(ctx context.Context, req *mpiv1.MatchPatie
 	if m == nil {
 		return nil, errors.New("mpi: RemoteMatcher is nil")
 	}
+	var effectiveReq *mpiv1.MatchPatientsRequest
 	if req == nil {
-		req = &mpiv1.MatchPatientsRequest{}
+		effectiveReq = &mpiv1.MatchPatientsRequest{}
+	} else if cloned, ok := proto.Clone(req).(*mpiv1.MatchPatientsRequest); ok {
+		effectiveReq = cloned
+	} else {
+		effectiveReq = &mpiv1.MatchPatientsRequest{}
 	}
+	if tid := strings.TrimSpace(effectiveReq.GetTenantId()); tid != "" {
+		if mapped, ok := m.cfg.TenantOrgMap[tid]; ok && mapped != "" {
+			effectiveReq.TenantId = mapped
+		} else {
+			effectiveReq.TenantId = tid
+		}
+	}
+
 	timeout := m.cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -148,13 +179,42 @@ func (m *RemoteMatcher) MatchPatients(ctx context.Context, req *mpiv1.MatchPatie
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if m.cfg.Mode == ModeGRPC {
-		return m.matchGRPC(callCtx, req)
+	authHeaderName, authHeaderVal, err := m.resolveAuthHeader(callCtx, effectiveReq.GetTenantId())
+	if err != nil {
+		return nil, err
 	}
-	return m.matchConnect(callCtx, req)
+
+	if m.cfg.Mode == ModeGRPC {
+		return m.matchGRPC(callCtx, effectiveReq, authHeaderName, authHeaderVal)
+	}
+	return m.matchConnect(callCtx, effectiveReq, authHeaderName, authHeaderVal)
 }
 
-func (m *RemoteMatcher) matchConnect(ctx context.Context, req *mpiv1.MatchPatientsRequest) (*mpiv1.MatchPatientsResponse, error) {
+func (m *RemoteMatcher) resolveAuthHeader(ctx context.Context, tenantID string) (name, value string, err error) {
+	if m.cfg.TokenSource != nil {
+		if tenantID == "" {
+			return "", "", errors.New("mpi: tenant ID is required for tenant token exchange")
+		}
+		minTTL := m.cfg.TokenMinTTL
+		if minTTL <= 0 {
+			minTTL = DefaultTokenMinTTL
+		}
+		tok, err := m.cfg.TokenSource.TenantToken(ctx, tenantID, minTTL)
+		if err != nil {
+			return "", "", fmt.Errorf("mpi: mint tenant token for %q: %w", tenantID, err)
+		}
+		if strings.TrimSpace(tok) == "" {
+			return "", "", fmt.Errorf("mpi: token source returned empty token for %q", tenantID)
+		}
+		return "Authorization", "Bearer " + strings.TrimSpace(tok), nil
+	}
+	if hName, hVal, ok := parseAuthHeader(m.cfg.AuthHeader); ok {
+		return hName, hVal, nil
+	}
+	return "", "", nil
+}
+
+func (m *RemoteMatcher) matchConnect(ctx context.Context, req *mpiv1.MatchPatientsRequest, authHeaderName, authHeaderVal string) (*mpiv1.MatchPatientsResponse, error) {
 	wireReq, err := proto.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("mpi connect: marshal request: %w", err)
@@ -171,8 +231,8 @@ func (m *RemoteMatcher) matchConnect(ctx context.Context, req *mpiv1.MatchPatien
 		httpReq.Header.Set("X-Azra-Tenant-Id", req.GetTenantId())
 	}
 	telemetry.InjectHTTP(ctx, httpReq.Header)
-	if hName, hVal, ok := parseAuthHeader(m.cfg.AuthHeader); ok {
-		httpReq.Header.Set(hName, hVal)
+	if authHeaderName != "" && authHeaderVal != "" {
+		httpReq.Header.Set(authHeaderName, authHeaderVal)
 	}
 
 	resp, err := m.httpClient.Do(httpReq)
@@ -203,7 +263,7 @@ func (m *RemoteMatcher) matchConnect(ctx context.Context, req *mpiv1.MatchPatien
 	return out, nil
 }
 
-func (m *RemoteMatcher) matchGRPC(ctx context.Context, req *mpiv1.MatchPatientsRequest) (*mpiv1.MatchPatientsResponse, error) {
+func (m *RemoteMatcher) matchGRPC(ctx context.Context, req *mpiv1.MatchPatientsRequest, authHeaderName, authHeaderVal string) (*mpiv1.MatchPatientsResponse, error) {
 	if m.grpcClient == nil {
 		return nil, errors.New("mpi grpc: client not initialized")
 	}
@@ -217,8 +277,8 @@ func (m *RemoteMatcher) matchGRPC(ctx context.Context, req *mpiv1.MatchPatientsR
 			mdPairs = append(mdPairs, "tracestate", sc.TraceState)
 		}
 	}
-	if hName, hVal, ok := parseAuthHeader(m.cfg.AuthHeader); ok {
-		mdPairs = append(mdPairs, strings.ToLower(hName), hVal)
+	if authHeaderName != "" && authHeaderVal != "" {
+		mdPairs = append(mdPairs, strings.ToLower(authHeaderName), authHeaderVal)
 	}
 	if len(mdPairs) > 0 {
 		ctx = metadata.AppendToOutgoingContext(ctx, mdPairs...)
