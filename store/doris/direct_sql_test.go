@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
@@ -2044,9 +2045,16 @@ func TestDirectSQL_ZeroBlob_APID_Unmerge_ChildTables_And_ZeroNPlusOne(t *testing
 	require.NoError(t, err)
 
 	// Reassign src-fhir-B observations from apid-alpha to apid-split-B
-	moved, err := ds.ReassignPatientRecords(ctx, "t-apid", "apid-alpha", "apid-split-B", []string{"src-fhir-B"}, 200)
+	movedRes, err := ds.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:              "t-apid",
+		FromPatientID:         "apid-alpha",
+		ToPatientID:           "apid-split-B",
+		OriginSourceRecordIDs: []string{"src-fhir-B"},
+		PublicationGeneration: 200,
+	})
 	require.NoError(t, err)
-	assert.Greater(t, moved, int64(0))
+	assert.Greater(t, movedRes.MovedResources, int64(0))
+	assert.Greater(t, movedRes.MovedRows, int64(0))
 
 	var splitStatus string
 	var splitDeleted int
@@ -2638,4 +2646,489 @@ func TestDorisDirectSQL_PatientEverythingParallelAndBucketPruned(t *testing.T) {
 		}
 	}
 	assert.True(t, sawBucketPrunedObs, "expected Patient/$everything to query fhir_observation with patient_id bucket pruning")
+}
+
+func marshalRareFlagProto(t *testing.T, id, apid, patID string) []byte {
+	t.Helper()
+	md := fhirutil.AllR4ResourceDescriptors()["Flag"]
+	require.NotNil(t, md)
+	rawJSON := fmt.Sprintf(
+		`{"resourceType":"Flag","id":%q,"status":"active","code":{"text":"isolation"},"subject":{"reference":"Patient/%s"},"identifier":[{"system":"urn:azra:apid","value":%q}]}`,
+		id, patID, apid,
+	)
+	normJSON, err := fhirutil.NormalizeFHIRJSONToProtoJSON(md, []byte(rawJSON))
+	require.NoError(t, err)
+	msg := dynamicpb.NewMessage(md)
+	require.NoError(t, (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(normJSON, msg))
+	b, err := proto.Marshal(msg)
+	require.NoError(t, err)
+	return b
+}
+
+func TestDorisDirectSQL_ReassignPatientRecords_MergeUnmergeIsolationAndParity(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTestDorisSQLiteDB(t, "reassign_merge_unmerge")
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+	const tenant = "t-reassign"
+
+	buildPat := func(id, apid, family string) []byte {
+		p := &patpb.Patient{
+			Id: &dtpb.Id{Value: id},
+			Identifier: []*dtpb.Identifier{
+				{
+					System: &dtpb.Uri{Value: doris.AzraAPIDSystem},
+					Value:  &dtpb.String{Value: apid},
+				},
+				{
+					System: &dtpb.Uri{Value: "http://hospital.org/mrn"},
+					Value:  &dtpb.String{Value: "MRN-" + id},
+				},
+			},
+			Name: []*dtpb.HumanName{{Family: &dtpb.String{Value: family}}},
+			Extension: []*dtpb.Extension{
+				{
+					Url: &dtpb.Uri{Value: "http://example.org/ext/source"},
+					Value: &dtpb.Extension_ValueX{
+						Choice: &dtpb.Extension_ValueX_StringValue{StringValue: &dtpb.String{Value: "ext-" + id}},
+					},
+				},
+			},
+		}
+		b, err := proto.Marshal(p)
+		require.NoError(t, err)
+		return b
+	}
+
+	buildObs := func(id, patID string, val float64) []byte {
+		o := &obspb.Observation{
+			Id: &dtpb.Id{Value: id},
+			Subject: &dtpb.Reference{
+				Reference: &dtpb.Reference_PatientId{PatientId: &dtpb.ReferenceId{Value: patID}},
+			},
+			Code: &dtpb.CodeableConcept{
+				Coding: []*dtpb.Coding{{System: &dtpb.Uri{Value: "http://loinc.org"}, Code: &dtpb.Code{Value: "8867-4"}}},
+			},
+			Component: []*obspb.Observation_Component{
+				{
+					Code: &dtpb.CodeableConcept{
+						Coding: []*dtpb.Coding{{System: &dtpb.Uri{Value: "http://loinc.org"}, Code: &dtpb.Code{Value: "8480-6"}}},
+					},
+					Value: &obspb.Observation_Component_ValueX{
+						Choice: &obspb.Observation_Component_ValueX_Quantity{
+							Quantity: &dtpb.Quantity{Value: &dtpb.Decimal{Value: fmt.Sprintf("%.0f", val)}, Unit: &dtpb.String{Value: "mmHg"}},
+						},
+					},
+				},
+			},
+		}
+		b, err := proto.Marshal(o)
+		require.NoError(t, err)
+		return b
+	}
+
+	extractors := store.DefaultIndexExtractors()
+	extractIdx := func(resType, resID string, raw []byte) *store.SearchIndexes {
+		ext := extractors[resType]
+		require.NotNil(t, ext)
+		idx, err := ext(tenant, resID, raw)
+		require.NoError(t, err)
+		return idx
+	}
+
+	// Create pat-a with v1 -> v2 (deleted) -> v3 (active) so deleted historical versions exist.
+	patV1Bytes := buildPat("pat-a", "apid-a", "AlphaV1")
+	_, err := ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Patient",
+		ResID:                 "pat-a",
+		OriginSourceRecordID:  "src-a",
+		PublicationGeneration: 10,
+		ResourceProto:         patV1Bytes,
+		SearchIndexes:         extractIdx("Patient", "pat-a", patV1Bytes),
+	})
+	require.NoError(t, err)
+	require.NoError(t, ds.DeleteResource(ctx, tenant, "Patient", "pat-a"))
+	patV3Bytes := buildPat("pat-a", "apid-a", "AlphaV3")
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Patient",
+		ResID:                 "pat-a",
+		OriginSourceRecordID:  "src-a",
+		PublicationGeneration: 20,
+		ResourceProto:         patV3Bytes,
+		SearchIndexes:         extractIdx("Patient", "pat-a", patV3Bytes),
+	})
+	require.NoError(t, err)
+
+	// Observation + rare Flag on apid-a
+	obsABytes := buildObs("obs-a", "pat-a", 120)
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Observation",
+		ResID:                 "obs-a",
+		OriginSourceRecordID:  "src-a",
+		PublicationGeneration: 25,
+		ResourceProto:         obsABytes,
+		SearchIndexes:         extractIdx("Observation", "obs-a", obsABytes),
+	})
+	require.NoError(t, err)
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Flag",
+		ResID:                 "flag-a",
+		OriginSourceRecordID:  "src-a",
+		PublicationGeneration: 26,
+		ResourceProto:         marshalRareFlagProto(t, "flag-a", "apid-a", "pat-a"),
+		SearchIndexes: &store.SearchIndexes{
+			Tokens: []store.SpidxToken{
+				{TenantID: tenant, ResType: "Flag", ResID: "flag-a", SpName: "identifier", SpSystem: doris.AzraAPIDSystem, SpValue: "apid-a"},
+			},
+			References: []store.SpidxReference{
+				{TenantID: tenant, ResType: "Flag", ResID: "flag-a", SpName: "patient", TargetType: "Patient", TargetID: "pat-a"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Target patient apid-b (pat-b) + obs-b + obs-split (for selective unmerge isolation test)
+	patBBytes := buildPat("pat-b", "apid-b", "Beta")
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Patient",
+		ResID:                 "pat-b",
+		OriginSourceRecordID:  "src-b",
+		PublicationGeneration: 30,
+		ResourceProto:         patBBytes,
+		SearchIndexes:         extractIdx("Patient", "pat-b", patBBytes),
+	})
+	require.NoError(t, err)
+	obsBBytes := buildObs("obs-b", "pat-b", 98)
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Observation",
+		ResID:                 "obs-b",
+		OriginSourceRecordID:  "src-b",
+		PublicationGeneration: 31,
+		ResourceProto:         obsBBytes,
+		SearchIndexes:         extractIdx("Observation", "obs-b", obsBBytes),
+	})
+	require.NoError(t, err)
+	obsSplitBytes := buildObs("obs-split", "pat-b", 140)
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Observation",
+		ResID:                 "obs-split",
+		OriginSourceRecordID:  "src-split",
+		PublicationGeneration: 32,
+		ResourceProto:         obsSplitBytes,
+		SearchIndexes:         extractIdx("Observation", "obs-split", obsSplitBytes),
+	})
+	require.NoError(t, err)
+
+	// 1. Full merge (empty OriginSourceRecordIDs): move all active records from apid-a -> apid-b.
+	stmtStart := len(ds.ExecutedStatements())
+	mergeRes, err := ds.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:              tenant,
+		FromPatientID:         "apid-a",
+		ToPatientID:           "apid-b",
+		OriginSourceRecordIDs: nil,
+		PublicationGeneration: 500,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), mergeRes.MovedResources) // pat-a, obs-a, flag-a
+	assert.Greater(t, mergeRes.MovedRows, int64(3))
+
+	// Verify strict 4-stage SQL ordering: Sidecars -> Primary -> History -> Tombstones.
+	stmts := ds.ExecutedStatements()[stmtStart:]
+	var firstSidecar, lastSidecar, firstPrimary, lastPrimary, firstHist, lastHist, firstTomb int
+	firstSidecar, firstPrimary, firstHist, firstTomb = -1, -1, -1, -1
+	for idx, st := range stmts {
+		if !strings.HasPrefix(st, "INSERT INTO ") {
+			continue
+		}
+		isSidecar := strings.HasPrefix(st, "INSERT INTO fhir_patient_identifier ") ||
+			strings.HasPrefix(st, "INSERT INTO fhir_observation_component ") ||
+			strings.HasPrefix(st, "INSERT INTO fhir_extension ") ||
+			strings.HasPrefix(st, "INSERT INTO fhir_resource_element ")
+		isPrimary := strings.HasPrefix(st, "INSERT INTO fhir_patient ") ||
+			strings.HasPrefix(st, "INSERT INTO fhir_observation ") ||
+			strings.HasPrefix(st, "INSERT INTO fhir_resource_index ")
+		isHist := strings.HasPrefix(st, "INSERT INTO fhir_resource_history ")
+
+		// Stage 4 tombstones occur after history copies.
+		if firstHist >= 0 && idx > lastHist && (isPrimary || isSidecar || isHist) {
+			if firstTomb == -1 {
+				firstTomb = idx
+			}
+			continue
+		}
+		if isSidecar {
+			if firstSidecar == -1 {
+				firstSidecar = idx
+			}
+			lastSidecar = idx
+		} else if isPrimary {
+			if firstPrimary == -1 {
+				firstPrimary = idx
+			}
+			lastPrimary = idx
+		} else if isHist {
+			if firstHist == -1 {
+				firstHist = idx
+			}
+			lastHist = idx
+		}
+	}
+	require.GreaterOrEqual(t, firstSidecar, 0)
+	require.GreaterOrEqual(t, firstPrimary, 0)
+	require.GreaterOrEqual(t, firstHist, 0)
+	require.GreaterOrEqual(t, firstTomb, 0)
+	assert.Less(t, lastSidecar, firstPrimary, "sidecars must commit before primary tables")
+	assert.Less(t, lastPrimary, firstHist, "primary tables must commit before fhir_resource_history")
+	assert.Less(t, lastHist, firstTomb, "history copies must commit before tombstones")
+
+	// Lossless ReadResourceWithMeta: Patient/pat-a now carries urn:azra:apid=apid-b.
+	gotPatA, err := ds.ReadResourceWithMeta(ctx, tenant, "Patient", "pat-a")
+	require.NoError(t, err)
+	var patProto patpb.Patient
+	require.NoError(t, proto.Unmarshal(gotPatA.ResourceProto, &patProto))
+	var apidVal string
+	for _, id := range patProto.GetIdentifier() {
+		if id.GetSystem().GetValue() == doris.AzraAPIDSystem {
+			apidVal = id.GetValue().GetValue()
+		}
+	}
+	assert.Equal(t, "apid-b", apidVal)
+
+	// Verify primary_mrn and all_mrns updated on fhir_patient.
+	var primaryMRN, allMRNs string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT primary_mrn, all_mrns FROM fhir_patient WHERE tenant_id = ? AND patient_id = 'apid-b' AND res_id = 'pat-a'`, tenant).Scan(&primaryMRN, &allMRNs))
+	assert.Equal(t, "apid-b", primaryMRN)
+	assert.Contains(t, allMRNs, "apid-b")
+	assert.NotContains(t, allMRNs, "apid-a")
+
+	// Search by identifier=urn:azra:apid|apid-b matches pat-a, pat-b, and rare Flag flag-a; apid-a matches none.
+	srNewAPID, err := ds.Search(ctx, store.SearchParams{
+		TenantID: tenant,
+		ResType:  "Patient",
+		Tokens:   map[string]string{"identifier": doris.AzraAPIDSystem + "|apid-b"},
+		Count:    20,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, srNewAPID.Total)
+
+	srOldAPID, err := ds.Search(ctx, store.SearchParams{
+		TenantID: tenant,
+		ResType:  "Patient",
+		Tokens:   map[string]string{"identifier": doris.AzraAPIDSystem + "|apid-a"},
+		Count:    20,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, srOldAPID.Total)
+
+	srFlagNew, err := ds.Search(ctx, store.SearchParams{
+		TenantID: tenant,
+		ResType:  "Flag",
+		Tokens:   map[string]string{"identifier": doris.AzraAPIDSystem + "|apid-b"},
+		Count:    20,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, srFlagNew.Total)
+	assert.Equal(t, "flag-a", srFlagNew.Matches[0].ResID)
+
+	// History & vread: no MERGED_OUT duplicates; deleted v2 preserved under apid-b.
+	histList, histTotal, err := ds.ListResourceHistory(ctx, tenant, "Patient", "pat-a", 20, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 3, histTotal)
+	require.Len(t, histList, 3)
+	assert.Equal(t, 3, histList[0].ResVersion)
+	assert.False(t, histList[0].IsDeleted)
+	assert.Equal(t, 2, histList[1].ResVersion)
+	assert.True(t, histList[1].IsDeleted)
+	assert.Equal(t, 1, histList[2].ResVersion)
+	assert.False(t, histList[2].IsDeleted)
+
+	_, v2Err := ds.ReadResourceVersion(ctx, tenant, "Patient", "pat-a", 2)
+	assert.ErrorIs(t, v2Err, store.ErrResourceDeleted)
+	v1Rec, err := ds.ReadResourceVersion(ctx, tenant, "Patient", "pat-a", 1)
+	require.NoError(t, err)
+	assert.Equal(t, 1, v1Rec.ResVersion)
+
+	// Idempotency: re-running full merge returns 0 moved resources/rows.
+	idemRes, err := ds.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:              tenant,
+		FromPatientID:         "apid-a",
+		ToPatientID:           "apid-b",
+		PublicationGeneration: 501,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, store.PatientReassignResult{}, idemRes)
+
+	// 2. Selective unmerge: move src-split (obs-split, referencing Patient/pat-b) from apid-b -> apid-split.
+	unmergeRes, err := ds.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:              tenant,
+		FromPatientID:         "apid-b",
+		ToPatientID:           "apid-split",
+		OriginSourceRecordIDs: []string{"src-split"},
+		PublicationGeneration: 600,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), unmergeRes.MovedResources)
+	assert.GreaterOrEqual(t, unmergeRes.MovedRows, int64(3)) // component + primary + history
+
+	// Verify obs-split does NOT leak back into pat-b / apid-b via stale fhir_patient_ref_id="pat-b".
+	evPatB, err := ds.PatientEverything(ctx, store.PatientEverythingParams{TenantID: tenant, PatientID: "pat-b"})
+	require.NoError(t, err)
+	for _, inc := range evPatB.Includes {
+		assert.NotEqual(t, "obs-split", inc.ResID, "unmerged obs-split leaked into PatientEverything(pat-b)")
+	}
+	var sawObsB bool
+	for _, inc := range evPatB.Includes {
+		if inc.ResID == "obs-b" {
+			sawObsB = true
+		}
+	}
+	assert.True(t, sawObsB, "expected obs-b to remain in PatientEverything(pat-b)")
+
+	belongsOldPat, err := ds.BelongsToPatientCompartment(ctx, tenant, "Observation", "obs-split", "pat-b")
+	require.NoError(t, err)
+	assert.False(t, belongsOldPat)
+	belongsOldAPID, err := ds.BelongsToPatientCompartment(ctx, tenant, "Observation", "obs-split", "apid-b")
+	require.NoError(t, err)
+	assert.False(t, belongsOldAPID)
+	belongsNewAPID, err := ds.BelongsToPatientCompartment(ctx, tenant, "Observation", "obs-split", "apid-split")
+	require.NoError(t, err)
+	assert.True(t, belongsNewAPID)
+	belongsRemain, err := ds.BelongsToPatientCompartment(ctx, tenant, "Observation", "obs-b", "pat-b")
+	require.NoError(t, err)
+	assert.True(t, belongsRemain)
+
+	exportedPatB, err := ds.ExportResources(ctx, store.ExportParams{TenantID: tenant, PatientID: "pat-b"})
+	require.NoError(t, err)
+	var expIDs []string
+	for _, er := range exportedPatB {
+		expIDs = append(expIDs, er.ResID)
+	}
+	assert.Contains(t, expIDs, "obs-b")
+	assert.NotContains(t, expIDs, "obs-split")
+
+	// 3. In-memory (!DirectSQL) parity test.
+	mem := doris.New(nil)
+	_, err = mem.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Patient",
+		ResID:                 "pat-a",
+		OriginSourceRecordID:  "src-a",
+		PublicationGeneration: 10,
+		ResourceProto:         patV1Bytes,
+		SearchIndexes:         extractIdx("Patient", "pat-a", patV1Bytes),
+	})
+	require.NoError(t, err)
+	require.NoError(t, mem.DeleteResource(ctx, tenant, "Patient", "pat-a"))
+	_, err = mem.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Patient",
+		ResID:                 "pat-a",
+		OriginSourceRecordID:  "src-a",
+		PublicationGeneration: 20,
+		ResourceProto:         patV3Bytes,
+		SearchIndexes:         extractIdx("Patient", "pat-a", patV3Bytes),
+	})
+	require.NoError(t, err)
+	_, err = mem.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Patient",
+		ResID:                 "pat-b",
+		OriginSourceRecordID:  "src-b",
+		PublicationGeneration: 30,
+		ResourceProto:         patBBytes,
+		SearchIndexes:         extractIdx("Patient", "pat-b", patBBytes),
+	})
+	require.NoError(t, err)
+	_, err = mem.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Observation",
+		ResID:                 "obs-b",
+		OriginSourceRecordID:  "src-b",
+		PublicationGeneration: 31,
+		ResourceProto:         obsBBytes,
+		SearchIndexes:         extractIdx("Observation", "obs-b", obsBBytes),
+	})
+	require.NoError(t, err)
+	_, err = mem.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:              tenant,
+		ResType:               "Observation",
+		ResID:                 "obs-split",
+		OriginSourceRecordID:  "src-split",
+		PublicationGeneration: 32,
+		ResourceProto:         obsSplitBytes,
+		SearchIndexes:         extractIdx("Observation", "obs-split", obsSplitBytes),
+	})
+	require.NoError(t, err)
+
+	memMerge, err := mem.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:              tenant,
+		FromPatientID:         "apid-a",
+		ToPatientID:           "apid-b",
+		PublicationGeneration: 500,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), memMerge.MovedResources)
+	assert.Greater(t, memMerge.MovedRows, int64(1))
+
+	memPatA, err := mem.ReadResourceWithMeta(ctx, tenant, "Patient", "pat-a")
+	require.NoError(t, err)
+	var memPatProto patpb.Patient
+	require.NoError(t, proto.Unmarshal(memPatA.ResourceProto, &memPatProto))
+	var memAPID string
+	for _, id := range memPatProto.GetIdentifier() {
+		if id.GetSystem().GetValue() == doris.AzraAPIDSystem {
+			memAPID = id.GetValue().GetValue()
+		}
+	}
+	assert.Equal(t, "apid-b", memAPID)
+
+	memSearch, err := mem.Search(ctx, store.SearchParams{
+		TenantID: tenant,
+		ResType:  "Patient",
+		Tokens:   map[string]string{"identifier": doris.AzraAPIDSystem + "|apid-b"},
+		Count:    20,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, memSearch.Total)
+
+	memUnmerge, err := mem.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:              tenant,
+		FromPatientID:         "apid-b",
+		ToPatientID:           "apid-split",
+		OriginSourceRecordIDs: []string{"src-split"},
+		PublicationGeneration: 600,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), memUnmerge.MovedResources)
+
+	memBelongsOld, err := mem.BelongsToPatientCompartment(ctx, tenant, "Observation", "obs-split", "pat-b")
+	require.NoError(t, err)
+	assert.False(t, memBelongsOld)
+	memBelongsNew, err := mem.BelongsToPatientCompartment(ctx, tenant, "Observation", "obs-split", "apid-split")
+	require.NoError(t, err)
+	assert.True(t, memBelongsNew)
+
+	memEv, err := mem.PatientEverything(ctx, store.PatientEverythingParams{TenantID: tenant, PatientID: "pat-b"})
+	require.NoError(t, err)
+	for _, inc := range memEv.Includes {
+		assert.NotEqual(t, "obs-split", inc.ResID)
+	}
+	memExp, err := mem.ExportResources(ctx, store.ExportParams{TenantID: tenant, PatientID: "pat-b"})
+	require.NoError(t, err)
+	for _, er := range memExp {
+		assert.NotEqual(t, "obs-split", er.ResID)
+	}
 }

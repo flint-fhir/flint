@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package flint.mpi.v1;
+
+option go_package = "github.com/flint-fhir/flint/gen/go/flint/mpi/v1;mpiv1";
+
+// PatientReassignmentService defines the internal S2S ConnectRPC / gRPC contract
+// for atomic patient compartment merge and selective unmerge across canonical
+// urn:azra:apid buckets.
+service PatientReassignmentService {
+  rpc ReassignPatientRecords(ReassignPatientRecordsRequest) returns (ReassignPatientRecordsResponse);
+}
+
+message ReassignPatientRecordsRequest {
+  string tenant_id = 1;
+  string from_patient_id = 2;
+  string to_patient_id = 3;
+  repeated string origin_source_record_ids = 4;
+  int64 publication_generation = 5;
+}
+
+message ReassignPatientRecordsResponse {
+  int64 moved_resources = 1;
+  int64 moved_rows = 2;
+}

@@ -605,11 +605,15 @@ func (s *Server) buildFHIRRouter() http.Handler {
 	mux.HandleFunc("GET /fhir/r4/{tenant}/ViewDefinition", s.handleViewDefinitionCRUD)
 	mux.HandleFunc("POST /fhir/r4/{tenant}/ViewDefinition", s.handleViewDefinitionCRUD)
 
+	// Internal S2S ConnectRPC endpoints
+	mux.HandleFunc("POST /flint.mpi.v1.PatientReassignmentService/ReassignPatientRecords", s.handleReassignPatientRecordsConnect)
+
 	// FHIR REST endpoints
 	mux.HandleFunc("GET /fhir/r4/{tenant}/AuditEvent/{id}", s.handleReadAuditEvent)
 	mux.HandleFunc("GET /fhir/r4/{tenant}/AuditEvent", s.handleSearchAuditEvents)
 	mux.HandleFunc("POST /fhir/r4/{tenant}/AuditEvent/_search", s.handleSearchAuditEvents)
 	mux.HandleFunc("POST /fhir/r4/{tenant}/Patient/$match", s.handlePatientMatch)
+	mux.HandleFunc("POST /fhir/r4/{tenant}/Patient/$reassign-patient", s.handlePatientReassignOperation)
 	mux.HandleFunc("GET /fhir/r4/{tenant}/$meta", s.handleMeta)
 	mux.HandleFunc("GET /fhir/r4/{tenant}/{resourceType}/{id}/$meta", s.handleMeta)
 	mux.HandleFunc("POST /fhir/r4/{tenant}/{resourceType}/{id}/$meta-add", s.handleMetaAdd)

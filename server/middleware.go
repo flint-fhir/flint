@@ -609,6 +609,17 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 								"insufficient scope for Patient/"+parts[4])
 							return
 						}
+					} else if len(parts) == 5 && strings.EqualFold(resType, "Patient") && parts[4] == "$reassign-patient" {
+						if auth.IsPatientRestricted(secCtx) {
+							writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+								"patient-scoped token cannot invoke Patient/$reassign-patient")
+							return
+						}
+						if !s.hasPatientReassignAuthority(secCtx, reqTenant) {
+							writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+								"insufficient role or scope for Patient/$reassign-patient")
+							return
+						}
 					} else if len(parts) == 5 && strings.EqualFold(resType, "Claim") && parts[4] == "$submit" {
 						if !auth.Allows(secCtx, "Claim", auth.ActionCreate) && !auth.Allows(secCtx, "Claim", auth.ActionUpdate) {
 							writeOperationOutcome(w, http.StatusForbidden, "forbidden",

@@ -17,7 +17,11 @@ import (
 	"time"
 
 	"github.com/flint-fhir/flint/gen/go/dorisschema"
+	"github.com/flint-fhir/flint/pkg/fhirutil"
 	"github.com/flint-fhir/flint/store"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
 )
 
 const (
@@ -686,7 +690,16 @@ func (s *Store) resolveInMemoryCanonicalAPIDLocked(tenantID, resType, resID stri
 		}
 		return apid
 	}
-	patRefID, _ := extractPrimaryRefs(resType, resID, idx, nil)
+	var pm protoreflect.Message
+	if idx == nil && len(protoBytes) > 0 {
+		if md := fhirutil.AllR4ResourceDescriptors()[resType]; md != nil {
+			dyn := dynamicpb.NewMessage(md)
+			if err := proto.Unmarshal(protoBytes, dyn); err == nil {
+				pm = dyn.ProtoReflect()
+			}
+		}
+	}
+	patRefID, _ := extractPrimaryRefs(resType, resID, idx, pm)
 	if patRefID == "" {
 		return ""
 	}
@@ -2043,23 +2056,35 @@ func (s *Store) PatientEverything(ctx context.Context, params store.PatientEvery
 			ResourceProto: patRec.ResourceProto,
 		})
 	}
+	bucketPatID := params.PatientID
+	fhirPatID := params.PatientID
 	s.mu.RLock()
 	compKeys := map[string]bool{
 		resKey(params.TenantID, "Patient", params.PatientID): true,
 	}
 	refTargets := make(map[string]bool)
-	if patEntry, ok := s.resources[resKey(params.TenantID, "Patient", params.PatientID)]; ok && patEntry.indexes != nil {
-		for _, ref := range patEntry.indexes.References {
-			if ref.TargetType != "" && ref.TargetID != "" {
-				refTargets[resKey(params.TenantID, ref.TargetType, ref.TargetID)] = true
+	if patEntry, ok := s.resources[resKey(params.TenantID, "Patient", params.PatientID)]; ok {
+		if patEntry.stub.patientID != "" {
+			bucketPatID = patEntry.stub.patientID
+		}
+		if patEntry.stub.resID != "" {
+			fhirPatID = patEntry.stub.resID
+		}
+		if patEntry.indexes != nil {
+			for _, ref := range patEntry.indexes.References {
+				if ref.TargetType != "" && ref.TargetID != "" {
+					refTargets[resKey(params.TenantID, ref.TargetType, ref.TargetID)] = true
+				}
 			}
 		}
 	}
 	for key, entry := range s.resources {
-		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || entry.stub.resType == "Patient" {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || entry.stub.recordStatus == "MERGED_OUT" || entry.stub.resType == "Patient" {
 			continue
 		}
-		if entry.stub.patientID == params.PatientID || entry.stub.fhirPatientRefID == params.PatientID {
+		inComp := entry.stub.patientID == bucketPatID ||
+			(entry.stub.fhirPatientRefID == fhirPatID && (entry.stub.patientID == "" || entry.stub.patientID == fhirPatID))
+		if inComp {
 			compKeys[key] = true
 			if entry.indexes != nil {
 				for _, ref := range entry.indexes.References {
@@ -2256,11 +2281,23 @@ func (s *Store) BelongsToPatientCompartment(ctx context.Context, tenantID, resTy
 	key := resKey(tenantID, resType, resID)
 	s.mu.RLock()
 	entry, ok := s.resources[key]
-	s.mu.RUnlock()
-	if !ok {
+	if !ok || entry.stub.isDeleted || entry.stub.recordStatus == "MERGED_OUT" {
+		s.mu.RUnlock()
 		return false, nil
 	}
-	return entry.stub.patientID == patientID || entry.stub.fhirPatientRefID == patientID, nil
+	if entry.stub.patientID == patientID {
+		s.mu.RUnlock()
+		return true, nil
+	}
+	if patEntry, pOK := s.resources[resKey(tenantID, "Patient", patientID)]; pOK && !patEntry.stub.isDeleted && patEntry.stub.recordStatus != "MERGED_OUT" && patEntry.stub.patientID != "" {
+		if entry.stub.patientID == patEntry.stub.patientID {
+			s.mu.RUnlock()
+			return true, nil
+		}
+	}
+	inComp := entry.stub.fhirPatientRefID == patientID && (entry.stub.patientID == "" || entry.stub.patientID == patientID)
+	s.mu.RUnlock()
+	return inComp, nil
 }
 
 // SearchPatientMatchCandidates returns candidate Patient resources for $match and $member-match.
@@ -2431,17 +2468,28 @@ func (s *Store) StreamAnalyticalExport(ctx context.Context, params store.ExportP
 	}
 
 	s.mu.RLock()
+	bucketFilter := make(map[string]bool, len(patFilter)*2)
+	for pid := range patFilter {
+		bucketFilter[pid] = true
+		if patEntry, ok := s.resources[resKey(params.TenantID, "Patient", pid)]; ok && !patEntry.stub.isDeleted && patEntry.stub.recordStatus != "MERGED_OUT" && patEntry.stub.patientID != "" {
+			bucketFilter[patEntry.stub.patientID] = true
+		}
+	}
 	var results []store.SearchResult
 	for _, entry := range s.resources {
 		stub := entry.stub
-		if stub.tenantID != params.TenantID || stub.isDeleted {
+		if stub.tenantID != params.TenantID || stub.isDeleted || stub.recordStatus == "MERGED_OUT" {
 			continue
 		}
 		if len(typeFilter) > 0 && !typeFilter[stub.resType] {
 			continue
 		}
-		if len(patFilter) > 0 && !patFilter[stub.patientID] && !patFilter[stub.fhirPatientRefID] {
-			continue
+		if len(patFilter) > 0 {
+			inCohort := bucketFilter[stub.patientID] ||
+				(patFilter[stub.fhirPatientRefID] && (stub.patientID == "" || stub.patientID == stub.fhirPatientRefID))
+			if !inCohort {
+				continue
+			}
 		}
 		if params.Since != nil && stub.lastUpdated.Before(*params.Since) {
 			continue
