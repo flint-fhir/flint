@@ -2167,3 +2167,475 @@ func TestDirectSQL_ToJSONArraySelectAndQuotedStrings(t *testing.T) {
 	}
 	assert.True(t, sawToJSON, "expected Doris SELECT projection to wrap ARRAY columns with to_json(...) AS ...")
 }
+
+func TestDorisDirectSQL_PaginationPushdown(t *testing.T) {
+	ctx := context.Background()
+	const instance = "pagination_pushdown"
+	db, _ := openTestDorisSQLiteDB(t, instance)
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+
+	baseTime := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	for i := range 30 {
+		obsID := fmt.Sprintf("obs-pg-%02d", i)
+		effTime := baseTime.Add(time.Duration(i) * time.Hour)
+		obs := &obspb.Observation{
+			Id:     &dtpb.Id{Value: obsID},
+			Status: &obspb.Observation_StatusCode{Value: 1},
+			Code: &dtpb.CodeableConcept{
+				Coding: []*dtpb.Coding{{
+					System: &dtpb.Uri{Value: "http://loinc.org"},
+					Code:   &dtpb.Code{Value: "8480-6"},
+				}},
+			},
+			Effective: &obspb.Observation_EffectiveX{
+				Choice: &obspb.Observation_EffectiveX_DateTime{
+					DateTime: &dtpb.DateTime{
+						ValueUs:   effTime.UnixMicro(),
+						Precision: dtpb.DateTime_SECOND,
+					},
+				},
+			},
+		}
+		pbBytes, err := proto.Marshal(obs)
+		require.NoError(t, err)
+		idx, err := store.ExtractObservation("t-pg", obsID, pbBytes)
+		require.NoError(t, err)
+		_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+			TenantID:      "t-pg",
+			ResType:       "Observation",
+			ResID:         obsID,
+			ResourceProto: pbBytes,
+			SearchIndexes: idx,
+		})
+		require.NoError(t, err)
+	}
+
+	// 1. SQL-pushable search + sort + pagination: must emit SELECT COUNT(*) and LIMIT 5 OFFSET 10.
+	sharedDorisSQLite.mu.Lock()
+	logStart := len(sharedDorisSQLite.execLog[instance])
+	sharedDorisSQLite.mu.Unlock()
+
+	res, err := ds.Search(ctx, store.SearchParams{
+		TenantID: "t-pg",
+		ResType:  "Observation",
+		Tokens:   map[string]string{"code": "http://loinc.org|8480-6"},
+		Sort:     []store.SortSpec{{Param: "_id", Desc: false}},
+		Count:    5,
+		Offset:   10,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 30, res.Total)
+	require.Len(t, res.Matches, 5)
+	assert.Equal(t, "obs-pg-10", res.Matches[0].ResID)
+	assert.Equal(t, "obs-pg-14", res.Matches[4].ResID)
+
+	sharedDorisSQLite.mu.Lock()
+	ops := append([]recordedSQLOp(nil), sharedDorisSQLite.execLog[instance][logStart:]...)
+	sharedDorisSQLite.mu.Unlock()
+
+	var sawCount, sawLimitOffset, sawUnboundedSelect bool
+	for _, op := range ops {
+		if strings.Contains(op.sql, "SELECT COUNT(*) FROM fhir_observation") {
+			sawCount = true
+		}
+		if strings.Contains(op.sql, "FROM fhir_observation") && !strings.Contains(op.sql, "SELECT COUNT(*)") {
+			if strings.Contains(op.sql, "LIMIT 5 OFFSET 10") {
+				sawLimitOffset = true
+			} else {
+				sawUnboundedSelect = true
+			}
+		}
+	}
+	assert.True(t, sawCount, "expected SQL COUNT(*) query for pagination pushdown")
+	assert.True(t, sawLimitOffset, "expected ORDER BY ... LIMIT 5 OFFSET 10 query")
+	assert.False(t, sawUnboundedSelect, "expected zero unbounded SELECTs on fhir_observation")
+
+	// 2. _summary=count must issue COUNT(*) only with zero row fetches.
+	sharedDorisSQLite.mu.Lock()
+	logStart = len(sharedDorisSQLite.execLog[instance])
+	sharedDorisSQLite.mu.Unlock()
+
+	cntRes, err := ds.Search(ctx, store.SearchParams{
+		TenantID: "t-pg",
+		ResType:  "Observation",
+		Tokens:   map[string]string{"code": "http://loinc.org|8480-6"},
+		Summary:  "count",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 30, cntRes.Total)
+	assert.Empty(t, cntRes.Matches)
+
+	sharedDorisSQLite.mu.Lock()
+	cntOps := append([]recordedSQLOp(nil), sharedDorisSQLite.execLog[instance][logStart:]...)
+	sharedDorisSQLite.mu.Unlock()
+	for _, op := range cntOps {
+		assert.Contains(t, op.sql, "SELECT COUNT(*)", "_summary=count should not fetch rows")
+	}
+
+	// 3. Go-evaluated filter (:missing) falls back cleanly and returns accurate counts/pages.
+	fbRes, err := ds.Search(ctx, store.SearchParams{
+		TenantID: "t-pg",
+		ResType:  "Observation",
+		Missing:  map[string]bool{"value-quantity": true},
+		Sort:     []store.SortSpec{{Param: "_id", Desc: true}},
+		Count:    3,
+		Offset:   2,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 30, fbRes.Total)
+	require.Len(t, fbRes.Matches, 3)
+	assert.Equal(t, "obs-pg-27", fbRes.Matches[0].ResID)
+}
+
+func TestDorisDirectSQL_PatientBucketPruning(t *testing.T) {
+	ctx := context.Background()
+	const instance = "patient_bucket_pruning"
+	db, _ := openTestDorisSQLiteDB(t, instance)
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+
+	buildPat := func(id, apid string) []byte {
+		p := &patpb.Patient{
+			Id: &dtpb.Id{Value: id},
+			Identifier: []*dtpb.Identifier{{
+				System: &dtpb.Uri{Value: doris.AzraAPIDSystem},
+				Value:  &dtpb.String{Value: apid},
+			}},
+		}
+		b, err := proto.Marshal(p)
+		require.NoError(t, err)
+		return b
+	}
+	for _, pair := range [][2]string{{"pat-fhir-1", "apid-canon-1"}, {"pat-fhir-2", "apid-canon-2"}} {
+		b := buildPat(pair[0], pair[1])
+		idx, err := store.ExtractPatient("t-bp", pair[0], b)
+		require.NoError(t, err)
+		_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+			TenantID:      "t-bp",
+			ResType:       "Patient",
+			ResID:         pair[0],
+			ResourceProto: b,
+			SearchIndexes: idx,
+		})
+		require.NoError(t, err)
+	}
+
+	writeObs := func(obsID, patRef string) {
+		obs := &obspb.Observation{
+			Id:      &dtpb.Id{Value: obsID},
+			Subject: &dtpb.Reference{Reference: &dtpb.Reference_PatientId{PatientId: &dtpb.ReferenceId{Value: strings.TrimPrefix(patRef, "Patient/")}}},
+		}
+		b, err := proto.Marshal(obs)
+		require.NoError(t, err)
+		idx, err := store.ExtractObservation("t-bp", obsID, b)
+		require.NoError(t, err)
+		_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+			TenantID:      "t-bp",
+			ResType:       "Observation",
+			ResID:         obsID,
+			ResourceProto: b,
+			SearchIndexes: idx,
+		})
+		require.NoError(t, err)
+	}
+	writeObs("obs-bp-1", "Patient/pat-fhir-1")
+	writeObs("obs-bp-2", "Patient/pat-fhir-2")
+
+	sharedDorisSQLite.mu.Lock()
+	logStart := len(sharedDorisSQLite.execLog[instance])
+	sharedDorisSQLite.mu.Unlock()
+
+	res, err := ds.Search(ctx, store.SearchParams{
+		TenantID:   "t-bp",
+		ResType:    "Observation",
+		References: map[string]string{"patient": "Patient/pat-fhir-1"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Total)
+	require.Len(t, res.Matches, 1)
+	assert.Equal(t, "obs-bp-1", res.Matches[0].ResID)
+
+	sharedDorisSQLite.mu.Lock()
+	ops := append([]recordedSQLOp(nil), sharedDorisSQLite.execLog[instance][logStart:]...)
+	sharedDorisSQLite.mu.Unlock()
+
+	var sawBucketFilter bool
+	for _, op := range ops {
+		if strings.Contains(op.sql, "FROM fhir_observation") && (strings.Contains(op.sql, "patient_id = ?") || strings.Contains(op.sql, "patient_id IN (")) {
+			sawBucketFilter = true
+			break
+		}
+	}
+	assert.True(t, sawBucketFilter, "expected Observation?patient= query to prune HASH(patient_id) bucket")
+}
+
+func TestDorisDirectSQL_DateAndQuantityPushdown(t *testing.T) {
+	ctx := context.Background()
+	const instance = "date_qty_pushdown"
+	db, _ := openTestDorisSQLiteDB(t, instance)
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+
+	for _, bd := range []struct {
+		id, dob string
+	}{
+		{"pat-old", "1950-03-01"},
+		{"pat-mid", "1980-07-15"},
+		{"pat-yng", "2005-11-20"},
+	} {
+		tVal, err := time.Parse("2006-01-02", bd.dob)
+		require.NoError(t, err)
+		p := &patpb.Patient{
+			Id: &dtpb.Id{Value: bd.id},
+			BirthDate: &dtpb.Date{
+				ValueUs:   tVal.UTC().UnixMicro(),
+				Precision: dtpb.Date_DAY,
+			},
+		}
+		pbBytes, err := proto.Marshal(p)
+		require.NoError(t, err)
+		idx, err := store.ExtractPatient("t-dq", bd.id, pbBytes)
+		require.NoError(t, err)
+		_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+			TenantID:      "t-dq",
+			ResType:       "Patient",
+			ResID:         bd.id,
+			ResourceProto: pbBytes,
+			SearchIndexes: idx,
+		})
+		require.NoError(t, err)
+	}
+
+	for _, o := range []struct {
+		id, dt string
+		val    float64
+	}{
+		{"obs-early", "2025-01-10T08:00:00Z", 45},
+		{"obs-mid", "2026-06-15T12:00:00Z", 75},
+		{"obs-late", "2026-12-01T16:00:00Z", 120},
+	} {
+		tVal, err := time.Parse(time.RFC3339, o.dt)
+		require.NoError(t, err)
+		obs := &obspb.Observation{
+			Id: &dtpb.Id{Value: o.id},
+			Effective: &obspb.Observation_EffectiveX{
+				Choice: &obspb.Observation_EffectiveX_DateTime{
+					DateTime: &dtpb.DateTime{
+						ValueUs:   tVal.UTC().UnixMicro(),
+						Precision: dtpb.DateTime_SECOND,
+					},
+				},
+			},
+			Value: &obspb.Observation_ValueX{
+				Choice: &obspb.Observation_ValueX_Quantity{
+					Quantity: &dtpb.Quantity{
+						Value:  &dtpb.Decimal{Value: fmt.Sprintf("%.1f", o.val)},
+						System: &dtpb.Uri{Value: "http://unitsofmeasure.org"},
+						Code:   &dtpb.Code{Value: "kg"},
+					},
+				},
+			},
+		}
+		pbBytes, err := proto.Marshal(obs)
+		require.NoError(t, err)
+		idx, err := store.ExtractObservation("t-dq", o.id, pbBytes)
+		require.NoError(t, err)
+		_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+			TenantID:      "t-dq",
+			ResType:       "Observation",
+			ResID:         o.id,
+			ResourceProto: pbBytes,
+			SearchIndexes: idx,
+		})
+		require.NoError(t, err)
+	}
+
+	// 1. Observation?date=ge2026-01-01&date=le2026-07-01
+	geOp, err := store.ParseDateOp("ge2026-01-01")
+	require.NoError(t, err)
+	leOp, err := store.ParseDateOp("le2026-07-01")
+	require.NoError(t, err)
+
+	sharedDorisSQLite.mu.Lock()
+	logStart := len(sharedDorisSQLite.execLog[instance])
+	sharedDorisSQLite.mu.Unlock()
+
+	dateRes, err := ds.Search(ctx, store.SearchParams{
+		TenantID:    "t-dq",
+		ResType:     "Observation",
+		DateFilters: map[string][]store.DateOp{"date": {geOp, leOp}},
+	})
+	require.NoError(t, err)
+	require.Len(t, dateRes.Matches, 1)
+	assert.Equal(t, "obs-mid", dateRes.Matches[0].ResID)
+
+	sharedDorisSQLite.mu.Lock()
+	ops := append([]recordedSQLOp(nil), sharedDorisSQLite.execLog[instance][logStart:]...)
+	sharedDorisSQLite.mu.Unlock()
+	var sawDateCol bool
+	for _, op := range ops {
+		if strings.Contains(op.sql, "FROM fhir_observation") && strings.Contains(op.sql, "effective_start") {
+			sawDateCol = true
+			break
+		}
+	}
+	assert.True(t, sawDateCol, "expected Observation?date= to push effective_start/effective_end predicate")
+
+	// 2. Observation?value-quantity=gt60 (unitless -> SQL numeric filter) vs gt60000|UCUM|g (UCUM conversion preserved)
+	qUnitless, err := store.ParseQuantityOp("gt60")
+	require.NoError(t, err)
+	qRes, err := ds.Search(ctx, store.SearchParams{
+		TenantID:   "t-dq",
+		ResType:    "Observation",
+		Quantities: map[string]store.QuantityOp{"value-quantity": qUnitless},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, qRes.Total)
+
+	qUCUM, err := store.ParseQuantityOp("gt60000|http://unitsofmeasure.org|g")
+	require.NoError(t, err)
+	ucumRes, err := ds.Search(ctx, store.SearchParams{
+		TenantID:   "t-dq",
+		ResType:    "Observation",
+		Quantities: map[string]store.QuantityOp{"value-quantity": qUCUM},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, ucumRes.Total, "UCUM conversion (kg vs g) must not be falsely pruned by SQL")
+
+	// 3. Patient?birthdate=1980 (partial year)
+	bdYear, err := store.ParseDateOp("1980")
+	require.NoError(t, err)
+	bdRes, err := ds.Search(ctx, store.SearchParams{
+		TenantID: "t-dq",
+		ResType:  "Patient",
+		Dates:    map[string]store.DateOp{"birthdate": bdYear},
+	})
+	require.NoError(t, err)
+	require.Len(t, bdRes.Matches, 1)
+	assert.Equal(t, "pat-mid", bdRes.Matches[0].ResID)
+}
+
+func TestDorisDirectSQL_PatientEverythingParallelAndBucketPruned(t *testing.T) {
+	ctx := context.Background()
+	const instance = "everything_parallel_bucket"
+	db, _ := openTestDorisSQLiteDB(t, instance)
+	defer db.Close()
+
+	require.NoError(t, doris.RunMigrationsWithOptions(ctx, db, doris.MigrationOptions{
+		TenantIsolation: doris.TenantIsolationShared,
+		ReplicationNum:  1,
+	}))
+	ds := doris.New(db, doris.WithGroupCommit(doris.GroupCommitOff))
+
+	pat := &patpb.Patient{
+		Id: &dtpb.Id{Value: "pat-ev-1"},
+		Identifier: []*dtpb.Identifier{{
+			System: &dtpb.Uri{Value: doris.AzraAPIDSystem},
+			Value:  &dtpb.String{Value: "apid-ev-1"},
+		}},
+	}
+	patBytes, err := proto.Marshal(pat)
+	require.NoError(t, err)
+	patIdx, err := store.ExtractPatient("t-ev", "pat-ev-1", patBytes)
+	require.NoError(t, err)
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-ev",
+		ResType:       "Patient",
+		ResID:         "pat-ev-1",
+		ResourceProto: patBytes,
+		SearchIndexes: patIdx,
+	})
+	require.NoError(t, err)
+
+	pracBytes := marshalValidTestProto(t, "Practitioner", "prac-ev-1")
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-ev",
+		ResType:       "Practitioner",
+		ResID:         "prac-ev-1",
+		ResourceProto: pracBytes,
+	})
+	require.NoError(t, err)
+
+	obs := &obspb.Observation{
+		Id:        &dtpb.Id{Value: "obs-ev-1"},
+		Subject:   &dtpb.Reference{Reference: &dtpb.Reference_PatientId{PatientId: &dtpb.ReferenceId{Value: "pat-ev-1"}}},
+		Performer: []*dtpb.Reference{{Reference: &dtpb.Reference_PractitionerId{PractitionerId: &dtpb.ReferenceId{Value: "prac-ev-1"}}}},
+	}
+	obsBytes, err := proto.Marshal(obs)
+	require.NoError(t, err)
+	obsIdx, err := store.ExtractObservation("t-ev", "obs-ev-1", obsBytes)
+	require.NoError(t, err)
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-ev",
+		ResType:       "Observation",
+		ResID:         "obs-ev-1",
+		ResourceProto: obsBytes,
+		SearchIndexes: obsIdx,
+	})
+	require.NoError(t, err)
+
+	provBytes := marshalValidTestProto(t, "Provenance", "prov-ev-1")
+	_, err = ds.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-ev",
+		ResType:       "Provenance",
+		ResID:         "prov-ev-1",
+		ResourceProto: provBytes,
+		SearchIndexes: &store.SearchIndexes{
+			References: []store.SpidxReference{
+				{TenantID: "t-ev", ResType: "Provenance", ResID: "prov-ev-1", SpName: "target", TargetType: "Observation", TargetID: "obs-ev-1"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	sharedDorisSQLite.mu.Lock()
+	logStart := len(sharedDorisSQLite.execLog[instance])
+	sharedDorisSQLite.mu.Unlock()
+
+	evRes, err := ds.PatientEverything(ctx, store.PatientEverythingParams{
+		TenantID:  "t-ev",
+		PatientID: "pat-ev-1",
+	})
+	require.NoError(t, err)
+	require.Len(t, evRes.Matches, 1)
+	assert.Equal(t, "pat-ev-1", evRes.Matches[0].ResID)
+
+	gotIncludes := make(map[string]bool)
+	for _, inc := range evRes.Includes {
+		gotIncludes[inc.ResType+"/"+inc.ResID] = true
+	}
+	assert.True(t, gotIncludes["Observation/obs-ev-1"], "expected Observation in $everything")
+	assert.True(t, gotIncludes["Practitioner/prac-ev-1"], "expected referenced Practitioner in $everything")
+	assert.True(t, gotIncludes["Provenance/prov-ev-1"], "expected target Provenance in $everything")
+
+	sharedDorisSQLite.mu.Lock()
+	ops := append([]recordedSQLOp(nil), sharedDorisSQLite.execLog[instance][logStart:]...)
+	sharedDorisSQLite.mu.Unlock()
+
+	var sawBucketPrunedObs bool
+	for _, op := range ops {
+		if strings.Contains(op.sql, "FROM fhir_observation") {
+			assert.NotContains(t, op.sql, "OR fhir_patient_ref_id = ?", "Patient/$everything must not defeat HASH(patient_id) bucket pruning with OR")
+			if strings.Contains(op.sql, "patient_id IN (?, ?)") || strings.Contains(op.sql, "patient_id = ?") {
+				sawBucketPrunedObs = true
+			}
+		}
+	}
+	assert.True(t, sawBucketPrunedObs, "expected Patient/$everything to query fhir_observation with patient_id bucket pruning")
+}
