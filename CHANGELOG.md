@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-10
+
+### Added
+
+- **Lightweight `fhirkit` R4 Submodule & Delimited Proto3 Bulk Import ([#236](https://github.com/flint-fhir/flint/pull/236)) (`fhirkit/`, `server/`)**:
+  - Extracted the zero-storage FHIR R4 JSON/XML/Proto3 codec and validation primitives into the standalone `fhirkit` Go submodule (`fhirkit/v0.1.0`) and added delimited Proto3 `$import` bulk ingestion support.
+- **Zitadel JWT-Bearer `TenantTokenSource` & Strict APID Write Boundary ([#237](https://github.com/flint-fhir/flint/pull/237)) (`pkg/mpi/`, `server/`, `cmd/flintd/`)**:
+  - Added stdlib OAuth2 JWT-bearer `TenantTokenSource` (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, RS256 client assertion, per-tenant cache + singleflight deduplication) for outbound `Patient/$match` S2S authentication.
+  - Added fail-closed `FLINT_REQUIRE_CANONICAL_APID`, `FLINT_TRUSTED_INGESTION_ROLES`, and `FLINT_AZRA_OWNED_WRITABLE_TYPES` write-boundary enforcement to guarantee canonical `urn:azra:apid` colocation integrity.
+- **Apache Doris Read-Path Scaling ([#238](https://github.com/flint-fhir/flint/pull/238)) (`store/doris/`)**:
+  - Pushed SQL `COUNT(*)` + `ORDER BY ... LIMIT ? OFFSET ?` pre-hydration pagination in `searchSQL` (including instant `_summary=count` and out-of-range offset short-circuiting).
+  - Added `HASH(patient_id)` bucket pruning (`patient_id = ?` / `patient_id IN (?, ?)`) for single-patient searches and `Patient` compartments, plus lossless superset SQL pre-filters for `Patient.birth_date`, `Observation.effective_start`/`effective_end`, and unitless `Observation.value_quantity`.
+  - Parallelized `Patient/$everything` across all 24 patient-scoped tables via bounded `errgroup` (`SetLimit(8)`) with bucket pruning.
+
+### Fixed
+
+- **CI & Conformance Hardening ([#232](https://github.com/flint-fhir/flint/pull/232))**:
+  - Hardened WebSocket frame parsing for fuzzing and stabilized the Strict HL7 Java Validator + TLS conformance workflow.
+
+### Changed
+
+- Synchronized runtime, container, OCI Helm chart (`deploy/helm/flint/Chart.yaml`), installer, analytics (`analytics/pyproject.toml` & `analytics/uv.lock`), Touchstone `TestScript`s, `CapabilityStatement.software.version`, documentation, and public website version reporting to `0.11.0`.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added
