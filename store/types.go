@@ -32,6 +32,8 @@ var (
 	ErrInvalidTenantSlug = errors.New("store: invalid tenant slug format")
 	// ErrCrossTenantBatch is returned when a batch or bundle transaction spans multiple tenants.
 	ErrCrossTenantBatch = errors.New("store: cross-tenant operations are not permitted in a single transaction")
+	// ErrNotImplemented is returned when an optional store capability is not supported by a backend.
+	ErrNotImplemented = errors.New("store: operation not implemented by backend")
 )
 
 // SearchIndexes holds all extracted search index rows for a resource.

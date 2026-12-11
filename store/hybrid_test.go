@@ -317,4 +317,34 @@ func TestHybridStore_ReplicationAndAnalyticalPushdown(t *testing.T) {
 	n, err := nilHyb.SyncTenant(ctx, "t-backfill")
 	require.NoError(t, err)
 	assert.Equal(t, 0, n)
+
+	// 9. PatientReassigner delegation: unsupported primary/replica returns ErrNotImplemented;
+	//    Doris primary or replica delegates cleanly.
+	unsupportedHyb := store.NewHybridStore(primary, sqlite.New(nil))
+	_, err = unsupportedHyb.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:      "t-hyb",
+		FromPatientID: "apid-1",
+		ToPatientID:   "apid-2",
+	})
+	require.ErrorIs(t, err, store.ErrNotImplemented)
+
+	dorisPrimary := doris.New(nil)
+	dorisReplica := doris.New(nil)
+	dorisHyb := store.NewHybridStore(dorisPrimary, dorisReplica)
+	_, err = dorisHyb.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-hyb-r",
+		ResType:       "Patient",
+		ResID:         "p1",
+		ResourceProto: buildHybridPatientProto(t, "p1", "HybridMerge"),
+	})
+	require.NoError(t, err)
+	hybReassignRes, err := dorisHyb.ReassignPatientRecords(ctx, store.PatientReassignParams{
+		TenantID:              "t-hyb-r",
+		FromPatientID:         "p1",
+		ToPatientID:           "apid-target",
+		PublicationGeneration: 42,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), hybReassignRes.MovedResources)
+	assert.GreaterOrEqual(t, hybReassignRes.MovedRows, int64(1))
 }

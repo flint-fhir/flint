@@ -212,6 +212,28 @@ type DBStatsProvider interface {
 	DBStats() (DBPoolStats, bool)
 }
 
+// PatientReassignParams specifies parameters for an atomic patient compartment
+// merge (empty OriginSourceRecordIDs) or selective unmerge (non-empty OriginSourceRecordIDs).
+type PatientReassignParams struct {
+	TenantID              string
+	FromPatientID         string
+	ToPatientID           string
+	OriginSourceRecordIDs []string
+	PublicationGeneration int64
+}
+
+// PatientReassignResult summarizes the resources and rows reassigned by PatientReassigner.
+type PatientReassignResult struct {
+	MovedResources int64
+	MovedRows      int64
+}
+
+// PatientReassigner is an optional capability interface implemented by stores that
+// support lossless patient compartment reassignment across canonical urn:azra:apid buckets.
+type PatientReassigner interface {
+	ReassignPatientRecords(ctx context.Context, params PatientReassignParams) (PatientReassignResult, error)
+}
+
 // IsNil safely reports whether a Store or AnalyticalStore interface is nil or wraps a typed-nil pointer.
 func IsNil(v any) bool {
 	if v == nil {

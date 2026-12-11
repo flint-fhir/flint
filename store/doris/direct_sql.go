@@ -78,7 +78,7 @@ func (s *Store) readResourceVersionSQL(ctx context.Context, tenantID, resType, r
 		return nil, err
 	}
 	query := fmt.Sprintf(
-		`SELECT is_deleted, last_updated FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version = ? LIMIT 1`,
+		`SELECT is_deleted, last_updated FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version = ? AND record_status != 'MERGED_OUT' LIMIT 1`,
 		histTbl,
 	)
 	rows, err := s.queryDorisSQL(ctx, query, tenantID, resType, resID, version)
@@ -253,7 +253,7 @@ func (s *Store) listHistoryWithParamsSQL(ctx context.Context, params store.Histo
 	if err != nil {
 		return nil, 0, err
 	}
-	conds := []string{"tenant_id = ?"}
+	conds := []string{"tenant_id = ?", "record_status != 'MERGED_OUT'"}
 	args := []any{params.TenantID}
 	if params.ResType != "" {
 		conds = append(conds, "res_type = ?")
@@ -2234,7 +2234,6 @@ func (s *Store) patientEverythingSQL(ctx context.Context, params store.PatientEv
 	if err != nil {
 		return nil, err
 	}
-
 	type compScanTarget struct {
 		tableName string
 		resType   string
@@ -2544,16 +2543,23 @@ func (s *Store) belongsToPatientCompartmentSQL(ctx context.Context, tenantID, re
 	if err != nil {
 		return false, err
 	}
-	if stub.isDeleted {
+	if stub.isDeleted || stub.recordStatus == "MERGED_OUT" {
 		return false, nil
 	}
-	if stub.patientID == patientID || stub.fhirPatientRefID == patientID {
+	if stub.patientID == patientID {
 		return true, nil
 	}
 	// Resolve Patient's canonical APID in case caller passed Patient.id while child stores canonical patient_id.
 	patStub, pErr := s.readCurrentRowStubSQL(ctx, tenantID, "Patient", patientID)
-	if pErr == nil && patStub != nil && !patStub.isDeleted && patStub.patientID != "" {
-		return stub.patientID == patStub.patientID, nil
+	if pErr == nil && patStub != nil && !patStub.isDeleted && patStub.recordStatus != "MERGED_OUT" && patStub.patientID != "" {
+		if stub.patientID == patStub.patientID {
+			return true, nil
+		}
+	}
+	// Scope fhir_patient_ref_id fallback so rows explicitly bucketed under a different
+	// canonical patient_id (e.g. post-unmerge) do not leak back to the old Patient.id.
+	if stub.fhirPatientRefID == patientID && (stub.patientID == "" || stub.patientID == patientID) {
+		return true, nil
 	}
 	return false, nil
 }
@@ -2756,6 +2762,8 @@ func (s *Store) streamAnalyticalExportSQL(ctx context.Context, params store.Expo
 		patIDs = append(patIDs, params.PatientID)
 	}
 
+	bucketPatIDs := s.resolveExportBucketPatientIDsSQL(ctx, params.TenantID, patIDs)
+
 	var allStubs []rowStub
 	for _, tgt := range targets {
 		if len(patIDs) > 0 && tgt.isCore && !IsPatientScopedCore(tgt.resType) {
@@ -2766,7 +2774,7 @@ func (s *Store) streamAnalyticalExportSQL(ctx context.Context, params store.Expo
 		if err != nil {
 			return err
 		}
-		conds := []string{"tenant_id = ?", "is_deleted = FALSE"}
+		conds := []string{"tenant_id = ?", "is_deleted = FALSE", "record_status != 'MERGED_OUT'"}
 		args := []any{params.TenantID}
 		if !tgt.isCore && len(tgt.resTypes) > 0 {
 			ph := make([]string, len(tgt.resTypes))
@@ -2777,17 +2785,25 @@ func (s *Store) streamAnalyticalExportSQL(ctx context.Context, params store.Expo
 			conds = append(conds, "res_type IN ("+strings.Join(ph, ", ")+")")
 		}
 		if len(patIDs) > 0 {
-			ph := make([]string, len(patIDs))
-			patArgs := make([]any, len(patIDs))
-			for i, pid := range patIDs {
-				ph[i] = "?"
-				patArgs[i] = pid
+			bPH := make([]string, len(bucketPatIDs))
+			bArgs := make([]any, len(bucketPatIDs))
+			for i, pid := range bucketPatIDs {
+				bPH[i] = "?"
+				bArgs[i] = pid
 			}
-			inClause := strings.Join(ph, ", ")
-			// Match either patient_id (canonical APID) or fhir_patient_ref_id (FHIR Patient.id).
-			conds = append(conds, fmt.Sprintf("(patient_id IN (%s) OR fhir_patient_ref_id IN (%s))", inClause, inClause))
-			args = append(args, patArgs...)
-			args = append(args, patArgs...)
+			fPH := make([]string, len(patIDs))
+			fArgs := make([]any, len(patIDs))
+			for i, pid := range patIDs {
+				fPH[i] = "?"
+				fArgs[i] = pid
+			}
+			// Match canonical patient_id or legacy fhir_patient_ref_id when not explicitly bucketed elsewhere.
+			conds = append(conds, fmt.Sprintf(
+				"(patient_id IN (%s) OR (fhir_patient_ref_id IN (%s) AND (patient_id = '' OR patient_id = fhir_patient_ref_id)))",
+				strings.Join(bPH, ", "), strings.Join(fPH, ", "),
+			))
+			args = append(args, bArgs...)
+			args = append(args, fArgs...)
 		}
 		if params.Since != nil {
 			conds = append(conds, "last_updated >= ?")
@@ -2833,6 +2849,48 @@ func (s *Store) streamAnalyticalExportSQL(ctx context.Context, params store.Expo
 		}
 	}
 	return nil
+}
+
+func (s *Store) resolveExportBucketPatientIDsSQL(ctx context.Context, tenantID string, patIDs []string) []string {
+	seen := make(map[string]bool, len(patIDs)*2)
+	out := make([]string, 0, len(patIDs)*2)
+	for _, pid := range patIDs {
+		if pid != "" && !seen[pid] {
+			seen[pid] = true
+			out = append(out, pid)
+		}
+	}
+	if len(out) == 0 {
+		return out
+	}
+	patTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_patient")
+	if err != nil {
+		return out
+	}
+	for start := 0; start < len(patIDs); start += dorisWriteChunkSize {
+		chunk := patIDs[start:min(start+dorisWriteChunkSize, len(patIDs))]
+		ph, args := buildInPlaceholders(tenantID, chunk)
+		q := fmt.Sprintf(
+			`SELECT patient_id FROM %s WHERE tenant_id = ? AND is_deleted = FALSE AND record_status != 'MERGED_OUT' AND res_id IN (%s)`,
+			patTbl, ph,
+		)
+		rows, err := s.queryDorisSQL(ctx, q, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var apid string
+			if err := rows.Scan(&apid); err == nil {
+				apid = strings.TrimSpace(apid)
+				if apid != "" && !seen[apid] {
+					seen[apid] = true
+					out = append(out, apid)
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	return out
 }
 
 func (s *Store) evaluateObservationStatsSQL(ctx context.Context, params store.ObservationStatsParams) (*store.ObservationStatsResult, error) {
