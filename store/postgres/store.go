@@ -1171,6 +1171,11 @@ func bulkInsertQuantities(ctx context.Context, tx *sql.Tx, rows []SpidxQuantity)
 	return nil
 }
 
+// RefreshAnalyticsMTMVs is a no-op on PostgreSQL since Doris asynchronous MTMVs are only maintained on Apache Doris.
+func (s *Store) RefreshAnalyticsMTMVs(_ context.Context, _ string, _ []string, _ bool) (*store.RefreshAnalyticsViewsResult, error) {
+	return &store.RefreshAnalyticsViewsResult{}, nil
+}
+
 // bulkInsertURIs inserts URI search index rows.
 func bulkInsertURIs(ctx context.Context, tx *sql.Tx, rows []SpidxURI) error {
 	for start := 0; start < len(rows); start += maxBulkInsertRows {

@@ -789,3 +789,18 @@ func (h *HybridStore) ReassignPatientRecords(ctx context.Context, params Patient
 	}
 	return rReassigner.ReassignPatientRecords(ctx, params)
 }
+
+// RefreshAnalyticsMTMVs delegates analytical materialized view refreshes to the
+// analytical replica (or primary if replica is nil). Non-Doris stores return an empty no-op.
+func (h *HybridStore) RefreshAnalyticsMTMVs(ctx context.Context, tenantID string, views []string, force bool) (*RefreshAnalyticsViewsResult, error) {
+	if h == nil {
+		return &RefreshAnalyticsViewsResult{}, nil
+	}
+	if !IsNil(h.replica) {
+		return h.replica.RefreshAnalyticsMTMVs(ctx, tenantID, views, force)
+	}
+	if !IsNil(h.primary) {
+		return h.primary.RefreshAnalyticsMTMVs(ctx, tenantID, views, force)
+	}
+	return &RefreshAnalyticsViewsResult{}, nil
+}

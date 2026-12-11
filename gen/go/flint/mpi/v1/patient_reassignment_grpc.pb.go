@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	PatientReassignmentService_ReassignPatientRecords_FullMethodName = "/flint.mpi.v1.PatientReassignmentService/ReassignPatientRecords"
+	PatientReassignmentService_RefreshAnalyticsViews_FullMethodName  = "/flint.mpi.v1.PatientReassignmentService/RefreshAnalyticsViews"
 )
 
 // PatientReassignmentServiceClient is the client API for PatientReassignmentService service.
@@ -31,6 +32,7 @@ const (
 // urn:azra:apid buckets.
 type PatientReassignmentServiceClient interface {
 	ReassignPatientRecords(ctx context.Context, in *ReassignPatientRecordsRequest, opts ...grpc.CallOption) (*ReassignPatientRecordsResponse, error)
+	RefreshAnalyticsViews(ctx context.Context, in *RefreshAnalyticsViewsRequest, opts ...grpc.CallOption) (*RefreshAnalyticsViewsResponse, error)
 }
 
 type patientReassignmentServiceClient struct {
@@ -51,6 +53,16 @@ func (c *patientReassignmentServiceClient) ReassignPatientRecords(ctx context.Co
 	return out, nil
 }
 
+func (c *patientReassignmentServiceClient) RefreshAnalyticsViews(ctx context.Context, in *RefreshAnalyticsViewsRequest, opts ...grpc.CallOption) (*RefreshAnalyticsViewsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RefreshAnalyticsViewsResponse)
+	err := c.cc.Invoke(ctx, PatientReassignmentService_RefreshAnalyticsViews_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PatientReassignmentServiceServer is the server API for PatientReassignmentService service.
 // All implementations must embed UnimplementedPatientReassignmentServiceServer
 // for forward compatibility.
@@ -60,6 +72,7 @@ func (c *patientReassignmentServiceClient) ReassignPatientRecords(ctx context.Co
 // urn:azra:apid buckets.
 type PatientReassignmentServiceServer interface {
 	ReassignPatientRecords(context.Context, *ReassignPatientRecordsRequest) (*ReassignPatientRecordsResponse, error)
+	RefreshAnalyticsViews(context.Context, *RefreshAnalyticsViewsRequest) (*RefreshAnalyticsViewsResponse, error)
 	mustEmbedUnimplementedPatientReassignmentServiceServer()
 }
 
@@ -72,6 +85,9 @@ type UnimplementedPatientReassignmentServiceServer struct{}
 
 func (UnimplementedPatientReassignmentServiceServer) ReassignPatientRecords(context.Context, *ReassignPatientRecordsRequest) (*ReassignPatientRecordsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReassignPatientRecords not implemented")
+}
+func (UnimplementedPatientReassignmentServiceServer) RefreshAnalyticsViews(context.Context, *RefreshAnalyticsViewsRequest) (*RefreshAnalyticsViewsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RefreshAnalyticsViews not implemented")
 }
 func (UnimplementedPatientReassignmentServiceServer) mustEmbedUnimplementedPatientReassignmentServiceServer() {
 }
@@ -113,6 +129,24 @@ func _PatientReassignmentService_ReassignPatientRecords_Handler(srv interface{},
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PatientReassignmentService_RefreshAnalyticsViews_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RefreshAnalyticsViewsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PatientReassignmentServiceServer).RefreshAnalyticsViews(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PatientReassignmentService_RefreshAnalyticsViews_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PatientReassignmentServiceServer).RefreshAnalyticsViews(ctx, req.(*RefreshAnalyticsViewsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PatientReassignmentService_ServiceDesc is the grpc.ServiceDesc for PatientReassignmentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -123,6 +157,10 @@ var PatientReassignmentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReassignPatientRecords",
 			Handler:    _PatientReassignmentService_ReassignPatientRecords_Handler,
+		},
+		{
+			MethodName: "RefreshAnalyticsViews",
+			Handler:    _PatientReassignmentService_RefreshAnalyticsViews_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

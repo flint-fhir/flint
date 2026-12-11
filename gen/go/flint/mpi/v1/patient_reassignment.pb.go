@@ -149,6 +149,118 @@ func (x *ReassignPatientRecordsResponse) GetMovedRows() int64 {
 	return 0
 }
 
+type RefreshAnalyticsViewsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Views         []string               `protobuf:"bytes,2,rep,name=views,proto3" json:"views,omitempty"`
+	Force         bool                   `protobuf:"varint,3,opt,name=force,proto3" json:"force,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefreshAnalyticsViewsRequest) Reset() {
+	*x = RefreshAnalyticsViewsRequest{}
+	mi := &file_proto_flint_mpi_v1_patient_reassignment_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshAnalyticsViewsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshAnalyticsViewsRequest) ProtoMessage() {}
+
+func (x *RefreshAnalyticsViewsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_flint_mpi_v1_patient_reassignment_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshAnalyticsViewsRequest.ProtoReflect.Descriptor instead.
+func (*RefreshAnalyticsViewsRequest) Descriptor() ([]byte, []int) {
+	return file_proto_flint_mpi_v1_patient_reassignment_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RefreshAnalyticsViewsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *RefreshAnalyticsViewsRequest) GetViews() []string {
+	if x != nil {
+		return x.Views
+	}
+	return nil
+}
+
+func (x *RefreshAnalyticsViewsRequest) GetForce() bool {
+	if x != nil {
+		return x.Force
+	}
+	return false
+}
+
+type RefreshAnalyticsViewsResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RefreshedViews   []string               `protobuf:"bytes,1,rep,name=refreshed_views,json=refreshedViews,proto3" json:"refreshed_views,omitempty"`
+	SkippedDebounced bool                   `protobuf:"varint,2,opt,name=skipped_debounced,json=skippedDebounced,proto3" json:"skipped_debounced,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RefreshAnalyticsViewsResponse) Reset() {
+	*x = RefreshAnalyticsViewsResponse{}
+	mi := &file_proto_flint_mpi_v1_patient_reassignment_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshAnalyticsViewsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshAnalyticsViewsResponse) ProtoMessage() {}
+
+func (x *RefreshAnalyticsViewsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_flint_mpi_v1_patient_reassignment_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshAnalyticsViewsResponse.ProtoReflect.Descriptor instead.
+func (*RefreshAnalyticsViewsResponse) Descriptor() ([]byte, []int) {
+	return file_proto_flint_mpi_v1_patient_reassignment_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RefreshAnalyticsViewsResponse) GetRefreshedViews() []string {
+	if x != nil {
+		return x.RefreshedViews
+	}
+	return nil
+}
+
+func (x *RefreshAnalyticsViewsResponse) GetSkippedDebounced() bool {
+	if x != nil {
+		return x.SkippedDebounced
+	}
+	return false
+}
+
 var File_proto_flint_mpi_v1_patient_reassignment_proto protoreflect.FileDescriptor
 
 const file_proto_flint_mpi_v1_patient_reassignment_proto_rawDesc = "" +
@@ -163,9 +275,17 @@ const file_proto_flint_mpi_v1_patient_reassignment_proto_rawDesc = "" +
 	"\x1eReassignPatientRecordsResponse\x12'\n" +
 	"\x0fmoved_resources\x18\x01 \x01(\x03R\x0emovedResources\x12\x1d\n" +
 	"\n" +
-	"moved_rows\x18\x02 \x01(\x03R\tmovedRows2\x91\x01\n" +
+	"moved_rows\x18\x02 \x01(\x03R\tmovedRows\"g\n" +
+	"\x1cRefreshAnalyticsViewsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x14\n" +
+	"\x05views\x18\x02 \x03(\tR\x05views\x12\x14\n" +
+	"\x05force\x18\x03 \x01(\bR\x05force\"u\n" +
+	"\x1dRefreshAnalyticsViewsResponse\x12'\n" +
+	"\x0frefreshed_views\x18\x01 \x03(\tR\x0erefreshedViews\x12+\n" +
+	"\x11skipped_debounced\x18\x02 \x01(\bR\x10skippedDebounced2\x83\x02\n" +
 	"\x1aPatientReassignmentService\x12s\n" +
-	"\x16ReassignPatientRecords\x12+.flint.mpi.v1.ReassignPatientRecordsRequest\x1a,.flint.mpi.v1.ReassignPatientRecordsResponseB7Z5github.com/flint-fhir/flint/gen/go/flint/mpi/v1;mpiv1b\x06proto3"
+	"\x16ReassignPatientRecords\x12+.flint.mpi.v1.ReassignPatientRecordsRequest\x1a,.flint.mpi.v1.ReassignPatientRecordsResponse\x12p\n" +
+	"\x15RefreshAnalyticsViews\x12*.flint.mpi.v1.RefreshAnalyticsViewsRequest\x1a+.flint.mpi.v1.RefreshAnalyticsViewsResponseB7Z5github.com/flint-fhir/flint/gen/go/flint/mpi/v1;mpiv1b\x06proto3"
 
 var (
 	file_proto_flint_mpi_v1_patient_reassignment_proto_rawDescOnce sync.Once
@@ -179,16 +299,20 @@ func file_proto_flint_mpi_v1_patient_reassignment_proto_rawDescGZIP() []byte {
 	return file_proto_flint_mpi_v1_patient_reassignment_proto_rawDescData
 }
 
-var file_proto_flint_mpi_v1_patient_reassignment_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_proto_flint_mpi_v1_patient_reassignment_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_proto_flint_mpi_v1_patient_reassignment_proto_goTypes = []any{
 	(*ReassignPatientRecordsRequest)(nil),  // 0: flint.mpi.v1.ReassignPatientRecordsRequest
 	(*ReassignPatientRecordsResponse)(nil), // 1: flint.mpi.v1.ReassignPatientRecordsResponse
+	(*RefreshAnalyticsViewsRequest)(nil),   // 2: flint.mpi.v1.RefreshAnalyticsViewsRequest
+	(*RefreshAnalyticsViewsResponse)(nil),  // 3: flint.mpi.v1.RefreshAnalyticsViewsResponse
 }
 var file_proto_flint_mpi_v1_patient_reassignment_proto_depIdxs = []int32{
 	0, // 0: flint.mpi.v1.PatientReassignmentService.ReassignPatientRecords:input_type -> flint.mpi.v1.ReassignPatientRecordsRequest
-	1, // 1: flint.mpi.v1.PatientReassignmentService.ReassignPatientRecords:output_type -> flint.mpi.v1.ReassignPatientRecordsResponse
-	1, // [1:2] is the sub-list for method output_type
-	0, // [0:1] is the sub-list for method input_type
+	2, // 1: flint.mpi.v1.PatientReassignmentService.RefreshAnalyticsViews:input_type -> flint.mpi.v1.RefreshAnalyticsViewsRequest
+	1, // 2: flint.mpi.v1.PatientReassignmentService.ReassignPatientRecords:output_type -> flint.mpi.v1.ReassignPatientRecordsResponse
+	3, // 3: flint.mpi.v1.PatientReassignmentService.RefreshAnalyticsViews:output_type -> flint.mpi.v1.RefreshAnalyticsViewsResponse
+	2, // [2:4] is the sub-list for method output_type
+	0, // [0:2] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
@@ -205,7 +329,7 @@ func file_proto_flint_mpi_v1_patient_reassignment_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_flint_mpi_v1_patient_reassignment_proto_rawDesc), len(file_proto_flint_mpi_v1_patient_reassignment_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

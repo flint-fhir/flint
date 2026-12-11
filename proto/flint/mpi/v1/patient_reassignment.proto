@@ -9,6 +9,7 @@ option go_package = "github.com/flint-fhir/flint/gen/go/flint/mpi/v1;mpiv1";
 // urn:azra:apid buckets.
 service PatientReassignmentService {
   rpc ReassignPatientRecords(ReassignPatientRecordsRequest) returns (ReassignPatientRecordsResponse);
+  rpc RefreshAnalyticsViews(RefreshAnalyticsViewsRequest) returns (RefreshAnalyticsViewsResponse);
 }
 
 message ReassignPatientRecordsRequest {
@@ -22,4 +23,15 @@ message ReassignPatientRecordsRequest {
 message ReassignPatientRecordsResponse {
   int64 moved_resources = 1;
   int64 moved_rows = 2;
+}
+
+message RefreshAnalyticsViewsRequest {
+  string tenant_id = 1;
+  repeated string views = 2;
+  bool force = 3;
+}
+
+message RefreshAnalyticsViewsResponse {
+  repeated string refreshed_views = 1;
+  bool skipped_debounced = 2;
 }

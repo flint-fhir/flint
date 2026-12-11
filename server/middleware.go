@@ -620,6 +620,17 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 								"insufficient role or scope for Patient/$reassign-patient")
 							return
 						}
+					} else if len(parts) == 4 && resType == "$refresh-analytics-views" {
+						if auth.IsPatientRestricted(secCtx) {
+							writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+								"patient-scoped token cannot invoke $refresh-analytics-views")
+							return
+						}
+						if !s.hasPatientReassignAuthority(secCtx, reqTenant) {
+							writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+								"insufficient role or scope for $refresh-analytics-views")
+							return
+						}
 					} else if len(parts) == 5 && strings.EqualFold(resType, "Claim") && parts[4] == "$submit" {
 						if !auth.Allows(secCtx, "Claim", auth.ActionCreate) && !auth.Allows(secCtx, "Claim", auth.ActionUpdate) {
 							writeOperationOutcome(w, http.StatusForbidden, "forbidden",

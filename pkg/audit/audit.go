@@ -211,6 +211,9 @@ func ClassifyHTTPInteraction(method string, parts []string, statusCode int) (act
 	if resType == "$export" {
 		return ActionExecute, "export", "System", "", ""
 	}
+	if resType == "$refresh-analytics-views" {
+		return ActionExecute, "refresh-analytics-views", "System", "", ""
+	}
 	if resType == "$export-poll" {
 		jobID := ""
 		if len(parts) >= 5 {

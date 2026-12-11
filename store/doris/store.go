@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	dorisInsertBatchChunkSize  = 100
-	defaultWriteMaxAttempts    = 4
-	defaultWriteRetryBaseDelay = 100 * time.Millisecond
-	maxWriteRetryDelay         = 2 * time.Second
+	dorisInsertBatchChunkSize       = 100
+	defaultWriteMaxAttempts         = 4
+	defaultWriteRetryBaseDelay      = 100 * time.Millisecond
+	maxWriteRetryDelay              = 2 * time.Second
+	DefaultAnalyticsRefreshCooldown = 15 * time.Second
 )
 
 // Option configures an Apache Doris Store.
@@ -174,6 +175,28 @@ func WithGroupCommitIntervalMs(ms int) Option {
 	}
 }
 
+// WithAnalyticsRefreshCooldown configures the per-tenant debounce cooldown window
+// for RefreshAnalyticsMTMVs (default: 15s; 0 disables debouncing).
+func WithAnalyticsRefreshCooldown(d time.Duration) Option {
+	return func(s *Store) {
+		if d < 0 {
+			d = 0
+		}
+		s.analyticsRefreshCooldown = d
+		s.analyticsRefreshCooldownSet = true
+	}
+}
+
+// WithAnalyticsRefreshClock overrides the clock used by RefreshAnalyticsMTMVs
+// cooldown tracking (intended for deterministic tests).
+func WithAnalyticsRefreshClock(now func() time.Time) Option {
+	return func(s *Store) {
+		if now != nil {
+			s.nowFunc = now
+		}
+	}
+}
+
 type storedEntry struct {
 	stub     rowStub
 	encoded  *EncodedResource
@@ -249,6 +272,12 @@ type Store struct {
 	// Sharded concurrency coordinator for TOCTOU-free conditional writes & If-Match checks
 	stripes [64]sync.Mutex
 
+	analyticsRefreshCooldown    time.Duration
+	analyticsRefreshCooldownSet bool
+	nowFunc                     func() time.Time
+	analyticsRefreshMu          sync.Mutex
+	analyticsRefreshStates      map[string]*tenantAnalyticsRefreshState
+
 	mu             sync.RWMutex
 	resources      map[string]storedEntry            // key: tenantID + "|" + resType + "|" + resID
 	history        map[string][]store.ResourceRecord // key: tenantID + "|" + resType + "|" + resID
@@ -270,26 +299,29 @@ var (
 // New creates a new Zero-JSON, Zero-Blob Apache Doris store.
 func New(db *sql.DB, opts ...Option) *Store {
 	s := &Store{
-		db:                  db,
-		database:            "flint",
-		groupCommit:         GroupCommitSync,
-		tenantIsolation:     TenantIsolationShared,
-		replicationNum:      1,
-		tenantBuckets:       DefaultTenantBuckets,
-		colocateGroup:       DefaultColocateGroup,
-		lockTTL:             defaultRowLockTTL,
-		directSQL:           db != nil,
-		writeMaxAttempts:    defaultWriteMaxAttempts,
-		writeRetryBaseDelay: defaultWriteRetryBaseDelay,
-		resources:           make(map[string]storedEntry),
-		history:             make(map[string][]store.ResourceRecord),
-		audits:              make(map[string][]store.AuditRecord),
-		authCodes:           make(map[string]store.OAuthAuthCodeRecord),
-		refreshTokens:       make(map[string]store.OAuthRefreshTokenRecord),
-		revokedTokens:       make(map[string]time.Time),
-		exportJobs:          make(map[string]store.ExportJobRecord),
-		clusterSecrets:      make(map[string][]byte),
-		clusterStates:       make(map[string]store.ClusterStateRecord),
+		db:                       db,
+		database:                 "flint",
+		groupCommit:              GroupCommitSync,
+		tenantIsolation:          TenantIsolationShared,
+		replicationNum:           1,
+		tenantBuckets:            DefaultTenantBuckets,
+		colocateGroup:            DefaultColocateGroup,
+		lockTTL:                  defaultRowLockTTL,
+		directSQL:                db != nil,
+		writeMaxAttempts:         defaultWriteMaxAttempts,
+		writeRetryBaseDelay:      defaultWriteRetryBaseDelay,
+		analyticsRefreshCooldown: DefaultAnalyticsRefreshCooldown,
+		nowFunc:                  time.Now,
+		analyticsRefreshStates:   make(map[string]*tenantAnalyticsRefreshState),
+		resources:                make(map[string]storedEntry),
+		history:                  make(map[string][]store.ResourceRecord),
+		audits:                   make(map[string][]store.AuditRecord),
+		authCodes:                make(map[string]store.OAuthAuthCodeRecord),
+		refreshTokens:            make(map[string]store.OAuthRefreshTokenRecord),
+		revokedTokens:            make(map[string]time.Time),
+		exportJobs:               make(map[string]store.ExportJobRecord),
+		clusterSecrets:           make(map[string][]byte),
+		clusterStates:            make(map[string]store.ClusterStateRecord),
 	}
 	for _, opt := range opts {
 		if opt != nil {

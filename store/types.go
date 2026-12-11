@@ -34,6 +34,8 @@ var (
 	ErrCrossTenantBatch = errors.New("store: cross-tenant operations are not permitted in a single transaction")
 	// ErrNotImplemented is returned when an optional store capability is not supported by a backend.
 	ErrNotImplemented = errors.New("store: operation not implemented by backend")
+	// ErrInvalidAnalyticsView is returned when an unknown analytical materialized view name is requested.
+	ErrInvalidAnalyticsView = errors.New("store: invalid analytics materialized view")
 )
 
 // SearchIndexes holds all extracted search index rows for a resource.
