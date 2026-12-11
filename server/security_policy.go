@@ -65,6 +65,20 @@ type SecurityPolicy struct {
 
 	// TenantSlugResolver optionally normalizes/maps incoming tenant slugs to canonical tenant IDs.
 	TenantSlugResolver TenantSlugResolver
+
+	// RequireCanonicalAPID enforces the strict FHIR write boundary and canonical
+	// urn:azra:apid presence on authenticated Patient and patient-scoped writes.
+	RequireCanonicalAPID bool
+
+	// TrustedIngestionRoles lists caller roles or principals (Subject/PrincipalId)
+	// permitted to write FHIR resource types outside AzraOwnedWritableTypes when
+	// RequireCanonicalAPID is enabled. When empty, system/* write scope is required.
+	TrustedIngestionRoles []string
+
+	// AzraOwnedWritableTypes lists FHIR resource types writable by authenticated
+	// callers without a TrustedIngestionRoles match (e.g. ResearchStudy, ResearchSubject,
+	// Consent, Flag), still subject to SMART scopes and patient APID reference checks.
+	AzraOwnedWritableTypes []string
 }
 
 // DefaultTenantHeaderName is the default HTTP header carrying the caller's tenant slug/ID.
@@ -76,10 +90,12 @@ const (
 )
 
 type compiledSecurityPolicy struct {
-	policy        SecurityPolicy
-	deniedTypes   map[string]struct{}
-	allowedOrigin map[string]struct{}
-	wildcardCORS  bool
+	policy                 SecurityPolicy
+	deniedTypes            map[string]struct{}
+	allowedOrigin          map[string]struct{}
+	wildcardCORS           bool
+	trustedIngestionRoles  map[string]struct{}
+	azraOwnedWritableTypes map[string]struct{}
 }
 
 func compileSecurityPolicy(p SecurityPolicy) compiledSecurityPolicy {
@@ -107,11 +123,38 @@ func compileSecurityPolicy(p SecurityPolicy) compiledSecurityPolicy {
 	}
 	p.AllowedOrigins = cleanedOrigins
 
+	trustedRoles := make(map[string]struct{}, len(p.TrustedIngestionRoles))
+	cleanedRoles := make([]string, 0, len(p.TrustedIngestionRoles))
+	for _, r := range p.TrustedIngestionRoles {
+		if trimmed := strings.TrimSpace(r); trimmed != "" {
+			if _, seen := trustedRoles[trimmed]; !seen {
+				trustedRoles[trimmed] = struct{}{}
+				cleanedRoles = append(cleanedRoles, trimmed)
+			}
+		}
+	}
+	p.TrustedIngestionRoles = cleanedRoles
+
+	ownedTypes := make(map[string]struct{}, len(p.AzraOwnedWritableTypes))
+	cleanedOwned := make([]string, 0, len(p.AzraOwnedWritableTypes))
+	for _, rt := range p.AzraOwnedWritableTypes {
+		if trimmed := strings.TrimSpace(rt); trimmed != "" {
+			lower := strings.ToLower(trimmed)
+			if _, seen := ownedTypes[lower]; !seen {
+				ownedTypes[lower] = struct{}{}
+				cleanedOwned = append(cleanedOwned, trimmed)
+			}
+		}
+	}
+	p.AzraOwnedWritableTypes = cleanedOwned
+
 	return compiledSecurityPolicy{
-		policy:        p,
-		deniedTypes:   denied,
-		allowedOrigin: origins,
-		wildcardCORS:  wildcard,
+		policy:                 p,
+		deniedTypes:            denied,
+		allowedOrigin:          origins,
+		wildcardCORS:           wildcard,
+		trustedIngestionRoles:  trustedRoles,
+		azraOwnedWritableTypes: ownedTypes,
 	}
 }
 

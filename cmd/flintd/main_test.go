@@ -9,11 +9,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	crand "crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -31,11 +33,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
+	mpiv1 "github.com/flint-fhir/flint/gen/go/flint/mpi/v1"
 	"github.com/flint-fhir/flint/pkg/hl7v2"
 	"github.com/flint-fhir/flint/server"
 	"github.com/flint-fhir/flint/store/doris"
 	"github.com/flint-fhir/flint/store/postgres"
+	"github.com/flint-fhir/flint/store/sqlite"
 )
 
 type stubSQLDriver struct {
@@ -823,6 +828,9 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 		"FLINT_RATE_LIMIT_RPS":             "25",
 		"FLINT_RATE_LIMIT_BURST":           "50",
 		"FLINT_IDEMPOTENCY_TTL":            "12h",
+		"FLINT_REQUIRE_CANONICAL_APID":     "true",
+		"FLINT_TRUSTED_INGESTION_ROLES":    "system-admin, tenant-workload, fhir:write",
+		"FLINT_AZRA_OWNED_WRITABLE_TYPES":  "ResearchStudy, ResearchSubject, Consent, Flag",
 	}
 	getenv := func(k string) string { return env[k] }
 	require.NoError(t, configureAuth(srv, logger, getenv))
@@ -844,6 +852,9 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 	assert.Equal(t, 25.0, pol.RateLimitPerSecond)
 	assert.Equal(t, 50, pol.RateLimitBurst)
 	assert.Equal(t, "12h0m0s", pol.IdempotencyTTL.String())
+	assert.True(t, pol.RequireCanonicalAPID)
+	assert.Equal(t, []string{"system-admin", "tenant-workload", "fhir:write"}, pol.TrustedIngestionRoles)
+	assert.Equal(t, []string{"ResearchStudy", "ResearchSubject", "Consent", "Flag"}, pol.AzraOwnedWritableTypes)
 
 	// 3. Invalid env values fail fast cleanly
 	badSrv := server.New(nil, logger)
@@ -859,6 +870,12 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 		}
 		return ""
 	}), "FLINT_IDEMPOTENCY_TTL")
+	require.ErrorContains(t, configureSecurityPolicy(badSrv, logger, func(k string) string {
+		if k == "FLINT_REQUIRE_CANONICAL_APID" {
+			return "not-a-bool"
+		}
+		return ""
+	}), "FLINT_REQUIRE_CANONICAL_APID")
 }
 
 func TestOpenDorisStoreProductionConfigurationAndErrors(t *testing.T) {
@@ -1185,4 +1202,120 @@ func TestResolveTLSConfigAndListener(t *testing.T) {
 	}, io.Discard, logger, sql.Open, http.ListenAndServe)
 	require.NoError(t, err)
 	assert.True(t, calledTLS)
+}
+
+func TestConfigurePatientMatcher_TokenSourceAndOrgMap(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	priv, err := rsa.GenerateKey(crand.Reader, 2048)
+	require.NoError(t, err)
+	keyJSONBytes, err := json.Marshal(map[string]string{
+		"type":   "serviceaccount",
+		"keyId":  "k-flintd",
+		"userId": "u-flintd",
+		"key":    string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})),
+	})
+	require.NoError(t, err)
+	keyJSON := string(keyJSONBytes)
+
+	// 1. Completely unset token vars -> optional/disabled, succeeds cleanly.
+	srv0 := server.New(nil, logger)
+	cleanup0, err := configurePatientMatcher(srv0, cliOptions{}, logger, func(string) string { return "" })
+	require.NoError(t, err)
+	assert.Nil(t, cleanup0)
+
+	// 2. Partial token vars fail startup.
+	for _, partial := range []map[string]string{
+		{"PLATFORM_TENANT_TOKEN_ISSUER": "https://id.example.com"},
+		{"PLATFORM_TENANT_TOKEN_ISSUER": "https://id.example.com", "PLATFORM_TENANT_TOKEN_AUDIENCE": "aud"},
+		{"FLINT_PATIENT_MATCHER_TOKEN_KEY": keyJSON},
+	} {
+		srvBad := server.New(nil, logger)
+		_, err := configurePatientMatcher(srvBad, cliOptions{}, logger, func(k string) string { return partial[k] })
+		require.ErrorContains(t, err, "incomplete patient matcher token configuration")
+	}
+
+	// 3. Invalid key JSON or invalid tenant org map fails startup.
+	_, err = configurePatientMatcher(server.New(nil, logger), cliOptions{}, logger, func(k string) string {
+		m := map[string]string{
+			"PLATFORM_TENANT_TOKEN_ISSUER":   "https://id.example.com",
+			"PLATFORM_TENANT_TOKEN_AUDIENCE": "aud",
+			"PLATFORM_TENANT_TOKEN_KEY":      "{bad-json",
+		}
+		return m[k]
+	})
+	require.ErrorContains(t, err, "init patient matcher token source")
+
+	_, err = configurePatientMatcher(server.New(nil, logger), cliOptions{}, logger, func(k string) string {
+		m := map[string]string{
+			"FLINT_PATIENT_MATCHER_TENANT_ORG_MAP": "{bad-map",
+		}
+		return m[k]
+	})
+	require.ErrorContains(t, err, "FLINT_PATIENT_MATCHER_TENANT_ORG_MAP")
+
+	_, err = configurePatientMatcher(server.New(nil, logger), cliOptions{}, logger, func(k string) string {
+		m := map[string]string{
+			"FLINT_PATIENT_MATCHER_TENANT_ORG_MAP": `{"acme":""}`,
+		}
+		return m[k]
+	})
+	require.ErrorContains(t, err, "FLINT_PATIENT_MATCHER_TENANT_ORG_MAP")
+
+	// 4. Full wiring with FLINT_PATIENT_MATCHER_TOKEN_* overriding PLATFORM_TENANT_TOKEN_* + TENANT_ORG_MAP.
+	var (
+		gotScope  string
+		gotAuth   string
+		gotTenant string
+	)
+	idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		gotScope = r.Form.Get("scope")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "flintd-minted-tok",
+			"expires_in":   300,
+		})
+	}))
+	defer idpSrv.Close()
+
+	mpiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotTenant = r.Header.Get("X-Azra-Tenant-Id")
+		out, _ := proto.Marshal(&mpiv1.MatchPatientsResponse{})
+		w.Header().Set("Content-Type", "application/proto")
+		_, _ = w.Write(out)
+	}))
+	defer mpiSrv.Close()
+
+	srvOK := server.New(sqlite.New(nil), logger)
+	server.RegisterDefaultResourceTypes(srvOK)
+	t.Cleanup(func() { _ = srvOK.Close() })
+
+	envOK := map[string]string{
+		"FLINT_PATIENT_MATCHER_MODE":           "connect",
+		"FLINT_PATIENT_MATCHER_ENDPOINT":       mpiSrv.URL,
+		"PLATFORM_TENANT_TOKEN_ISSUER":         "https://unused-platform.example.com",
+		"PLATFORM_TENANT_TOKEN_AUDIENCE":       "unused-aud",
+		"PLATFORM_TENANT_TOKEN_KEY":            "{invalid-overridden}",
+		"FLINT_PATIENT_MATCHER_TOKEN_ISSUER":   idpSrv.URL,
+		"FLINT_PATIENT_MATCHER_TOKEN_AUDIENCE": "387152372670922838",
+		"FLINT_PATIENT_MATCHER_TOKEN_KEY":      keyJSON,
+		"FLINT_PATIENT_MATCHER_TENANT_ORG_MAP": `{"acme-clinic":"387022926668431446"}`,
+	}
+	cleanupOK, err := configurePatientMatcher(srvOK, cliOptions{}, logger, func(k string) string { return envOK[k] })
+	require.NoError(t, err)
+	require.NotNil(t, cleanupOK)
+	defer cleanupOK()
+
+	req := httptest.NewRequest(http.MethodPost, "/fhir/r4/acme-clinic/Patient/$match",
+		bytes.NewBufferString(`{"resourceType":"Parameters","parameter":[{"name":"resource","resource":{"resourceType":"Patient","name":[{"family":"Doe"}]}}]}`))
+	req.Header.Set("Content-Type", "application/fhir+json")
+	w := httptest.NewRecorder()
+	srvOK.Handler().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	assert.Contains(t, gotScope, "urn:zitadel:iam:org:roles:id:387022926668431446")
+	assert.Equal(t, "Bearer flintd-minted-tok", gotAuth)
+	assert.Equal(t, "387022926668431446", gotTenant)
 }

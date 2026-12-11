@@ -3720,6 +3720,13 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("resource type %s not registered", resType))
 		return
 	}
+	if secCtx, ok := auth.FromContext(r.Context()); ok {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 
 	provSpec, err := parseXProvenanceHeader(r)
 	if err != nil {
@@ -3836,6 +3843,14 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 						secCtx.GetPatientId(), resType))
 				return
 			}
+		}
+	}
+
+	if secCtx, ok := auth.FromContext(r.Context()); ok {
+		if wbErr := s.enforceWriteBoundary(r.Context(), secCtx, tenant, resType, msg, protoBytes, nil, nil); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
 		}
 	}
 
@@ -3998,6 +4013,13 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("resource type %s not registered", resType))
 		return
 	}
+	if secCtx, ok := auth.FromContext(r.Context()); ok {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 
 	provSpec, err := parseXProvenanceHeader(r)
 	if err != nil {
@@ -4120,6 +4142,14 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 						secCtx.GetPatientId(), resType, resID))
 				return
 			}
+		}
+	}
+
+	if secCtx, ok := auth.FromContext(r.Context()); ok {
+		if wbErr := s.enforceWriteBoundary(r.Context(), secCtx, tenant, resType, msg, protoBytes, nil, nil); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
 		}
 	}
 
