@@ -21,7 +21,10 @@ import (
 	"github.com/flint-fhir/flint/store"
 )
 
-const connectReassignProcedurePath = "/flint.mpi.v1.PatientReassignmentService/ReassignPatientRecords"
+const (
+	connectReassignProcedurePath         = "/flint.mpi.v1.PatientReassignmentService/ReassignPatientRecords"
+	connectRefreshAnalyticsProcedurePath = "/flint.mpi.v1.PatientReassignmentService/RefreshAnalyticsViews"
+)
 
 var defaultPatientReassignTrustedRoles = map[string]struct{}{
 	"system-admin":    {},
@@ -131,14 +134,52 @@ func (s *Server) reassignPatientRecords(
 	return res, http.StatusOK, "", nil
 }
 
-// handleReassignPatientRecordsConnect serves the internal S2S ConnectRPC unary RPC:
-// POST /flint.mpi.v1.PatientReassignmentService/ReassignPatientRecords
-func (s *Server) handleReassignPatientRecordsConnect(w http.ResponseWriter, r *http.Request) {
+func (s *Server) refreshAnalyticsViews(
+	ctx context.Context,
+	tenantID string,
+	views []string,
+	force bool,
+) (*store.RefreshAnalyticsViewsResult, int, string, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return nil, http.StatusBadRequest, "required", errors.New("tenant_id is required")
+	}
+	if _, err := store.ResolveAnalyticsMTMVs(views); err != nil {
+		return nil, http.StatusBadRequest, "invalid", err
+	}
+	if s.store == nil {
+		return nil, http.StatusNotImplemented, "not-supported", errors.New("operational store is not configured")
+	}
+
+	res, err := s.store.RefreshAnalyticsMTMVs(ctx, tenantID, views, force)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidAnalyticsView) || errors.Is(err, store.ErrInvalidTenantSlug) || errors.Is(err, store.ErrNoTenant) {
+			return nil, http.StatusBadRequest, "invalid", err
+		}
+		if errors.Is(err, store.ErrNotImplemented) {
+			return nil, http.StatusNotImplemented, "not-supported", err
+		}
+		return nil, http.StatusInternalServerError, "exception", err
+	}
+	if res == nil {
+		res = &store.RefreshAnalyticsViewsResult{}
+	}
+	return res, http.StatusOK, "", nil
+}
+
+func (s *Server) decodeConnectRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	pbReq proto.Message,
+	subtypeCode string,
+	defaultURI string,
+	unauthMsg string,
+) (*auth.SecurityContext, bool, bool) {
 	secCtx, hasSecCtx := auth.FromContext(r.Context())
 	if !hasSecCtx || secCtx == nil {
-		s.recordPatientReassignAudit(r.Context(), r, "", nil, "", http.StatusUnauthorized, "authentication required")
-		writeConnectError(w, http.StatusUnauthorized, "unauthenticated", "authentication required for patient record reassignment")
-		return
+		s.recordS2SOperationAudit(r.Context(), r, "", nil, subtypeCode, defaultURI, "System", "", http.StatusUnauthorized, "authentication required")
+		writeConnectError(w, http.StatusUnauthorized, "unauthenticated", unauthMsg)
+		return nil, false, false
 	}
 
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
@@ -148,34 +189,77 @@ func (s *Server) handleReassignPatientRecordsConnect(w http.ResponseWriter, r *h
 	isProtoReq := ct == "application/proto" || ct == "application/x-protobuf"
 	isJSONReq := ct == "" || ct == "application/json"
 	if !isProtoReq && !isJSONReq {
-		s.recordPatientReassignAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, "", http.StatusUnsupportedMediaType, "unsupported content-type")
+		s.recordS2SOperationAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, subtypeCode, defaultURI, "System", "", http.StatusUnsupportedMediaType, "unsupported content-type")
 		writeConnectError(w, http.StatusUnsupportedMediaType, "invalid_argument", fmt.Sprintf("unsupported Content-Type %q; expected application/proto or application/json", ct))
-		return
+		return nil, false, false
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1*1024*1024))
 	if err != nil || len(body) == 0 {
-		s.recordPatientReassignAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, "", http.StatusBadRequest, "empty request body")
+		s.recordS2SOperationAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, subtypeCode, defaultURI, "System", "", http.StatusBadRequest, "empty request body")
 		writeConnectError(w, http.StatusBadRequest, "invalid_argument", "request body must not be empty")
-		return
+		return nil, false, false
 	}
 
-	pbReq := &mpiv1.ReassignPatientRecordsRequest{}
 	if isProtoReq {
 		if err := proto.Unmarshal(body, pbReq); err != nil {
-			s.recordPatientReassignAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, "", http.StatusBadRequest, "invalid protobuf payload")
+			s.recordS2SOperationAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, subtypeCode, defaultURI, "System", "", http.StatusBadRequest, "invalid protobuf payload")
 			writeConnectError(w, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("invalid protobuf request: %v", err))
-			return
+			return nil, false, false
 		}
 	} else {
 		if err := protojson.Unmarshal(body, pbReq); err != nil {
-			s.recordPatientReassignAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, "", http.StatusBadRequest, "invalid json payload")
+			s.recordS2SOperationAudit(r.Context(), r, secCtx.GetTenantId(), secCtx, subtypeCode, defaultURI, "System", "", http.StatusBadRequest, "invalid json payload")
 			writeConnectError(w, http.StatusBadRequest, "invalid_argument", fmt.Sprintf("invalid JSON request: %v", err))
-			return
+			return nil, false, false
 		}
 	}
 
-	resolvedSecCtx, tenantID, authStatus, authMsg := s.authorizePatientReassign(r.Context(), secCtx, hasSecCtx, pbReq.GetTenantId())
+	return secCtx, isProtoReq, true
+}
+
+func writeConnectResponse(w http.ResponseWriter, r *http.Request, isProtoReq bool, pbResp proto.Message) {
+	accept := strings.ToLower(strings.TrimSpace(r.Header.Get("Accept")))
+	wantJSON := !isProtoReq || (strings.Contains(accept, "application/json") && !strings.Contains(accept, "application/proto"))
+	if wantJSON {
+		outBytes, mErr := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(pbResp)
+		if mErr != nil {
+			writeConnectError(w, http.StatusInternalServerError, "internal", "failed to marshal JSON response")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(outBytes)
+		return
+	}
+
+	outBytes, mErr := proto.Marshal(pbResp)
+	if mErr != nil {
+		writeConnectError(w, http.StatusInternalServerError, "internal", "failed to marshal protobuf response")
+		return
+	}
+	w.Header().Set("Content-Type", "application/proto")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(outBytes)
+}
+
+// handleReassignPatientRecordsConnect serves the internal S2S ConnectRPC unary RPC:
+// POST /flint.mpi.v1.PatientReassignmentService/ReassignPatientRecords
+func (s *Server) handleReassignPatientRecordsConnect(w http.ResponseWriter, r *http.Request) {
+	pbReq := &mpiv1.ReassignPatientRecordsRequest{}
+	secCtx, isProtoReq, ok := s.decodeConnectRequest(
+		w,
+		r,
+		pbReq,
+		"reassign-patient",
+		connectReassignProcedurePath,
+		"authentication required for patient record reassignment",
+	)
+	if !ok {
+		return
+	}
+
+	resolvedSecCtx, tenantID, authStatus, authMsg := s.authorizePatientReassign(r.Context(), secCtx, true, pbReq.GetTenantId())
 	if authStatus != 0 {
 		auditTenant := strings.TrimSpace(pbReq.GetTenantId())
 		if auditTenant == "" {
@@ -213,29 +297,61 @@ func (s *Server) handleReassignPatientRecordsConnect(w http.ResponseWriter, r *h
 		MovedResources: res.MovedResources,
 		MovedRows:      res.MovedRows,
 	}
+	writeConnectResponse(w, r, isProtoReq, pbResp)
+}
 
-	accept := strings.ToLower(strings.TrimSpace(r.Header.Get("Accept")))
-	wantJSON := !isProtoReq || (strings.Contains(accept, "application/json") && !strings.Contains(accept, "application/proto"))
-	if wantJSON {
-		outBytes, mErr := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(pbResp)
-		if mErr != nil {
-			writeConnectError(w, http.StatusInternalServerError, "internal", "failed to marshal JSON response")
-			return
+// handleRefreshAnalyticsViewsConnect serves the internal S2S ConnectRPC unary RPC:
+// POST /flint.mpi.v1.PatientReassignmentService/RefreshAnalyticsViews
+func (s *Server) handleRefreshAnalyticsViewsConnect(w http.ResponseWriter, r *http.Request) {
+	pbReq := &mpiv1.RefreshAnalyticsViewsRequest{}
+	secCtx, isProtoReq, ok := s.decodeConnectRequest(
+		w,
+		r,
+		pbReq,
+		"refresh-analytics-views",
+		connectRefreshAnalyticsProcedurePath,
+		"authentication required for analytics view refresh",
+	)
+	if !ok {
+		return
+	}
+
+	resolvedSecCtx, tenantID, authStatus, authMsg := s.authorizePatientReassign(r.Context(), secCtx, true, pbReq.GetTenantId())
+	if authStatus != 0 {
+		auditTenant := strings.TrimSpace(pbReq.GetTenantId())
+		if auditTenant == "" {
+			auditTenant = secCtx.GetTenantId()
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(outBytes)
+		s.recordS2SOperationAudit(r.Context(), r, auditTenant, secCtx, "refresh-analytics-views", connectRefreshAnalyticsProcedurePath, "System", "", authStatus, authMsg)
+		writeConnectError(w, authStatus, connectCodeForHTTPStatus(authStatus), authMsg)
 		return
 	}
 
-	outBytes, mErr := proto.Marshal(pbResp)
-	if mErr != nil {
-		writeConnectError(w, http.StatusInternalServerError, "internal", "failed to marshal protobuf response")
+	res, statusCode, _, err := s.refreshAnalyticsViews(r.Context(), tenantID, pbReq.GetViews(), pbReq.GetForce())
+	if err != nil {
+		s.recordS2SOperationAudit(r.Context(), r, tenantID, resolvedSecCtx, "refresh-analytics-views", connectRefreshAnalyticsProcedurePath, "System", "", statusCode, err.Error())
+		writeConnectError(w, statusCode, connectCodeForHTTPStatus(statusCode), err.Error())
 		return
 	}
-	w.Header().Set("Content-Type", "application/proto")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(outBytes)
+
+	s.recordS2SOperationAudit(
+		r.Context(),
+		r,
+		tenantID,
+		resolvedSecCtx,
+		"refresh-analytics-views",
+		connectRefreshAnalyticsProcedurePath,
+		"System",
+		"",
+		http.StatusOK,
+		fmt.Sprintf("refreshed %d analytics view(s) (skipped_debounced=%t)", len(res.RefreshedViews), res.SkippedDebounced),
+	)
+
+	pbResp := &mpiv1.RefreshAnalyticsViewsResponse{
+		RefreshedViews:   res.RefreshedViews,
+		SkippedDebounced: res.SkippedDebounced,
+	}
+	writeConnectResponse(w, r, isProtoReq, pbResp)
 }
 
 // handlePatientReassignOperation serves the FHIR R4 operation endpoint:
@@ -340,6 +456,99 @@ func (s *Server) handlePatientReassignOperation(w http.ResponseWriter, r *http.R
 	})
 }
 
+// handleRefreshAnalyticsViewsOperation serves the FHIR R4 system operation endpoint:
+// POST /fhir/r4/{tenant}/$refresh-analytics-views
+func (s *Server) handleRefreshAnalyticsViewsOperation(w http.ResponseWriter, r *http.Request) {
+	secCtx, hasSecCtx := auth.FromContext(r.Context())
+	rawTenant := r.PathValue("tenant")
+	_, tenantID, authStatus, authMsg := s.authorizePatientReassign(r.Context(), secCtx, hasSecCtx, rawTenant)
+	if authStatus != 0 {
+		writeOperationOutcome(w, authStatus, outcomeIssueForStatus(authStatus), authMsg)
+		return
+	}
+
+	var (
+		views []string
+		force bool
+	)
+	if r.Body != nil && r.ContentLength != 0 {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1*1024*1024))
+		if err != nil {
+			writeOperationOutcome(w, http.StatusBadRequest, "invalid", "failed to read $refresh-analytics-views request body")
+			return
+		}
+		if len(strings.TrimSpace(string(body))) > 0 {
+			payload, err := s.decodeOperationBodyMap(r, body, "Parameters")
+			if err != nil {
+				writeOperationOutcome(w, http.StatusBadRequest, "structure", "invalid FHIR Parameters body for $refresh-analytics-views")
+				return
+			}
+			if rt, _ := payload["resourceType"].(string); rt != "" && rt != "Parameters" {
+				writeOperationOutcome(w, http.StatusBadRequest, "invalid", "$refresh-analytics-views body must be a FHIR Parameters resource")
+				return
+			}
+			if rawParams, ok := payload["parameter"].([]any); ok {
+				for _, item := range rawParams {
+					pm, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					name, _ := pm["name"].(string)
+					switch name {
+					case "view":
+						views = append(views, extractParamString(pm))
+					case "force":
+						v, ok := extractParamBool(pm)
+						if !ok {
+							writeOperationOutcome(w, http.StatusBadRequest, "invalid", "parameter 'force' must be a boolean")
+							return
+						}
+						force = v
+					}
+				}
+			}
+		}
+	}
+
+	res, statusCode, issueCode, err := s.refreshAnalyticsViews(r.Context(), tenantID, views, force)
+	if err != nil {
+		writeOperationOutcome(w, statusCode, issueCode, err.Error())
+		return
+	}
+
+	paramsOut := make([]map[string]any, 0, len(res.RefreshedViews)+1)
+	for _, view := range res.RefreshedViews {
+		paramsOut = append(paramsOut, map[string]any{
+			"name":        "refreshedView",
+			"valueString": view,
+		})
+	}
+	paramsOut = append(paramsOut, map[string]any{
+		"name":         "skippedDebounced",
+		"valueBoolean": res.SkippedDebounced,
+	})
+	s.writeOperationResponse(w, r, http.StatusOK, "Parameters", map[string]any{
+		"resourceType": "Parameters",
+		"parameter":    paramsOut,
+	})
+}
+
+func extractParamBool(pm map[string]any) (bool, bool) {
+	if raw, exists := pm["valueBoolean"]; exists && raw != nil {
+		if b, ok := raw.(bool); ok {
+			return b, true
+		}
+	}
+	if raw, exists := pm["valueString"]; exists && raw != nil {
+		if s, ok := raw.(string); ok {
+			if parsed, err := strconv.ParseBool(strings.TrimSpace(s)); err == nil {
+				return parsed, true
+			}
+		}
+	}
+	return false, false
+}
+
 func extractParamInt64(pm map[string]any) (int64, bool) {
 	for _, key := range []string{"valueInteger64", "valueInteger", "valueDecimal", "valueString"} {
 		raw, exists := pm[key]
@@ -371,6 +580,32 @@ func (s *Server) recordPatientReassignAudit(
 	statusCode int,
 	desc string,
 ) {
+	s.recordS2SOperationAudit(
+		ctx,
+		r,
+		tenantID,
+		secCtx,
+		"reassign-patient",
+		connectReassignProcedurePath,
+		"Patient",
+		patientID,
+		statusCode,
+		desc,
+	)
+}
+
+func (s *Server) recordS2SOperationAudit(
+	ctx context.Context,
+	r *http.Request,
+	tenantID string,
+	secCtx *auth.SecurityContext,
+	subtypeCode string,
+	defaultURI string,
+	entityType string,
+	patientID string,
+	statusCode int,
+	desc string,
+) {
 	if s.auditRecorder == nil {
 		return
 	}
@@ -396,7 +631,7 @@ func (s *Server) recordPatientReassignAudit(
 	}
 	reqID := ""
 	method := http.MethodPost
-	reqURI := connectReassignProcedurePath
+	reqURI := defaultURI
 	clientIP := ""
 	if r != nil {
 		reqID = strings.TrimSpace(r.Header.Get("X-Request-Id"))
@@ -413,7 +648,7 @@ func (s *Server) recordPatientReassignAudit(
 		AuditID:             uuid.NewString(),
 		Recorded:            time.Now().UTC(),
 		Action:              audit.ActionExecute,
-		SubtypeCode:         "reassign-patient",
+		SubtypeCode:         subtypeCode,
 		Outcome:             outcomeCode,
 		OutcomeDesc:         desc,
 		HTTPMethod:          method,
@@ -426,7 +661,7 @@ func (s *Server) recordPatientReassignAudit(
 		OperatorCrossTenant: crossTenant,
 		AgentPatient:        cleanPat,
 		ClientIP:            clientIP,
-		EntityType:          "Patient",
+		EntityType:          entityType,
 		EntityID:            cleanPat,
 		RequestID:           reqID,
 	})
