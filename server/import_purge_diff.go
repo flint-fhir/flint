@@ -157,7 +157,7 @@ func (s *Server) handleBulkImportDelimitedProto(w http.ResponseWriter, r *http.R
 
 	for {
 		resType, protoBytes, err := reader.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		frameNum++

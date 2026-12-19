@@ -190,7 +190,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		})
 	}
 
-	doReq := func(method, path, contentType string, body []byte, headers map[string]string) (*http.Response, []byte, error) {
+	doReq := func(method, path, contentType string, body []byte, headers map[string]string) (*certifyResp, []byte, error) {
 		var rdr io.Reader
 		if body != nil {
 			rdr = bytes.NewReader(body)
@@ -214,7 +214,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return resp, b, err
+		return &certifyResp{StatusCode: resp.StatusCode, Header: resp.Header}, b, err
 	}
 
 	basePath := "/fhir/r4/" + tenant
@@ -854,7 +854,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if err == nil {
 		// Poll job status (supporting 202 Accepted while async export finishes across cluster replicas)
 		pollPath := strings.TrimPrefix(pollURL, baseURL)
-		var respPoll *http.Response
+		var respPoll *certifyResp
 		var bPoll []byte
 		var errPoll error
 		for range 40 {
@@ -882,8 +882,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				for _, outItem := range manifest.Output {
 					dlPath := strings.TrimPrefix(outItem.URL, baseURL)
 					respDL, bDL, errDL := doReq(http.MethodGet, dlPath, "", nil, nil)
-					if errDL != nil || respDL.StatusCode != http.StatusOK {
-						err = fmt.Errorf("failed downloading NDJSON %s: %v", dlPath, errDL)
+					if errDL != nil {
+						err = fmt.Errorf("failed downloading NDJSON %s: %w", dlPath, errDL)
+						break
+					}
+					if respDL.StatusCode != http.StatusOK {
+						err = fmt.Errorf("failed downloading NDJSON %s: status %d", dlPath, respDL.StatusCode)
 						break
 					}
 					scanner := bufio.NewScanner(bytes.NewReader(bDL))
@@ -1119,8 +1123,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			mcpHeaders := map[string]string{"Authorization": "Bearer " + smartPatToken}
 			respInit, bInit, errInit := doReq(http.MethodPost, basePath+"/$mcp", "application/json",
 				[]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`), mcpHeaders)
-			if errInit != nil || respInit.StatusCode != http.StatusOK || !strings.Contains(string(bInit), `"2025-03-26"`) {
-				err = fmt.Errorf("expected 200 OK MCP initialize response, got %v: %s", errInit, string(bInit))
+			if errInit != nil {
+				err = fmt.Errorf("expected 200 OK MCP initialize response: %w", errInit)
+			} else if respInit.StatusCode != http.StatusOK || !strings.Contains(string(bInit), `"2025-03-26"`) {
+				err = fmt.Errorf("expected 200 OK MCP initialize response, got %d: %s", respInit.StatusCode, string(bInit))
 			} else {
 				sessID := respInit.Header.Get("Mcp-Session-Id")
 				if sessID != "" {
@@ -1153,8 +1159,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			shlHeaders := map[string]string{"Authorization": "Bearer " + smartPatToken}
 			respSHL, bSHL, errSHL := doReq(http.MethodPost, basePath+"/Patient/cert-pat-1/$shlink", "application/json",
 				[]byte(`{"label":"Certify IPS Link","passcode":"739182","maxViews":2,"includeSHC":false,"includeIPS":true}`), shlHeaders)
-			if errSHL != nil || respSHL.StatusCode != http.StatusOK {
-				err = fmt.Errorf("expected 200 OK Parameters from Patient/$shlink, got %v: %s", errSHL, string(bSHL))
+			if errSHL != nil {
+				err = fmt.Errorf("expected 200 OK Parameters from Patient/$shlink: %w", errSHL)
+			} else if respSHL.StatusCode != http.StatusOK {
+				err = fmt.Errorf("expected 200 OK Parameters from Patient/$shlink, got %d: %s", respSHL.StatusCode, string(bSHL))
 			} else {
 				var pDoc struct {
 					Parameter []struct {
@@ -1184,8 +1192,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					} else {
 						aesKey, keyErr := shlink.DecodeAES256Key(shlPayload.Key)
 						manU, uErr := url.Parse(shlPayload.URL)
-						if keyErr != nil || uErr != nil {
-							err = fmt.Errorf("invalid SHLink key or manifest URL: keyErr=%v urlErr=%v", keyErr, uErr)
+						if keyErr != nil {
+							err = fmt.Errorf("invalid SHLink key: %w", keyErr)
+						} else if uErr != nil {
+							err = fmt.Errorf("invalid SHLink manifest URL: %w", uErr)
 						} else {
 							respBadPin, _, errBadPin := doReq(http.MethodPost, manU.Path, "application/json",
 								[]byte(`{"recipient":"Certify Verifier","passcode":"000000"}`), nil)
@@ -1281,10 +1291,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				reqAuth, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+authPath, nil)
 				respAuth, errAuth := noRedirClient.Do(reqAuth)
 				if errAuth != nil || respAuth.StatusCode != http.StatusFound {
-					if respAuth != nil && respAuth.Body != nil {
-						respAuth.Body.Close()
+					authStatus := 0
+					if respAuth != nil {
+						authStatus = respAuth.StatusCode
+						if respAuth.Body != nil {
+							respAuth.Body.Close()
+						}
 					}
-					err = fmt.Errorf("expected 302 Found from /oauth2/authorize with EHR launch, got %v / %d", errAuth, statusCodeOrZero(respAuth))
+					err = fmt.Errorf("expected 302 Found from /oauth2/authorize with EHR launch, got %v / %d", errAuth, authStatus)
 				} else {
 					loc := respAuth.Header.Get("Location")
 					respAuth.Body.Close()
@@ -7582,7 +7596,12 @@ func signES384ClientAssertion(clientID, tokenEndpoint, jti string) (string, erro
 	return signedData + "." + base64.RawURLEncoding.EncodeToString(rawSig), nil
 }
 
-func statusCodeOrZero(r *http.Response) int {
+type certifyResp struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func statusCodeOrZero(r *certifyResp) int {
 	if r == nil {
 		return 0
 	}

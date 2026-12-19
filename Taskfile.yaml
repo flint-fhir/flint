@@ -51,6 +51,7 @@ tasks:
           --from-file=004_oauth_and_export_jobs.sql=store/postgres/migrations/004_oauth_and_export_jobs.sql
           --from-file=005_tenant_schema_isolation.sql=store/postgres/migrations/005_tenant_schema_isolation.sql
           --from-file=006_stateless_clustering.sql=store/postgres/migrations/006_stateless_clustering.sql
+          --from-file=007_search_index_tuning.sql=store/postgres/migrations/007_search_index_tuning.sql
           --dry-run=client -o yaml | kubectl apply -f -
       - kubectl apply -f deploy/k8s/postgres.yaml
       - echo "Waiting for Postgres..."
@@ -194,6 +195,7 @@ tasks:
       - psql "{{.PG_DSN}}" -f store/postgres/migrations/004_oauth_and_export_jobs.sql
       - psql "{{.PG_DSN}}" -f store/postgres/migrations/005_tenant_schema_isolation.sql
       - psql "{{.PG_DSN}}" -f store/postgres/migrations/006_stateless_clustering.sql
+      - psql "{{.PG_DSN}}" -f store/postgres/migrations/007_search_index_tuning.sql
 
   # ─── Optional Add-Ons (Streaming CDC, Temporal Ingestion Worker, Clinical Lakehouse) ───
 

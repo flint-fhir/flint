@@ -58,7 +58,7 @@ func ValidateXMLSecurity(raw []byte) error {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidCCDA, err)
+			return fmt.Errorf("%w: %w", ErrInvalidCCDA, err)
 		}
 		switch t := tok.(type) {
 		case xml.Directive:
@@ -106,7 +106,7 @@ func Parse(raw []byte) (*ClinicalDocument, error) {
 
 	var doc ClinicalDocument
 	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidCCDA, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCCDA, err)
 	}
 	if doc.XMLName.Local != "ClinicalDocument" {
 		return nil, fmt.Errorf("%w: expected ClinicalDocument root", ErrInvalidCCDA)

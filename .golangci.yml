@@ -8,9 +8,15 @@ run:
 
 linters:
   enable:
+    - bodyclose
     - govet
     - ineffassign
     - staticcheck
     - unused
   disable:
     - errcheck
+  exclusions:
+    rules:
+      - path: _test\.go$
+        linters:
+          - bodyclose

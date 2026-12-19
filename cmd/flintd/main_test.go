@@ -1155,7 +1155,10 @@ func TestResolveTLSConfigAndListener(t *testing.T) {
 			TLSClientConfig: &tls.Config{RootCAs: pool, MaxVersion: tls.VersionTLS11},
 		},
 	}
-	_, err = oldClient.Get("https://" + ln.Addr().String() + "/readyz")
+	oldResp, err := oldClient.Get("https://" + ln.Addr().String() + "/readyz")
+	if oldResp != nil {
+		_ = oldResp.Body.Close()
+	}
 	require.Error(t, err)
 
 	// run() with --store=sqlite and TLS flags invokes serveTLSFunc on default http.ListenAndServe
@@ -1244,15 +1247,21 @@ func TestHTTPServerTimeoutsAndGracefulShutdown(t *testing.T) {
 			}, 5*time.Second, logger)
 		}()
 
-		respCh := make(chan *http.Response, 1)
-		errCh := make(chan error, 1)
+		type slowResult struct {
+			status int
+			body   string
+			err    error
+		}
+		resCh := make(chan slowResult, 1)
 		go func() {
 			resp, reqErr := http.Get("http://" + ln.Addr().String() + "/slow")
 			if reqErr != nil {
-				errCh <- reqErr
+				resCh <- slowResult{err: reqErr}
 				return
 			}
-			respCh <- resp
+			body, rErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			resCh <- slowResult{status: resp.StatusCode, body: string(body), err: rErr}
 		}()
 
 		<-started
@@ -1262,14 +1271,10 @@ func TestHTTPServerTimeoutsAndGracefulShutdown(t *testing.T) {
 		close(release)
 
 		select {
-		case reqErr := <-errCh:
-			require.NoError(t, reqErr)
-		case resp := <-respCh:
-			body, rErr := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			require.NoError(t, rErr)
-			assert.Equal(t, http.StatusOK, resp.StatusCode)
-			assert.Equal(t, "drained", string(body))
+		case res := <-resCh:
+			require.NoError(t, res.err)
+			assert.Equal(t, http.StatusOK, res.status)
+			assert.Equal(t, "drained", res.body)
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for in-flight request to complete")
 		}

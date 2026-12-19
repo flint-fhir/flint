@@ -337,7 +337,7 @@ func (b *PostgresClusterStateBackend) DeleteClusterState(ctx context.Context, na
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, nil
+		return false, fmt.Errorf("rows affected delete postgres cluster state %s/%s: %w", namespace, key, err)
 	}
 	return n > 0, nil
 }
