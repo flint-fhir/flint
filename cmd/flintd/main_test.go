@@ -1503,3 +1503,59 @@ func TestConfigureExportArtifactStore(t *testing.T) {
 		require.ErrorContains(t, err, "init export artifact store")
 	})
 }
+
+func TestParseHybridOutboxInterval(t *testing.T) {
+	t.Run("defaults to 5s when unset", func(t *testing.T) {
+		d, err := parseHybridOutboxInterval(func(string) string { return "" })
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Second, d)
+	})
+
+	t.Run("parses valid positive duration", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want time.Duration
+		}{
+			{"2s", 2 * time.Second},
+			{"250ms", 250 * time.Millisecond},
+			{" 1m ", time.Minute},
+		} {
+			d, err := parseHybridOutboxInterval(func(string) string { return tc.raw })
+			require.NoError(t, err, tc.raw)
+			assert.Equal(t, tc.want, d, tc.raw)
+		}
+	})
+
+	t.Run("disables worker on zero or falsey keywords", func(t *testing.T) {
+		for _, raw := range []string{"0", "0s", "off", "OFF", "false", "disabled"} {
+			d, err := parseHybridOutboxInterval(func(string) string { return raw })
+			require.NoError(t, err, raw)
+			assert.Equal(t, time.Duration(0), d, raw)
+		}
+	})
+
+	t.Run("rejects invalid or negative durations", func(t *testing.T) {
+		for _, raw := range []string{"nope", "-5s"} {
+			_, err := parseHybridOutboxInterval(func(string) string { return raw })
+			require.ErrorContains(t, err, "FLINT_HYBRID_OUTBOX_INTERVAL", raw)
+		}
+	})
+
+	t.Run("run returns error on invalid FLINT_HYBRID_OUTBOX_INTERVAL", func(t *testing.T) {
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := run(
+			nil,
+			func(k string) string {
+				if k == "FLINT_HYBRID_OUTBOX_INTERVAL" {
+					return "-1s"
+				}
+				return ""
+			},
+			io.Discard,
+			logger,
+			func(string, string) (*sql.DB, error) { return sql.Open("flintd_stub_ok", "") },
+			func(string, http.Handler) error { return nil },
+		)
+		require.ErrorContains(t, err, "FLINT_HYBRID_OUTBOX_INTERVAL")
+	})
+}

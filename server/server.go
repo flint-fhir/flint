@@ -311,6 +311,44 @@ func (s *Server) AnalyticalStore() store.AnalyticalStore {
 	return s.analyticalStore
 }
 
+// StartHybridOutboxWorker starts the background replication outbox retry worker
+// when a HybridStore is active. The worker stops automatically on Server.Shutdown
+// or Server.Close, or earlier when the returned stop function is called.
+func (s *Server) StartHybridOutboxWorker(interval time.Duration) func() {
+	if s == nil {
+		return func() {}
+	}
+	hyb := s.hybridStore()
+	if hyb == nil {
+		return func() {}
+	}
+	s.bgMu.Lock()
+	if s.closed.Load() {
+		s.bgMu.Unlock()
+		return func() {}
+	}
+	wCtx, cancel := context.WithCancel(s.bgCtx)
+	stopWorker := hyb.StartOutboxReplayWorker(wCtx, interval)
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer s.bgWG.Done()
+		defer close(done)
+		<-wCtx.Done()
+		stopWorker()
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
 // RegisterDefaultResourceTypes registers all ~146 official HL7 FHIR R4 resource types
 // compiled in google/fhir R4 ContainedResource (including all 26 US Core v6.1.0 & v7.0.0 types).
 func RegisterDefaultResourceTypes(srv *Server) {

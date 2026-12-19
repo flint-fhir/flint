@@ -2352,16 +2352,22 @@ func (s *Server) handleSyncAnalytics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	synced := 0
+	outboxReplayed := 0
+	outboxPending := 0
 	var repWrites, repDeletes, repErrors, totalSynced uint64
 	var lastSyncTime string
 
-	if hyb, ok := s.store.(*store.HybridStore); ok && hyb != nil {
+	if hyb := s.hybridStore(); hyb != nil {
+		outboxReplayed, outboxPending, _ = hyb.ReplayReplicationOutbox(r.Context(), tenant)
 		n, err := hyb.SyncTenant(r.Context(), tenant)
 		if err != nil {
 			writeValidateErrorOutcome(w, r, http.StatusInternalServerError, "exception", fmt.Sprintf("analytical sync failed: %v", err))
 			return
 		}
 		synced = n
+		if pending, pErr := hyb.PendingOutboxCount(r.Context(), tenant); pErr == nil {
+			outboxPending = pending
+		}
 		repWrites = hyb.ReplicatedWrites()
 		repDeletes = hyb.ReplicatedDeletes()
 		repErrors = hyb.ReplicationErrors()
@@ -2386,6 +2392,8 @@ func (s *Server) handleSyncAnalytics(w http.ResponseWriter, r *http.Request) {
 		{"name": "replicatedWrites", "valueInteger": int(repWrites)},
 		{"name": "replicatedDeletes", "valueInteger": int(repDeletes)},
 		{"name": "replicationErrors", "valueInteger": int(repErrors)},
+		{"name": "outboxReplayed", "valueInteger": outboxReplayed},
+		{"name": "outboxPending", "valueInteger": outboxPending},
 	}
 	if lastSyncTime != "" {
 		params = append(params, map[string]any{"name": "lastSyncTime", "valueDateTime": lastSyncTime})

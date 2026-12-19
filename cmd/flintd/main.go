@@ -1086,6 +1086,25 @@ func openSQLiteStore(cliDSN string, getenv func(string) string, openDB func(driv
 	return ss, sqliteDB, nil
 }
 
+func parseHybridOutboxInterval(getenv func(string) string) (time.Duration, error) {
+	raw := strings.TrimSpace(getenv("FLINT_HYBRID_OUTBOX_INTERVAL"))
+	if raw == "" {
+		return 5 * time.Second, nil
+	}
+	switch strings.ToLower(raw) {
+	case "0", "off", "false", "disabled":
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid FLINT_HYBRID_OUTBOX_INTERVAL %q: must be a non-negative duration (e.g. 5s) or 0/off to disable", raw)
+	}
+	if d == 0 {
+		return 0, nil
+	}
+	return d, nil
+}
+
 func run(
 	args []string,
 	getenv func(string) string,
@@ -1143,6 +1162,11 @@ func runWithContext(
 	refIntegrityMode, err := server.ParseReferentialIntegrityMode(rawRefIntegrity)
 	if err != nil {
 		return fmt.Errorf("invalid referential integrity mode: %w", err)
+	}
+
+	hybridOutboxInterval, err := parseHybridOutboxInterval(getenv)
+	if err != nil {
+		return err
 	}
 
 	var primaryStore store.Store
@@ -1247,6 +1271,11 @@ func runWithContext(
 	srv.SetReferentialIntegrity(refIntegrityMode)
 	if analyticalStore != nil {
 		srv.SetAnalyticalStore(analyticalStore)
+		if hybridOutboxInterval > 0 {
+			stopOutbox := srv.StartHybridOutboxWorker(hybridOutboxInterval)
+			defer stopOutbox()
+			logger.Info("Hybrid replication outbox replay worker enabled", "interval", hybridOutboxInterval.String())
+		}
 	}
 	if err := configureTelemetry(srv, cliOpts, logger, getenv); err != nil {
 		return err

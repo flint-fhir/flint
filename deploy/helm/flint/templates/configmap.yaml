@@ -64,6 +64,9 @@ data:
   {{- if .Values.store.exportArtifactDir }}
   FLINT_EXPORT_ARTIFACT_DIR: {{ .Values.store.exportArtifactDir | quote }}
   {{- end }}
+  {{- if .Values.store.hybridOutboxInterval }}
+  FLINT_HYBRID_OUTBOX_INTERVAL: {{ .Values.store.hybridOutboxInterval | quote }}
+  {{- end }}
   {{- if or .Values.patientMatcher.endpoint .Values.patientMatcher.mode }}
   FLINT_PATIENT_MATCHER_MODE: {{ .Values.patientMatcher.mode | default "connect" | quote }}
   FLINT_PATIENT_MATCHER_ENDPOINT: {{ .Values.patientMatcher.endpoint | quote }}

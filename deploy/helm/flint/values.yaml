@@ -84,6 +84,7 @@ store:
   dorisLockPostgresDSN: ""
   sqliteDSN: "/var/lib/flint/flint.db"
   exportArtifactDir: ""
+  hybridOutboxInterval: ""
 
 patientMatcher:
   mode: ""

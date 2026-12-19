@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -404,7 +405,7 @@ func writeDBPoolMetrics(b *strings.Builder, samples []dbPoolMetricSample) {
 }
 
 // handleMetrics serves GET /metrics and GET /fhir/r4/{tenant}/metrics in Prometheus exposition format.
-func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 
 	b.WriteString("# HELP flint_up Whether the Flint FHIR R4 server is up (1 = up).\n")
@@ -526,12 +527,23 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("# TYPE flint_subscription_delivery_errors_total counter\n")
 	fmt.Fprintf(&b, "flint_subscription_delivery_errors_total %d\n", subDeliveryErr)
 
-	var hybWrites, hybDeletes, hybErrors, hybSynced uint64
+	var hybWrites, hybDeletes, hybErrors, hybSynced, hybOutboxReplayed uint64
+	var hybOutboxPending int
 	if hyb := s.hybridStore(); hyb != nil {
 		hybWrites = hyb.ReplicatedWrites()
 		hybDeletes = hyb.ReplicatedDeletes()
 		hybErrors = hyb.ReplicationErrors()
 		hybSynced = hyb.SyncedResources()
+		hybOutboxReplayed = hyb.ReplayedOutboxEntries()
+		outboxCtx := context.Background()
+		if r != nil {
+			outboxCtx = r.Context()
+		}
+		outboxCtx, cancelOutbox := context.WithTimeout(outboxCtx, 2*time.Second)
+		if pending, err := hyb.PendingOutboxCount(outboxCtx, ""); err == nil {
+			hybOutboxPending = pending
+		}
+		cancelOutbox()
 	}
 	var sqlRuns uint64
 	if s.metrics != nil {
@@ -560,6 +572,14 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("# HELP flint_hybrid_synced_resources_total Total number of FHIR resources backfilled via $sync-analytics.\n")
 	b.WriteString("# TYPE flint_hybrid_synced_resources_total counter\n")
 	fmt.Fprintf(&b, "flint_hybrid_synced_resources_total %d\n", hybSynced)
+
+	b.WriteString("# HELP flint_hybrid_outbox_replayed_total Total number of durable hybrid replication outbox entries successfully replayed.\n")
+	b.WriteString("# TYPE flint_hybrid_outbox_replayed_total counter\n")
+	fmt.Fprintf(&b, "flint_hybrid_outbox_replayed_total %d\n", hybOutboxReplayed)
+
+	b.WriteString("# HELP flint_hybrid_outbox_pending Number of pending durable hybrid replication outbox entries awaiting retry.\n")
+	b.WriteString("# TYPE flint_hybrid_outbox_pending gauge\n")
+	fmt.Fprintf(&b, "flint_hybrid_outbox_pending %d\n", hybOutboxPending)
 
 	b.WriteString("# HELP flint_sqlonfhir_runs_total Total number of HL7 SQL-on-FHIR v2 ViewDefinition executions.\n")
 	b.WriteString("# TYPE flint_sqlonfhir_runs_total counter\n")
