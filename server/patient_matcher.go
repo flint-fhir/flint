@@ -189,7 +189,7 @@ func (a *RemotePatientMatcherAdapter) MatchPatients(ctx context.Context, req Pat
 			}
 			return a.fallback.MatchPatients(ctx, req)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrPatientMatcherUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrPatientMatcherUnavailable, err)
 	}
 
 	out := make([]PatientMatchCandidate, 0, len(resp.GetCandidates()))

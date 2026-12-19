@@ -6,6 +6,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -1580,5 +1581,99 @@ func TestRun_FullMockPassAll50Checks(t *testing.T) {
 	trTests, ok := tr["test"].([]map[string]any)
 	if !ok || len(trTests) != 10 {
 		t.Fatalf("expected 10 suites in TestReport.test, got %d", len(trTests))
+	}
+}
+
+func TestCheckErr(t *testing.T) {
+	sentinel := errors.New("boom")
+
+	cases := []struct {
+		name      string
+		msg       string
+		cause     error
+		status    int
+		body      []byte
+		wantSub   []string
+		wantWrap  bool
+		forbidSub []string
+	}{
+		{
+			name:     "cause with status and body",
+			msg:      "request failed",
+			cause:    sentinel,
+			status:   http.StatusBadGateway,
+			body:     []byte("upstream error"),
+			wantSub:  []string{"request failed", "status=502", "body=upstream error", "boom"},
+			wantWrap: true,
+		},
+		{
+			name:     "cause with status only",
+			msg:      "request failed",
+			cause:    sentinel,
+			status:   http.StatusInternalServerError,
+			wantSub:  []string{"request failed", "status=500", "boom"},
+			wantWrap: true,
+		},
+		{
+			name:     "cause alone",
+			msg:      "request failed",
+			cause:    sentinel,
+			wantSub:  []string{"request failed: boom"},
+			wantWrap: true,
+		},
+		{
+			name:      "no cause with status and body",
+			msg:       "unexpected response",
+			status:    http.StatusBadRequest,
+			body:      []byte("bad input"),
+			wantSub:   []string{"unexpected response, got 400: bad input"},
+			forbidSub: []string{"%!w", "<nil>"},
+		},
+		{
+			name:      "no cause with body only",
+			msg:       "decrypt failed",
+			body:      []byte("corrupt payload"),
+			wantSub:   []string{"decrypt failed: body=corrupt payload"},
+			forbidSub: []string{"%!w", "<nil>"},
+		},
+		{
+			name:      "no cause with status only",
+			msg:       "expected 200 OK",
+			status:    http.StatusNotFound,
+			wantSub:   []string{"expected 200 OK, got 404"},
+			forbidSub: []string{"%!w", "<nil>"},
+		},
+		{
+			name:      "no cause no status no body",
+			msg:       "plain failure",
+			wantSub:   []string{"plain failure"},
+			forbidSub: []string{"%!w", "<nil>"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkErr(tc.msg, tc.cause, tc.status, tc.body)
+			if err == nil {
+				t.Fatalf("expected non-nil error")
+			}
+			got := err.Error()
+			for _, sub := range tc.wantSub {
+				if !strings.Contains(got, sub) {
+					t.Errorf("error %q missing substring %q", got, sub)
+				}
+			}
+			for _, bad := range tc.forbidSub {
+				if strings.Contains(got, bad) {
+					t.Errorf("error %q must not contain %q", got, bad)
+				}
+			}
+			if tc.wantWrap && !errors.Is(err, sentinel) {
+				t.Errorf("expected errors.Is(err, sentinel) to be true for %q", got)
+			}
+			if !tc.wantWrap && errors.Is(err, sentinel) {
+				t.Errorf("expected errors.Is(err, sentinel) to be false for %q", got)
+			}
+		})
 	}
 }

@@ -308,7 +308,7 @@ func parseExportRequest(r *http.Request) (parsedExportRequest, error) {
 			if strings.TrimSpace(string(body)) != "" {
 				var raw map[string]any
 				if err := json.Unmarshal(body, &raw); err != nil {
-					return req, fmt.Errorf("invalid JSON in $export request: %v", err)
+					return req, fmt.Errorf("invalid JSON in $export request: %w", err)
 				}
 				if rt, _ := raw["resourceType"].(string); rt != "Parameters" {
 					return req, fmt.Errorf("$export POST body must be a Parameters resource (got %q)", rt)

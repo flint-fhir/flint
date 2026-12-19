@@ -276,7 +276,7 @@ func (s *Server) parseBulkImportBlocks(ctx context.Context, contentType string, 
 		if root == nil {
 			bundleMap, err := fhirutil.ProtoBytesToFHIRMap(fhirutil.BundleDescriptor(), "Bundle", body, 0, time.Time{})
 			if err != nil {
-				return nil, fmt.Errorf("invalid Bundle protobuf in $import request: %v", err)
+				return nil, fmt.Errorf("invalid Bundle protobuf in $import request: %w", err)
 			}
 			entries, _ := bundleMap["entry"].([]any)
 			var blocks []importSourceBlock
@@ -312,7 +312,7 @@ func (s *Server) parseBulkImportBlocks(ctx context.Context, contentType string, 
 			if bytes.Contains(body, []byte("\n")) {
 				return []importSourceBlock{{NDJSON: string(body)}}, nil
 			}
-			return nil, fmt.Errorf("invalid JSON in $import request: %v", err)
+			return nil, fmt.Errorf("invalid JSON in $import request: %w", err)
 		}
 	}
 
@@ -395,7 +395,7 @@ func (s *Server) resolveImportInputURL(ctx context.Context, rawURL string) (stri
 		if strings.Contains(strings.ToLower(meta), ";base64") {
 			decoded, err := base64.StdEncoding.DecodeString(payload)
 			if err != nil {
-				return "", fmt.Errorf("invalid base64 data: URI in $import input.url: %v", err)
+				return "", fmt.Errorf("invalid base64 data: URI in $import input.url: %w", err)
 			}
 			return string(decoded), nil
 		}
@@ -438,7 +438,7 @@ func (s *Server) resolveImportInputURL(ctx context.Context, rawURL string) (stri
 func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expectedType string, rawJSON []byte, secCtx *auth.SecurityContext) (string, string, error) {
 	var root map[string]any
 	if err := json.Unmarshal(rawJSON, &root); err != nil {
-		return "", "", fmt.Errorf("malformed JSON: %v", err)
+		return "", "", fmt.Errorf("malformed JSON: %w", err)
 	}
 	resType, _ := root["resourceType"].(string)
 	resType = strings.TrimSpace(resType)
@@ -477,13 +477,13 @@ func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expecte
 
 	normalizedBody, err := fhirutil.NormalizeFHIRJSONToProtoJSON(md, rawJSON)
 	if err != nil {
-		return "", "", fmt.Errorf("normalize %s JSON: %v", resType, err)
+		return "", "", fmt.Errorf("normalize %s JSON: %w", resType, err)
 	}
 
 	msg := dynamicpb.NewMessage(md)
 	unmarshaler := protojson.UnmarshalOptions{DiscardUnknown: true}
 	if err := unmarshaler.Unmarshal(normalizedBody, msg); err != nil {
-		return "", "", fmt.Errorf("unmarshal %s proto: %v", resType, err)
+		return "", "", fmt.Errorf("unmarshal %s proto: %w", resType, err)
 	}
 
 	resID := extractProtoResourceID(msg)
@@ -494,7 +494,7 @@ func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expecte
 
 	protoBytes, err := proto.Marshal(msg)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal %s proto: %v", resType, err)
+		return "", "", fmt.Errorf("marshal %s proto: %w", resType, err)
 	}
 
 	if err := s.persistImportedProtoResource(ctx, tenant, resType, resID, protoBytes); err != nil {
@@ -520,13 +520,13 @@ func (s *Server) importSingleProtoResource(ctx context.Context, tenant, resType 
 
 	msg := dynamicpb.NewMessage(md)
 	if err := proto.Unmarshal(protoBytes, msg); err != nil {
-		return "", "", fmt.Errorf("unmarshal %s proto: %v", resType, err)
+		return "", "", fmt.Errorf("unmarshal %s proto: %w", resType, err)
 	}
 
 	if s.validator != nil {
 		resMap, err := fhirutil.ProtoBytesToFHIRMap(md, resType, protoBytes, 0, time.Time{})
 		if err != nil {
-			return "", "", fmt.Errorf("decode %s for validation: %v", resType, err)
+			return "", "", fmt.Errorf("decode %s for validation: %w", resType, err)
 		}
 		outcome := s.validator.ValidateResource(resType, resMap)
 		if !outcome.IsValid() {
@@ -539,7 +539,7 @@ func (s *Server) importSingleProtoResource(ctx context.Context, tenant, resType 
 	if strings.EqualFold(resType, "Subscription") {
 		rawJSON, err := fhirutil.DenormalizeProtoJSONToFHIRJSON(md, resType, protoBytes, 0, time.Time{})
 		if err != nil {
-			return "", "", fmt.Errorf("encode Subscription for validation: %v", err)
+			return "", "", fmt.Errorf("encode Subscription for validation: %w", err)
 		}
 		if err := s.validateSubscriptionResourceJSON(resType, rawJSON); err != nil {
 			return "", "", err
@@ -553,7 +553,7 @@ func (s *Server) importSingleProtoResource(ctx context.Context, tenant, resType 
 		var err error
 		protoBytes, err = proto.Marshal(msg)
 		if err != nil {
-			return "", "", fmt.Errorf("marshal %s proto: %v", resType, err)
+			return "", "", fmt.Errorf("marshal %s proto: %w", resType, err)
 		}
 	}
 

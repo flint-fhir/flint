@@ -9,6 +9,7 @@ run:
 linters:
   enable:
     - bodyclose
+    - errorlint
     - govet
     - ineffassign
     - staticcheck

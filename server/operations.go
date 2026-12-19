@@ -874,8 +874,11 @@ func (s *Server) extractInputValueMeta(r *http.Request, body []byte) (map[string
 	var payload map[string]any
 	if isProtoContentType(r) {
 		m, err := s.protoToFHIRMapWithMeta("Parameters", body, 0, time.Time{})
-		if err != nil || m == nil {
-			return nil, fmt.Errorf("invalid Protobuf Parameters body: %v", err)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Protobuf Parameters body: %w", err)
+		}
+		if m == nil {
+			return nil, fmt.Errorf("invalid Protobuf Parameters body: empty message")
 		}
 		m["resourceType"] = "Parameters"
 		payload = m

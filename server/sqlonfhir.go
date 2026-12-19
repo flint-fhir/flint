@@ -1342,13 +1342,13 @@ func (s *Server) parseViewRunRequest(r *http.Request, defaultFormat string) (vie
 				ResourceType string `json:"resourceType"`
 			}
 			if err := json.Unmarshal(trimmed, &probe); err != nil {
-				return opts, http.StatusBadRequest, fmt.Errorf("invalid JSON payload: %v", err)
+				return opts, http.StatusBadRequest, fmt.Errorf("invalid JSON payload: %w", err)
 			}
 			switch probe.ResourceType {
 			case "ViewDefinition", "":
 				var vd sqlOnFHIRViewDefinition
 				if err := json.Unmarshal(trimmed, &vd); err != nil {
-					return opts, http.StatusBadRequest, fmt.Errorf("invalid ViewDefinition JSON: %v", err)
+					return opts, http.StatusBadRequest, fmt.Errorf("invalid ViewDefinition JSON: %w", err)
 				}
 				if probe.ResourceType == "ViewDefinition" || vd.Resource != "" || len(vd.Select) > 0 || len(vd.Where) > 0 || len(vd.Constant) > 0 || (instanceID == "" && viewRef == "") {
 					parsedVD = &vd
@@ -1370,7 +1370,7 @@ func (s *Server) parseViewRunRequest(r *http.Request, defaultFormat string) (vie
 					} `json:"parameter"`
 				}
 				if err := json.Unmarshal(trimmed, &params); err != nil {
-					return opts, http.StatusBadRequest, fmt.Errorf("invalid Parameters JSON: %v", err)
+					return opts, http.StatusBadRequest, fmt.Errorf("invalid Parameters JSON: %w", err)
 				}
 				for _, p := range params.Parameter {
 					switch p.Name {
@@ -1378,18 +1378,20 @@ func (s *Server) parseViewRunRequest(r *http.Request, defaultFormat string) (vie
 						if len(p.Resource) > 0 {
 							var vd sqlOnFHIRViewDefinition
 							if err := json.Unmarshal(p.Resource, &vd); err != nil {
-								return opts, http.StatusBadRequest, fmt.Errorf("invalid viewResource parameter: %v", err)
+								return opts, http.StatusBadRequest, fmt.Errorf("invalid viewResource parameter: %w", err)
 							}
 							parsedVD = &vd
 						} else if p.ValueString != "" {
 							trimmedVal := strings.TrimSpace(p.ValueString)
 							if strings.HasPrefix(trimmedVal, "{") {
 								var vd sqlOnFHIRViewDefinition
-								if err := json.Unmarshal([]byte(trimmedVal), &vd); err == nil && vd.Resource != "" {
-									parsedVD = &vd
-								} else {
-									return opts, http.StatusBadRequest, fmt.Errorf("invalid inline ViewDefinition JSON in %s: %v", p.Name, err)
+								if err := json.Unmarshal([]byte(trimmedVal), &vd); err != nil {
+									return opts, http.StatusBadRequest, fmt.Errorf("invalid inline ViewDefinition JSON in %s: %w", p.Name, err)
 								}
+								if vd.Resource == "" {
+									return opts, http.StatusBadRequest, fmt.Errorf("invalid inline ViewDefinition JSON in %s: missing resource", p.Name)
+								}
+								parsedVD = &vd
 							} else {
 								viewRef = trimmedVal
 							}
@@ -1448,7 +1450,7 @@ func (s *Server) parseViewRunRequest(r *http.Request, defaultFormat string) (vie
 							opts.hasInlineResources = true
 							rm, uErr := unmarshalFHIRMapPreservingNumbers(p.Resource)
 							if uErr != nil {
-								return opts, http.StatusBadRequest, fmt.Errorf("invalid inline resource parameter: %v", uErr)
+								return opts, http.StatusBadRequest, fmt.Errorf("invalid inline resource parameter: %w", uErr)
 							}
 							opts.inlineResources = append(opts.inlineResources, rm)
 						}
