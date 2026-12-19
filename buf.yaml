@@ -3,7 +3,8 @@ modules:
   - path: .
     lint:
       ignore:
-        - proto
+        - proto/google
+        - proto/proto2type
       use:
         - MINIMAL
       except:

@@ -6,10 +6,25 @@ metadata:
     {{- include "flint.labels" . | nindent 4 }}
 data:
   FLINT_ADDR: {{ printf ":%v" .Values.service.port | quote }}
+  {{- if .Values.shutdownTimeout }}
+  FLINT_SHUTDOWN_TIMEOUT: {{ .Values.shutdownTimeout | quote }}
+  {{- end }}
   FLINT_STORE_BACKEND: {{ .Values.store.backend | quote }}
   FLINT_ANALYTICS_BACKEND: {{ .Values.store.analyticsBackend | quote }}
   FLINT_TENANT_ISOLATION: {{ .Values.store.tenantIsolation | quote }}
   FLINT_REFERENTIAL_INTEGRITY: {{ .Values.store.referentialIntegrity | quote }}
+  {{- if .Values.store.pgMaxOpenConns }}
+  FLINT_PG_MAX_OPEN_CONNS: {{ .Values.store.pgMaxOpenConns | quote }}
+  {{- end }}
+  {{- if .Values.store.pgMaxIdleConns }}
+  FLINT_PG_MAX_IDLE_CONNS: {{ .Values.store.pgMaxIdleConns | quote }}
+  {{- end }}
+  {{- if .Values.store.pgConnMaxLifetime }}
+  FLINT_PG_CONN_MAX_LIFETIME: {{ .Values.store.pgConnMaxLifetime | quote }}
+  {{- end }}
+  {{- if .Values.store.pgConnMaxIdleTime }}
+  FLINT_PG_CONN_MAX_IDLE_TIME: {{ .Values.store.pgConnMaxIdleTime | quote }}
+  {{- end }}
   FLINT_DORIS_DATABASE: {{ .Values.store.dorisDatabase | quote }}
   FLINT_DORIS_GROUP_COMMIT: {{ .Values.store.dorisGroupCommit | quote }}
   {{- if .Values.store.dorisTenantBuckets }}
@@ -23,6 +38,27 @@ data:
   {{- end }}
   {{- if .Values.store.dorisGroupCommitIntervalMs }}
   FLINT_DORIS_GROUP_COMMIT_INTERVAL_MS: {{ .Values.store.dorisGroupCommitIntervalMs | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisHttpAddr }}
+  FLINT_DORIS_HTTP_ADDR: {{ .Values.store.dorisHttpAddr | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisStreamLoadTimeout }}
+  FLINT_DORIS_STREAM_LOAD_TIMEOUT: {{ .Values.store.dorisStreamLoadTimeout | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisStreamLoadBatchThreshold }}
+  FLINT_DORIS_STREAM_LOAD_BATCH_THRESHOLD: {{ .Values.store.dorisStreamLoadBatchThreshold | quote }}
+  {{- end }}
+  {{- if ne (toString .Values.store.dorisAuditBuffer) "" }}
+  FLINT_DORIS_AUDIT_BUFFER: {{ .Values.store.dorisAuditBuffer | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisAuditFlushInterval }}
+  FLINT_DORIS_AUDIT_FLUSH_INTERVAL: {{ .Values.store.dorisAuditFlushInterval | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisAuditBatchSize }}
+  FLINT_DORIS_AUDIT_BATCH_SIZE: {{ .Values.store.dorisAuditBatchSize | quote }}
+  {{- end }}
+  {{- if .Values.store.dorisAuditQueueSize }}
+  FLINT_DORIS_AUDIT_QUEUE_SIZE: {{ .Values.store.dorisAuditQueueSize | quote }}
   {{- end }}
   FLINT_SQLITE_DSN: {{ .Values.store.sqliteDSN | quote }}
   {{- if or .Values.patientMatcher.endpoint .Values.patientMatcher.mode }}
@@ -42,6 +78,30 @@ data:
   {{- end }}
   {{- if .Values.auth.provider }}
   FLINT_AUTH_PROVIDER: {{ .Values.auth.provider | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.requireAuth }}
+  FLINT_REQUIRE_AUTH: {{ .Values.securityPolicy.requireAuth | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.requireTenantClaim }}
+  FLINT_REQUIRE_TENANT_CLAIM: {{ .Values.securityPolicy.requireTenantClaim | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.disableUnauthenticatedEndpoints }}
+  FLINT_DISABLE_UNAUTH_ENDPOINTS: {{ .Values.securityPolicy.disableUnauthenticatedEndpoints | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.allowedOrigins }}
+  FLINT_ALLOWED_ORIGINS: {{ .Values.securityPolicy.allowedOrigins | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.rateLimitRPS }}
+  FLINT_RATE_LIMIT_RPS: {{ .Values.securityPolicy.rateLimitRPS | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.rateLimitBurst }}
+  FLINT_RATE_LIMIT_BURST: {{ .Values.securityPolicy.rateLimitBurst | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.maxBundleBytes }}
+  FLINT_MAX_BUNDLE_BYTES: {{ .Values.securityPolicy.maxBundleBytes | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.maxBundleEntries }}
+  FLINT_MAX_BUNDLE_ENTRIES: {{ .Values.securityPolicy.maxBundleEntries | quote }}
   {{- end }}
   {{- if .Values.terminology.serverURL }}
   FLINT_TX_SERVER_URL: {{ .Values.terminology.serverURL | quote }}

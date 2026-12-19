@@ -20,20 +20,25 @@ import (
 
 type workerStubDriver struct {
 	execErr error
+	pingErr error
 }
 type workerStubConn struct {
 	execErr error
+	pingErr error
 }
 type workerStubTx struct{}
 
 func (d *workerStubDriver) Open(_ string) (driver.Conn, error) {
-	return &workerStubConn{execErr: d.execErr}, nil
+	return &workerStubConn{execErr: d.execErr, pingErr: d.pingErr}, nil
 }
 func (c *workerStubConn) Prepare(_ string) (driver.Stmt, error) {
 	return nil, errors.New("unsupported")
 }
 func (c *workerStubConn) Close() error              { return nil }
 func (c *workerStubConn) Begin() (driver.Tx, error) { return &workerStubTx{}, nil }
+func (c *workerStubConn) Ping(_ context.Context) error {
+	return c.pingErr
+}
 func (c *workerStubConn) ExecContext(_ context.Context, _ string, _ []driver.NamedValue) (driver.Result, error) {
 	if c.execErr != nil {
 		return nil, c.execErr
@@ -48,6 +53,7 @@ var workerStubOnce sync.Once
 func registerWorkerStubDrivers() {
 	workerStubOnce.Do(func() {
 		sql.Register("worker_stub_ok", &workerStubDriver{})
+		sql.Register("worker_stub_ping_err", &workerStubDriver{pingErr: errors.New("ping failed")})
 		sql.Register("worker_stub_mig_err", &workerStubDriver{execErr: errors.New("migration failed")})
 	})
 }
@@ -68,10 +74,25 @@ func TestLoadWorkerConfigAndHelpers(t *testing.T) {
 	assert.True(t, cfg.RoleSwitch)
 	assert.False(t, cfg.AutoProvision)
 	assert.Equal(t, "temporal.internal:7233", cfg.TemporalAddr)
+	assert.Equal(t, "default", cfg.TemporalNamespace)
 	assert.Equal(t, "postgres://custom/flint", cfg.PostgresDSN)
 	assert.Equal(t, []string{"broker1:9092", "broker2:9092"}, cfg.Brokers)
 	assert.Equal(t, "cdc.", cfg.TopicPrefix)
 	assert.Equal(t, "http://registry:8081", cfg.SchemaRegistryURL)
+
+	helmEnv := map[string]string{
+		"TEMPORAL_HOST_PORT": "temporal.helm:7233",
+		"TEMPORAL_NAMESPACE": "clinical-ns",
+	}
+	helmCfg, err := loadWorkerConfig(nil, func(k string) string { return helmEnv[k] })
+	require.NoError(t, err)
+	assert.Equal(t, "temporal.helm:7233", helmCfg.TemporalAddr)
+	assert.Equal(t, "clinical-ns", helmCfg.TemporalNamespace)
+
+	helmEnv["FLINT_TEMPORAL_NAMESPACE"] = "override-ns"
+	helmCfg2, err := loadWorkerConfig(nil, func(k string) string { return helmEnv[k] })
+	require.NoError(t, err)
+	assert.Equal(t, "override-ns", helmCfg2.TemporalNamespace)
 
 	_, err = loadWorkerConfig([]string{"-tenant-isolation", "bogus"}, func(string) string { return "" })
 	require.ErrorContains(t, err, "invalid tenant isolation mode")
@@ -92,19 +113,19 @@ func TestRunWorker_AllBranches(t *testing.T) {
 			func(string) string { return "" },
 			logger,
 			func(string) (*sql.DB, error) { return sql.Open("worker_stub_ok", "") },
-			func(string) (client.Client, error) { return nil, errors.New("dial refused") },
+			func(_, _ string) (client.Client, error) { return nil, errors.New("dial refused") },
 			func(client.Client, *activity.Activities) error { return nil },
 		)
 		require.ErrorContains(t, err, "temporal connect")
 	})
 
-	t.Run("postgres open and migration errors", func(t *testing.T) {
+	t.Run("postgres open, ping, and migration errors", func(t *testing.T) {
 		err := runWorker(
 			nil,
 			func(string) string { return "" },
 			logger,
 			func(string) (*sql.DB, error) { return nil, errors.New("db open err") },
-			func(string) (client.Client, error) { return nil, nil },
+			func(_, _ string) (client.Client, error) { return nil, nil },
 			func(client.Client, *activity.Activities) error { return nil },
 		)
 		require.ErrorContains(t, err, "postgres open")
@@ -113,8 +134,18 @@ func TestRunWorker_AllBranches(t *testing.T) {
 			nil,
 			func(string) string { return "" },
 			logger,
+			func(string) (*sql.DB, error) { return sql.Open("worker_stub_ping_err", "") },
+			func(_, _ string) (client.Client, error) { return nil, nil },
+			func(client.Client, *activity.Activities) error { return nil },
+		)
+		require.ErrorContains(t, err, "postgres ping")
+
+		err = runWorker(
+			nil,
+			func(string) string { return "" },
+			logger,
 			func(string) (*sql.DB, error) { return sql.Open("worker_stub_mig_err", "") },
-			func(string) (client.Client, error) { return nil, nil },
+			func(_, _ string) (client.Client, error) { return nil, nil },
 			func(client.Client, *activity.Activities) error { return nil },
 		)
 		require.ErrorContains(t, err, "postgres migrations")
@@ -122,6 +153,8 @@ func TestRunWorker_AllBranches(t *testing.T) {
 
 	t.Run("successful worker startup with and without AutoMQ", func(t *testing.T) {
 		var capturedAct *activity.Activities
+		var openedDB *sql.DB
+		var dialedNS string
 		err := runWorker(
 			nil,
 			func(k string) string {
@@ -134,17 +167,30 @@ func TestRunWorker_AllBranches(t *testing.T) {
 				if k == "FLINT_TENANT_AUTO_PROVISION" {
 					return "false"
 				}
+				if k == "TEMPORAL_NAMESPACE" {
+					return "flint-ns"
+				}
 				return ""
 			},
 			logger,
-			func(string) (*sql.DB, error) { return sql.Open("worker_stub_ok", "") },
-			func(string) (client.Client, error) { return nil, nil },
+			func(string) (*sql.DB, error) {
+				db, dErr := sql.Open("worker_stub_ok", "")
+				openedDB = db
+				return db, dErr
+			},
+			func(_, ns string) (client.Client, error) {
+				dialedNS = ns
+				return nil, nil
+			},
 			func(_ client.Client, act *activity.Activities) error {
 				capturedAct = act
 				return nil
 			},
 		)
 		require.NoError(t, err)
+		assert.Equal(t, "flint-ns", dialedNS)
+		require.NotNil(t, openedDB)
+		assert.Equal(t, postgres.DefaultMaxOpenConns, openedDB.Stats().MaxOpenConnections)
 		require.NotNil(t, capturedAct)
 		require.NotNil(t, capturedAct.Store)
 		require.NotNil(t, capturedAct.Producer)
@@ -156,7 +202,7 @@ func TestRunWorker_AllBranches(t *testing.T) {
 			func(string) string { return "" },
 			logger,
 			func(string) (*sql.DB, error) { return sql.Open("worker_stub_ok", "") },
-			func(string) (client.Client, error) { return nil, nil },
+			func(_, _ string) (client.Client, error) { return nil, nil },
 			func(_ client.Client, act *activity.Activities) error {
 				assert.Nil(t, act.Producer)
 				return errors.New("worker interrupted")

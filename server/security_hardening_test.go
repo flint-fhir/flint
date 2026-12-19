@@ -1087,5 +1087,11 @@ func TestSecurityHardening_IdempotencyDistributedLeaseAndNilLogger(t *testing.T)
 			"Idempotency-Key": "nil-logger-mem",
 		}, "{invalid-json")
 		assert.Equal(t, http.StatusBadRequest, respMem.StatusCode)
+
+		// Storeless server with nil logger returns 503 cleanly on valid create instead of panicking.
+		respMemValid, _ := doHardeningReq(t, http.MethodPost, tsMem.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-mem-valid",
+		}, map[string]any{"resourceType": "Patient"})
+		assert.Equal(t, http.StatusServiceUnavailable, respMemValid.StatusCode)
 	})
 }

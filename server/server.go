@@ -3853,8 +3853,13 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		CreateOnly:    true,
 	}
 
+	if s.store == nil {
+		writeOperationOutcome(w, http.StatusServiceUnavailable, "transient", "persistence store not configured")
+		return
+	}
+
 	// Evaluate Conditional Create (If-None-Exist header) atomically per FHIR R4 3.1.0.5.1
-	if ifNoneExist := strings.TrimSpace(r.Header.Get("If-None-Exist")); ifNoneExist != "" && s.store != nil {
+	if ifNoneExist := strings.TrimSpace(r.Header.Get("If-None-Exist")); ifNoneExist != "" {
 		condParams, err := store.ParseIfNoneExist(tenant, resType, ifNoneExist)
 		if err != nil {
 			writeOperationOutcome(w, http.StatusBadRequest, "invalid", err.Error())
@@ -3877,7 +3882,9 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			s.logger.Error("conditional create", "error", err, "type", resType, "ifNoneExist", ifNoneExist)
+			if s.logger != nil {
+				s.logger.Error("conditional create", "error", err, "type", resType, "ifNoneExist", ifNoneExist)
+			}
 			writeOperationOutcome(w, http.StatusInternalServerError, "exception", "conditional create failed")
 			return
 		}
@@ -3910,7 +3917,9 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.logger.Error("create resource", "error", err, "type", resType, "id", resID)
+		if s.logger != nil {
+			s.logger.Error("create resource", "error", err, "type", resType, "id", resID)
+		}
 		writeOperationOutcome(w, http.StatusInternalServerError, "exception", "failed to store resource")
 		return
 	}

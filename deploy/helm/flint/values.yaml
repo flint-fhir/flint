@@ -1,4 +1,6 @@
 replicaCount: 2
+terminationGracePeriodSeconds: 30
+shutdownTimeout: "20s"
 
 image:
   repository: ghcr.io/flint-fhir/flint
@@ -61,6 +63,10 @@ store:
   tenantIsolation: schema
   referentialIntegrity: lenient
   postgresDSN: "postgres://flint:flint@postgres:5432/flint?sslmode=disable"
+  pgMaxOpenConns: ""
+  pgMaxIdleConns: ""
+  pgConnMaxLifetime: ""
+  pgConnMaxIdleTime: ""
   dorisDSN: ""
   dorisDatabase: "flint"
   dorisGroupCommit: "async_mode"
@@ -68,6 +74,14 @@ store:
   dorisColocateGroup: ""
   dorisStorageVault: ""
   dorisGroupCommitIntervalMs: ""
+  dorisHttpAddr: ""
+  dorisStreamLoadTimeout: ""
+  dorisStreamLoadBatchThreshold: ""
+  dorisAuditBuffer: ""
+  dorisAuditFlushInterval: ""
+  dorisAuditBatchSize: ""
+  dorisAuditQueueSize: ""
+  dorisLockPostgresDSN: ""
   sqliteDSN: "/var/lib/flint/flint.db"
 
 patientMatcher:
@@ -85,6 +99,16 @@ auth:
   provider: ""
   signingKeyPEM: ""
   shcSigningKeyPEM: ""
+
+securityPolicy:
+  requireAuth: false
+  requireTenantClaim: false
+  disableUnauthenticatedEndpoints: false
+  allowedOrigins: ""
+  rateLimitRPS: ""
+  rateLimitBurst: ""
+  maxBundleBytes: ""
+  maxBundleEntries: ""
 
 terminology:
   serverURL: ""
@@ -104,6 +128,7 @@ existingSecret: ""
 existingSecretKeys:
   postgresDSN: postgres-dsn
   dorisDSN: doris-dsn
+  dorisLockPostgresDSN: doris-lock-postgres-dsn
   signingKeyPEM: signing-key-pem
   shcSigningKeyPEM: shc-signing-key-pem
   otlpHeaders: otlp-headers

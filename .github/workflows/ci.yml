@@ -206,6 +206,8 @@ jobs:
             | kubeconform -strict -summary
           helm template flint-sm deploy/helm/flint --set serviceMonitor.enabled=true \
             | kubeconform -strict -ignore-missing-schemas -summary
+          helm template flint-sqlite deploy/helm/flint --set store.backend=sqlite --set replicaCount=1 \
+            | kubeconform -strict -summary
           mkdir -p /tmp/helm-dist
           helm package deploy/helm/flint --destination /tmp/helm-dist
 
@@ -228,6 +230,17 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
           tags: flint-fhir/flint:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build multi-arch (linux/amd64, linux/arm64) Temporal worker Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: worker
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: flint-fhir/flint-worker:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
