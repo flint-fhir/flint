@@ -397,7 +397,7 @@ func TestServer_CriticalSecurityAndSearchHardening(t *testing.T) {
 		t.Fatalf("expected access_token and refresh_token, got %+v", tokMap)
 	}
 
-	doAuthed := func(method, path, body string) (*http.Response, []byte) {
+	doAuthed := func(method, path, body string) (*testHTTPResp, []byte) {
 		var rdr io.Reader
 		if body != "" {
 			rdr = strings.NewReader(body)
@@ -413,7 +413,7 @@ func TestServer_CriticalSecurityAndSearchHardening(t *testing.T) {
 		}
 		b, _ := io.ReadAll(r.Body)
 		r.Body.Close()
-		return r, b
+		return &testHTTPResp{StatusCode: r.StatusCode, Header: r.Header}, b
 	}
 
 	// 1. Critical Issue 1: Granular scope enforcement on vread, _history, _revinclude, $everything, and $export
@@ -1110,7 +1110,7 @@ func TestServer_CriticalSecurityAndSearchHardening(t *testing.T) {
 	respTokSec.Body.Close()
 	secToken, _ := tokSecMap["access_token"].(string)
 
-	doSec := func(method, path, body string) (*http.Response, []byte) {
+	doSec := func(method, path, body string) (*testHTTPResp, []byte) {
 		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
 		if err != nil {
 			t.Fatalf("new request: %v", err)
@@ -1125,7 +1125,7 @@ func TestServer_CriticalSecurityAndSearchHardening(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return resp, b
+		return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, b
 	}
 
 	// (a) Cross-patient Composition.section.entry exfiltration attempt:
@@ -1378,7 +1378,7 @@ func TestServer_CriticalSecurityUnitSuite(t *testing.T) {
 		return tok
 	}
 
-	doWithToken := func(tok, method, path, body string) (*http.Response, []byte) {
+	doWithToken := func(tok, method, path, body string) (*testHTTPResp, []byte) {
 		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
 		if err != nil {
 			t.Fatalf("new req: %v", err)
@@ -1395,7 +1395,7 @@ func TestServer_CriticalSecurityUnitSuite(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return resp, b
+		return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, b
 	}
 
 	// 1. Composition/{id}/$document requires Composition.r scope (Patient.r alone is 403 Forbidden)

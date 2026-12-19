@@ -240,7 +240,7 @@ func TestONCG10SMARTv2AndMultiTenantIsolationConformanceSuite(t *testing.T) {
 			t.Fatalf("missing access_token in %+v", tokMap)
 		}
 
-		doAuthed := func(method, path, body string) (*http.Response, []byte) {
+		doAuthed := func(method, path, body string) (*testHTTPResp, []byte) {
 			var rdr io.Reader
 			if body != "" {
 				rdr = strings.NewReader(body)
@@ -256,7 +256,7 @@ func TestONCG10SMARTv2AndMultiTenantIsolationConformanceSuite(t *testing.T) {
 			}
 			b, _ := io.ReadAll(r.Body)
 			r.Body.Close()
-			return r, b
+			return &testHTTPResp{StatusCode: r.StatusCode, Header: r.Header}, b
 		}
 
 		// Authorized: own Patient (sec-pat-1) -> 200 OK

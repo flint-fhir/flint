@@ -341,7 +341,7 @@ func (s *Server) resolveDBPoolSamples() []dbPoolMetricSample {
 			}
 		}
 	}
-	if anaRaw != nil && !store.IsNil(anaRaw) && any(anaRaw) != any(primRaw) {
+	if anaRaw != nil && !store.IsNil(anaRaw) && anaRaw != primRaw {
 		if dp, ok := anaRaw.(store.DBStatsProvider); ok {
 			if st, active := dp.DBStats(); active {
 				samples = append(samples, dbPoolMetricSample{

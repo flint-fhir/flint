@@ -6671,12 +6671,13 @@ func TestProto3WireHTTPTransport_CreateUpdateReadVReadAndSearch(t *testing.T) {
 	}
 
 	// Wave 108: Reference Collection forEach / forEachOrNull + getReferenceKey([type]) / reference / type & Element Function Pushdown (iif, coalesce, &) + Multi-Compartment / System Search / _history / $meta Binary Proto3
-	_, err = client.Do(func() *http.Request {
+	respSeedGP, err := client.Do(func() *http.Request {
 		r, _ := http.NewRequest(http.MethodPut, ts.URL+"/fhir/r4/proto/Patient/proto-pat-gp", strings.NewReader(`{"resourceType":"Patient","id":"proto-pat-gp","active":true,"gender":"female","name":[{"family":"RefFamily","given":["Alice"]}],"generalPractitioner":[{"reference":"Practitioner/w96-prac-1"},{"reference":"Organization/w98-org-1"}]}`))
 		r.Header.Set("Content-Type", "application/fhir+json")
 		return r
 	}())
 	require.NoError(t, err)
+	_ = respSeedGP.Body.Close()
 
 	refForEachVD := `{
 		"resourceType": "ViewDefinition",
@@ -6783,12 +6784,13 @@ func TestProto3WireHTTPTransport_CreateUpdateReadVReadAndSearch(t *testing.T) {
 	}
 
 	// Wave 110: forEach / forEachOrNull Element-Level Arithmetic, Math, String & Mixed-Root Expression Pushdown + Binary Proto3 Wire
-	_, err = client.Do(func() *http.Request {
+	respSeedW110, err := client.Do(func() *http.Request {
 		r, _ := http.NewRequest(http.MethodPut, ts.URL+"/fhir/r4/proto/Patient/proto-pat-mrn-w110", strings.NewReader(`{"resourceType":"Patient","id":"proto-pat-mrn-w110","active":true,"gender":"female","name":[{"family":"ArithFamily","given":["Alice"]}],"identifier":[{"system":"http://hospital.example.org/mrn","value":"MRN-1001"}]}`))
 		r.Header.Set("Content-Type", "application/fhir+json")
 		return r
 	}())
 	require.NoError(t, err)
+	_ = respSeedW110.Body.Close()
 
 	forEachArithVD := `{
 		"resourceType": "ViewDefinition",

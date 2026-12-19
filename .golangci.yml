@@ -9,15 +9,13 @@ run:
 linters:
   enable:
     - bodyclose
+    - copyloopvar
+    - durationcheck
     - errorlint
     - govet
     - ineffassign
     - staticcheck
+    - unconvert
     - unused
   disable:
     - errcheck
-  exclusions:
-    rules:
-      - path: _test\.go$
-        linters:
-          - bodyclose

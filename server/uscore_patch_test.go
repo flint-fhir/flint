@@ -486,7 +486,7 @@ func TestServer_PatchAndConditionalCRUD(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	doReq := func(method, path, contentType, bodyStr, token string, headers map[string]string) (*http.Response, []byte) {
+	doReq := func(method, path, contentType, bodyStr, token string, headers map[string]string) (*testHTTPResp, []byte) {
 		var bodyReader io.Reader
 		if bodyStr != "" {
 			bodyReader = strings.NewReader(bodyStr)
@@ -510,7 +510,7 @@ func TestServer_PatchAndConditionalCRUD(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return resp, b
+		return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, b
 	}
 
 	// 1. Conditional Update (0 matches -> 201 Created)

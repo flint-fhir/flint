@@ -90,7 +90,12 @@ func newHardeningSQLiteServer(t *testing.T, dbPath string, policy server.Securit
 	return srv, st, ts
 }
 
-func doHardeningReq(t *testing.T, method, targetURL string, headers map[string]string, body any) (*http.Response, []byte) {
+type testHTTPResp struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func doHardeningReq(t *testing.T, method, targetURL string, headers map[string]string, body any) (*testHTTPResp, []byte) {
 	t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -119,7 +124,7 @@ func doHardeningReq(t *testing.T, method, targetURL string, headers map[string]s
 	respBytes, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	require.NoError(t, err)
-	return resp, respBytes
+	return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, respBytes
 }
 
 func TestSecurityHardening_FailClosedAuthAndCORS(t *testing.T) {
@@ -993,7 +998,7 @@ func TestSecurityHardening_IdempotencyDistributedLeaseAndNilLogger(t *testing.T)
 		}
 
 		type res struct {
-			resp *http.Response
+			resp *testHTTPResp
 			body []byte
 		}
 		doneA := make(chan res, 1)

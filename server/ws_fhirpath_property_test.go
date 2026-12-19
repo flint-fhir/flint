@@ -168,7 +168,7 @@ func TestProperty_WebSocketRFC6455RoundTripAndFragmentation(t *testing.T) {
 					if isLast {
 						end = payloadLen
 					}
-					frameOp := byte(wsOpContinuation)
+					frameOp := wsOpContinuation
 					if f == 0 {
 						frameOp = opcode
 					}

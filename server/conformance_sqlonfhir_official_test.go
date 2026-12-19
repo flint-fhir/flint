@@ -99,7 +99,6 @@ func runOfficialSQLOnFHIRv2Suite(t *testing.T, baseURL string, client *http.Clie
 	passedCases := 0
 
 	for _, suitePath := range suiteFiles {
-		suitePath := suitePath
 		rawSuite, err := os.ReadFile(suitePath)
 		require.NoError(t, err)
 
@@ -115,12 +114,12 @@ func runOfficialSQLOnFHIRv2Suite(t *testing.T, baseURL string, client *http.Clie
 					params := make([]map[string]any, 0, len(suite.Resources)+2)
 					params = append(params,
 						map[string]any{"name": "_format", "valueCode": "application/json"},
-						map[string]any{"name": "viewResource", "resource": json.RawMessage(tc.View)},
+						map[string]any{"name": "viewResource", "resource": tc.View},
 					)
 					for _, res := range suite.Resources {
 						params = append(params, map[string]any{
 							"name":     "resource",
-							"resource": json.RawMessage(res),
+							"resource": res,
 						})
 					}
 					reqBody, err := json.Marshal(map[string]any{
@@ -491,7 +490,6 @@ func TestSQLOnFHIR_LiveCompiledSQLExecutionEquivalence(t *testing.T) {
 	}
 
 	for _, bk := range backends {
-		bk := bk
 		t.Run(bk.dialect, func(t *testing.T) {
 			for _, vw := range views {
 				t.Run(vw.name, func(t *testing.T) {

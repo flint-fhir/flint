@@ -143,7 +143,6 @@ func TestSyntheaUSCoreBundleParity_AllFiveTopologies(t *testing.T) {
 	var baseline *syntheaTopologySnapshot
 
 	for idx, topo := range topologies {
-		topo := topo
 		tenant := "synthea"
 		switch idx {
 		case 0:
@@ -409,7 +408,7 @@ func countBundleEntries(t *testing.T, client *http.Client, reqURL string) int {
 	return len(b.Entry)
 }
 
-func mustSyntheaHTTP(t *testing.T, client *http.Client, method, reqURL, contentType string, body []byte, headers map[string]string) (*http.Response, []byte) {
+func mustSyntheaHTTP(t *testing.T, client *http.Client, method, reqURL, contentType string, body []byte, headers map[string]string) (*testHTTPResp, []byte) {
 	t.Helper()
 	var rdr io.Reader
 	if body != nil {
@@ -428,7 +427,7 @@ func mustSyntheaHTTP(t *testing.T, client *http.Client, method, reqURL, contentT
 	respBytes, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	require.NoError(t, err)
-	return resp, respBytes
+	return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, respBytes
 }
 
 func buildSyntheaUSCoreTransactionBundleJSON(t *testing.T) []byte {
