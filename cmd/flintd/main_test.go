@@ -1448,3 +1448,58 @@ func TestParsePostgresPoolConfigAndRunAppliesLimits(t *testing.T) {
 		require.ErrorContains(t, err, "FLINT_PG_MAX_OPEN_CONNS")
 	})
 }
+
+func TestConfigureExportArtifactStore(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("unset leaves store nil", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureExportArtifactStore(srv, cliOptions{}, logger, func(string) string { return "" }))
+		assert.Nil(t, srv.ExportArtifactStore())
+	})
+
+	t.Run("env var enables file artifact store", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "env-artifacts")
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureExportArtifactStore(srv, cliOptions{}, logger, func(k string) string {
+			if k == "FLINT_EXPORT_ARTIFACT_DIR" {
+				return dir
+			}
+			return ""
+		}))
+		assert.NotNil(t, srv.ExportArtifactStore())
+		_, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+	})
+
+	t.Run("CLI flag overrides env var", func(t *testing.T) {
+		cliDir := filepath.Join(t.TempDir(), "cli-artifacts")
+		envDir := filepath.Join(t.TempDir(), "env-artifacts")
+		opts, err := parseCLIOptions([]string{"--export-artifact-dir", cliDir}, io.Discard)
+		require.NoError(t, err)
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureExportArtifactStore(srv, opts, logger, func(k string) string {
+			if k == "FLINT_EXPORT_ARTIFACT_DIR" {
+				return envDir
+			}
+			return ""
+		}))
+		assert.NotNil(t, srv.ExportArtifactStore())
+		_, cliErr := os.Stat(cliDir)
+		require.NoError(t, cliErr)
+		_, envErr := os.Stat(envDir)
+		assert.True(t, os.IsNotExist(envErr))
+	})
+
+	t.Run("regular file path returns error", func(t *testing.T) {
+		regFile := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(regFile, []byte("x"), 0o600))
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		err := configureExportArtifactStore(srv, cliOptions{exportArtifactDir: regFile}, logger, func(string) string { return "" })
+		require.ErrorContains(t, err, "init export artifact store")
+	})
+}

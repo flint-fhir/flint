@@ -107,6 +107,7 @@ type cliOptions struct {
 	matcherAuthHeader    string
 	matcherFailOpen      string
 	matcherInsecureGRPC  string
+	exportArtifactDir    string
 }
 
 func main() {
@@ -165,6 +166,7 @@ func parseCLIOptions(args []string, errOut io.Writer) (cliOptions, error) {
 	fs.StringVar(&opts.matcherAuthHeader, "patient-matcher-auth-header", "", "Optional auth header for external Patient/$match calls (e.g. 'Bearer <token>')")
 	fs.StringVar(&opts.matcherFailOpen, "patient-matcher-fail-open", "", "Fail-open ('true') vs fail-closed ('false', default) when external Patient/$match is unavailable")
 	fs.StringVar(&opts.matcherInsecureGRPC, "patient-matcher-insecure-grpc", "", "Allow plaintext gRPC transport ('true'/'false') for external Patient/$match")
+	fs.StringVar(&opts.exportArtifactDir, "export-artifact-dir", "", "Directory for streaming Bulk Data $export output artifacts (env: FLINT_EXPORT_ARTIFACT_DIR)")
 	if err := fs.Parse(args); err != nil {
 		return cliOptions{}, err
 	}
@@ -305,6 +307,22 @@ func configurePatientMatcher(srv *server.Server, cliOpts cliOptions, logger *slo
 		logger.Info("External Patient/$match delegation configured", "mode", string(mode), "endpoint", endpoint, "fail_open", failOpen)
 	}
 	return func() { _ = rm.Close() }, nil
+}
+
+func configureExportArtifactStore(srv *server.Server, cliOpts cliOptions, logger *slog.Logger, getenv func(string) string) error {
+	dir := firstNonEmpty(cliOpts.exportArtifactDir, getenv("FLINT_EXPORT_ARTIFACT_DIR"))
+	if dir == "" {
+		return nil
+	}
+	as, err := server.NewFileExportArtifactStore(dir)
+	if err != nil {
+		return fmt.Errorf("init export artifact store: %w", err)
+	}
+	srv.SetExportArtifactStore(as)
+	if logger != nil {
+		logger.Info("Streaming Bulk $export file artifact store enabled", "dir", dir)
+	}
+	return nil
 }
 
 func configureTerminologyClient(srv *server.Server, cliOpts cliOptions, logger *slog.Logger, getenv func(string) string) error {
@@ -1258,6 +1276,9 @@ func runWithContext(
 	}
 
 	if err := configureTerminologyClient(srv, cliOpts, logger, getenv); err != nil {
+		return err
+	}
+	if err := configureExportArtifactStore(srv, cliOpts, logger, getenv); err != nil {
 		return err
 	}
 	if cleanupMatcher, err := configurePatientMatcher(srv, cliOpts, logger, getenv); err != nil {

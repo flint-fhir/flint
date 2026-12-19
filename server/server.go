@@ -80,6 +80,7 @@ type Server struct {
 	cdcPublisher               automq.Publisher
 	exportMu                   sync.RWMutex
 	exportJobs                 map[string]*exportJob
+	exportArtifacts            ExportArtifactStore
 	importMu                   sync.RWMutex
 	importJobs                 map[string]*importJob
 	viewDefsMu                 sync.RWMutex

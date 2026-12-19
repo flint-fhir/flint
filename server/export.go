@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -175,6 +176,9 @@ func (s *Server) deleteExportJob(tenant, jobID string) bool {
 	deletedDB := false
 	if s.store != nil {
 		deletedDB, _ = s.store.DeleteExportJob(context.Background(), tenant, jobID)
+	}
+	if artifactStore := s.ExportArtifactStore(); artifactStore != nil {
+		_ = artifactStore.DeleteJob(context.Background(), tenant, jobID)
 	}
 	s.exportMu.Lock()
 	defer s.exportMu.Unlock()
@@ -1027,8 +1031,10 @@ func (s *Server) populateExportJob(
 		}
 	}()
 
+	artifactStore := s.ExportArtifactStore()
 	isProto := isProtoExportJob(job)
 	files := make(map[string]*bytes.Buffer)
+	artifactWriters := make(map[string]io.WriteCloser)
 	protoBundles := make(map[string]*dynamicpb.Message)
 	counts := make(map[string]int)
 	var typesOrder []string
@@ -1078,6 +1084,23 @@ func (s *Server) populateExportJob(
 		if !ok {
 			return nil
 		}
+		if artifactStore != nil {
+			aw, exists := artifactWriters[res.ResType]
+			if !exists {
+				var oErr error
+				aw, oErr = artifactStore.OpenWriter(ctx, job.TenantID, job.ID, res.ResType)
+				if oErr != nil {
+					return fmt.Errorf("open export artifact for %s: %w", res.ResType, oErr)
+				}
+				artifactWriters[res.ResType] = aw
+				typesOrder = append(typesOrder, res.ResType)
+			}
+			if _, wErr := aw.Write(line); wErr != nil {
+				return fmt.Errorf("write export artifact for %s: %w", res.ResType, wErr)
+			}
+			counts[res.ResType]++
+			return nil
+		}
 		buf, exists := files[res.ResType]
 		if !exists {
 			buf = &bytes.Buffer{}
@@ -1089,17 +1112,54 @@ func (s *Server) populateExportJob(
 		return nil
 	})
 
-	fileBytes := make(map[string][]byte, len(files)+len(protoBundles))
-	if isProto && len(protoBundles) > 0 {
-		for rt, bMsg := range protoBundles {
-			setProtoUint32Wrapper(bMsg, "total", uint32(counts[rt]))
-			if wire, mErr := proto.Marshal(bMsg); mErr == nil {
-				fileBytes[rt] = wire
+	for rt, aw := range artifactWriters {
+		if cErr := aw.Close(); cErr != nil && err == nil {
+			err = fmt.Errorf("close export artifact for %s: %w", rt, cErr)
+		}
+	}
+
+	var fileBytes map[string][]byte
+	if artifactStore != nil {
+		if isProto && len(protoBundles) > 0 && err == nil {
+			for rt, bMsg := range protoBundles {
+				setProtoUint32Wrapper(bMsg, "total", uint32(counts[rt]))
+				wire, mErr := proto.Marshal(bMsg)
+				if mErr != nil {
+					err = fmt.Errorf("marshal proto export bundle for %s: %w", rt, mErr)
+					break
+				}
+				aw, oErr := artifactStore.OpenWriter(ctx, job.TenantID, job.ID, rt)
+				if oErr != nil {
+					err = fmt.Errorf("open proto export artifact for %s: %w", rt, oErr)
+					break
+				}
+				if _, wErr := aw.Write(wire); wErr != nil {
+					_ = aw.Close()
+					err = fmt.Errorf("write proto export artifact for %s: %w", rt, wErr)
+					break
+				}
+				if cErr := aw.Close(); cErr != nil {
+					err = fmt.Errorf("close proto export artifact for %s: %w", rt, cErr)
+					break
+				}
 			}
 		}
+		if err != nil || ctx.Err() != nil {
+			_ = artifactStore.DeleteJob(context.Background(), job.TenantID, job.ID)
+		}
 	} else {
-		for rt, buf := range files {
-			fileBytes[rt] = buf.Bytes()
+		fileBytes = make(map[string][]byte, len(files)+len(protoBundles))
+		if isProto && len(protoBundles) > 0 {
+			for rt, bMsg := range protoBundles {
+				setProtoUint32Wrapper(bMsg, "total", uint32(counts[rt]))
+				if wire, mErr := proto.Marshal(bMsg); mErr == nil {
+					fileBytes[rt] = wire
+				}
+			}
+		} else {
+			for rt, buf := range files {
+				fileBytes[rt] = buf.Bytes()
+			}
 		}
 	}
 
@@ -1119,6 +1179,9 @@ func (s *Server) populateExportJob(
 		// If job was cancelled/deleted on another replica while running, do not resurrect it.
 		if s.store != nil {
 			if existing, gErr := s.store.GetExportJob(context.Background(), job.TenantID, job.ID); gErr != nil || existing == nil {
+				if artifactStore != nil {
+					_ = artifactStore.DeleteJob(context.Background(), job.TenantID, job.ID)
+				}
 				return
 			}
 		}
@@ -1319,6 +1382,32 @@ func (s *Server) handleExportFile(w http.ResponseWriter, r *http.Request) {
 		setAuditPatientID(r.Context(), job.PatientID)
 	}
 
+	setExportFileHeaders := func() {
+		if isProto {
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			w.Header().Set("X-Flint-Wire-Format", "google.fhir.r4.proto3")
+			w.Header().Set("X-Flint-Storage-Model", "zero-json-proto3")
+			w.Header().Set("X-Flint-Execution-Mode", "zero-json-protoreflect")
+		} else {
+			w.Header().Set("Content-Type", "application/fhir+ndjson; charset=utf-8")
+		}
+	}
+
+	if artifactStore := s.ExportArtifactStore(); artifactStore != nil {
+		rc, err := artifactStore.OpenReader(r.Context(), tenant, jobID, resType)
+		if err == nil {
+			defer rc.Close()
+			setExportFileHeaders()
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.Copy(w, rc)
+			return
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, store.ErrNotFound) {
+			writeOperationOutcome(w, http.StatusInternalServerError, "exception", "failed to read export artifact")
+			return
+		}
+	}
+
 	ndjsonBytes, ok := job.Files[resType]
 	if !ok {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
@@ -1326,14 +1415,7 @@ func (s *Server) handleExportFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isProto {
-		w.Header().Set("Content-Type", "application/x-protobuf")
-		w.Header().Set("X-Flint-Wire-Format", "google.fhir.r4.proto3")
-		w.Header().Set("X-Flint-Storage-Model", "zero-json-proto3")
-		w.Header().Set("X-Flint-Execution-Mode", "zero-json-protoreflect")
-	} else {
-		w.Header().Set("Content-Type", "application/fhir+ndjson; charset=utf-8")
-	}
+	setExportFileHeaders()
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(ndjsonBytes)
 }
