@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -297,7 +296,7 @@ func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request) {
 		ResID:      resID,
 		Extractors: s.extractors,
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s not found", resType, resID))
 		return
@@ -630,7 +629,7 @@ func (s *Server) resolvePlanDefinition(ctx context.Context, tenant, defID, canon
 			return b, nil
 		}
 	}
-	return nil, sql.ErrNoRows
+	return nil, store.ErrNotFound
 }
 
 func (s *Server) resolveActivityDefinition(ctx context.Context, tenant, defID, canonical string) (map[string]any, error) {
@@ -682,7 +681,7 @@ func (s *Server) resolveActivityDefinition(ctx context.Context, tenant, defID, c
 			return b, nil
 		}
 	}
-	return nil, sql.ErrNoRows
+	return nil, store.ErrNotFound
 }
 
 // handlePlanDefinitionApply handles GET/POST /fhir/r4/{tenant}/PlanDefinition/$apply
@@ -727,7 +726,7 @@ func (s *Server) handlePlanDefinitionApply(w http.ResponseWriter, r *http.Reques
 	}
 
 	planDef, err := s.resolvePlanDefinition(r.Context(), tenant, in.DefinitionID, in.CanonicalURL)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		target := in.DefinitionID
 		if target == "" {
 			target = in.CanonicalURL
@@ -749,7 +748,7 @@ func (s *Server) handlePlanDefinitionApply(w http.ResponseWriter, r *http.Reques
 		PatientID: patID,
 		Count:     500,
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patID))
 		return
 	}
@@ -967,7 +966,7 @@ func (s *Server) handleActivityDefinitionApply(w http.ResponseWriter, r *http.Re
 	}
 
 	if _, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Patient", patID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patID))
 			return
 		}
@@ -980,7 +979,7 @@ func (s *Server) handleActivityDefinitionApply(w http.ResponseWriter, r *http.Re
 	}
 
 	actDef, err := s.resolveActivityDefinition(r.Context(), tenant, in.DefinitionID, in.CanonicalURL)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		target := in.DefinitionID
 		if target == "" {
 			target = in.CanonicalURL
@@ -1451,7 +1450,7 @@ func (s *Server) handleDataRequirements(w http.ResponseWriter, r *http.Request) 
 	}
 
 	lib, err := s.resolveDataRequirementsLibrary(r.Context(), tenant, resType, defID, canonical, periodStart, periodEnd)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		target := defID
 		if target == "" {
 			target = canonical
@@ -1704,7 +1703,7 @@ func (s *Server) resolveDataRequirementsLibrary(
 
 	// Look up custom stored Library, Measure, PlanDefinition, ActivityDefinition, or Questionnaire in the store
 	if s.store == nil {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	candidateTypes := []string{"Library", "Measure", "PlanDefinition", "ActivityDefinition", "Questionnaire"}
 	if resType != "" {
@@ -1762,7 +1761,7 @@ func (s *Server) resolveDataRequirementsLibrary(
 		}
 	}
 
-	return nil, sql.ErrNoRows
+	return nil, store.ErrNotFound
 }
 
 func buildCustomArtifactDataRequirements(resType, resID string, m map[string]any, dateFilter []any) map[string]any {
@@ -2092,7 +2091,7 @@ func (s *Server) handleFHIRPath(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("%s/%s not found", resType, resID))
 			return
 		}
@@ -2504,7 +2503,7 @@ func (s *Server) handleMeasureCollectData(w http.ResponseWriter, r *http.Request
 
 	// Verify Measure exists via data-requirements resolution
 	if _, err := s.resolveDataRequirementsLibrary(r.Context(), tenant, "Measure", defID, canonical, periodStart, periodEnd); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			target := defID
 			if target == "" {
 				target = canonical
@@ -2561,7 +2560,7 @@ func (s *Server) handleMeasureCollectData(w http.ResponseWriter, r *http.Request
 		})
 		if err != nil {
 			if patID != "" {
-				if errors.Is(err, sql.ErrNoRows) {
+				if errors.Is(err, store.ErrNotFound) {
 					writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patID))
 					return
 				}
@@ -2898,7 +2897,7 @@ func (s *Server) handleGroupMemberMutate(w http.ResponseWriter, r *http.Request,
 	}
 
 	rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Group", groupID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Group/%s not found", groupID))
 		return
 	}
@@ -3666,7 +3665,7 @@ func (s *Server) handlePatientMerge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	srcRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Patient", sourceID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("source Patient/%s not found", sourceID))
 		return
 	}
@@ -3680,7 +3679,7 @@ func (s *Server) handlePatientMerge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tgtRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Patient", targetID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("target Patient/%s not found", targetID))
 		return
 	}

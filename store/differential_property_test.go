@@ -236,7 +236,7 @@ func classifyStoreErr(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, store.ErrNotFound):
 		return "not_found"
 	case errors.Is(err, store.ErrResourceDeleted):
 		return "deleted"

@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
@@ -318,7 +317,7 @@ func (s *Server) handlePatientCCDA(w http.ResponseWriter, r *http.Request) {
 		PatientID: patientID,
 		Count:     500,
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patientID))
 		return
 	}

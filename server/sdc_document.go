@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -109,7 +108,7 @@ func (s *Server) handleQuestionnairePopulate(w http.ResponseWriter, r *http.Requ
 	// Load Patient resource
 	patRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Patient", patientID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrResourceDeleted) {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrResourceDeleted) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patientID))
 			return
 		}
@@ -130,7 +129,7 @@ func (s *Server) handleQuestionnairePopulate(w http.ResponseWriter, r *http.Requ
 	if questionnaireMap == nil && qID != "" && qID != "phq-9" && qID != "clinical-intake" {
 		qRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Questionnaire", qID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrResourceDeleted) {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrResourceDeleted) {
 				writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Questionnaire/%s not found", qID))
 				return
 			}
@@ -572,7 +571,7 @@ func (s *Server) handleQuestionnaireResponseExtract(w http.ResponseWriter, r *ht
 	if qrMap == nil && qrID != "" && s.store != nil {
 		rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "QuestionnaireResponse", qrID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrResourceDeleted) {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrResourceDeleted) {
 				writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("QuestionnaireResponse/%s not found", qrID))
 				return
 			}
@@ -957,7 +956,7 @@ func (s *Server) handleCompositionDocument(w http.ResponseWriter, r *http.Reques
 
 	compRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Composition", compID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrResourceDeleted) {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrResourceDeleted) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Composition/%s not found", compID))
 			return
 		}
@@ -1356,7 +1355,7 @@ func (s *Server) handleDocumentReferenceDocref(w http.ResponseWriter, r *http.Re
 
 	// Verify the target Patient exists and is accessible
 	patRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Patient", patientID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patientID))
 		return
 	}
@@ -1843,7 +1842,7 @@ func (s *Server) handleResourceProvenance(w http.ResponseWriter, r *http.Request
 
 	// Verify target resource exists and caller is allowed to read it
 	targetRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s not found", resType, resID))
 		return

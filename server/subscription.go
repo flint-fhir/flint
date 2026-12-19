@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2077,7 +2076,7 @@ func (s *Server) handleSubscriptionStatus(w http.ResponseWriter, r *http.Request
 
 	if subID != "" {
 		rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Subscription", subID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found",
 				fmt.Sprintf("Subscription/%s not found", subID))
 			return
@@ -2440,7 +2439,7 @@ func (s *Server) handleSubscriptionEvents(w http.ResponseWriter, r *http.Request
 	}
 
 	rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Subscription", subID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Subscription/%s not found", subID))
 		return
 	}

@@ -2,7 +2,6 @@ package server
 
 import (
 	"crypto/sha1"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,7 +107,7 @@ func (s *Server) assembleIPSSummaryBundle(r *http.Request, tenant, patientID, re
 		PatientID: patientID,
 		Count:     500,
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		return nil, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patientID)
 	}
 	if errors.Is(err, store.ErrResourceDeleted) {

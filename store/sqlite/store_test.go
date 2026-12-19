@@ -294,7 +294,7 @@ func TestSQLiteStore_CRUD_OptimisticLocking_And_Transactions(t *testing.T) {
 	})
 	require.ErrorIs(t, err, store.ErrVersionConflict)
 	_, err = ss.ReadResourceWithMeta(ctx, "t1", "Patient", "pat-rolled-back")
-	assert.ErrorIs(t, err, sql.ErrNoRows)
+	assert.ErrorIs(t, err, store.ErrNotFound)
 
 	assert.NotEmpty(t, ss.ExecutedStatements())
 }

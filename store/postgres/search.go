@@ -2753,7 +2753,7 @@ func (s *Store) GroupEverything(ctx context.Context, params GroupEverythingParam
 	err := s.withTenantTx(ctx, params.TenantID, func(tx *sql.Tx) error {
 		grpRec, err := s.readResourceWithMetaInTx(ctx, tx, params.TenantID, "Group", params.GroupID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) && params.AllPatients {
+			if errors.Is(err, ErrNotFound) && params.AllPatients {
 				grpRec = nil
 			} else {
 				return err

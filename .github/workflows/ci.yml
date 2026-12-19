@@ -144,6 +144,11 @@ jobs:
       - name: SQL schema & Atlas migration integrity
         run: go test -v ./store/postgres -run TestSchema_NoJSONBAndAtlasSumSync
 
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+
       - name: staticcheck
         uses: dominikh/staticcheck-action@v1
         with:

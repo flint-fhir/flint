@@ -15,7 +15,6 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -3084,7 +3083,7 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 	resID := r.PathValue("id")
 
 	rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s not found", resType, resID))
 		return
@@ -3298,7 +3297,7 @@ func (s *Server) handleVRead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rec, err := s.store.ReadResourceVersion(r.Context(), tenant, resType, resID, version)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s/_history/%d not found", resType, resID, version))
 		return
@@ -4220,7 +4219,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeOperationOutcome(w, http.StatusPreconditionFailed, "conflict", err.Error())
 		return
 	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.logger.Error("delete resource", "error", err, "type", resType, "id", resID)
 		writeOperationOutcome(w, http.StatusInternalServerError, "exception", "failed to delete resource")
 		return
@@ -4843,7 +4842,7 @@ func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeValidateErrorOutcome(w, r, http.StatusNotFound, "not-found",
 				fmt.Sprintf("%s/%s not found", resType, resID))
 			return
@@ -5449,7 +5448,7 @@ func (s *Server) handlePatientEverything(w http.ResponseWriter, r *http.Request)
 	if strings.EqualFold(resType, "Group") {
 		targetLabel = "Group"
 		groupPatIDs, isBuiltinAll, gErr := s.resolveExportGroupCohort(r.Context(), tenant, resID, 0, make(map[string]bool))
-		if errors.Is(gErr, sql.ErrNoRows) {
+		if errors.Is(gErr, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found",
 				fmt.Sprintf("Group/%s not found", resID))
 			return
@@ -5504,7 +5503,7 @@ func (s *Server) handlePatientEverything(w http.ResponseWriter, r *http.Request)
 			Offset:        offset,
 		})
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s not found", targetLabel, resID))
 		return

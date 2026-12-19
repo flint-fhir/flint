@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,7 +103,7 @@ func resolveMeasureSpec(ctx context.Context, s *Server, tenant, rawMeasure strin
 	}
 
 	if s.store == nil {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 
 	// Fallback scan for legacy/differently-cased Measure resources
@@ -125,7 +124,7 @@ func resolveMeasureSpec(ctx context.Context, s *Server, tenant, rawMeasure strin
 		}
 	}
 
-	return nil, sql.ErrNoRows
+	return nil, store.ErrNotFound
 }
 
 func measureSpecFromRecord(s *Server, rec *store.ResourceRecord) (*measureSpec, error) {
@@ -325,7 +324,7 @@ func (s *Server) handleEvaluateMeasure(w http.ResponseWriter, r *http.Request) {
 	}
 
 	spec, err := resolveMeasureSpec(r.Context(), s, tenant, measureRef)
-	if errors.Is(err, sql.ErrNoRows) || spec == nil {
+	if errors.Is(err, store.ErrNotFound) || spec == nil {
 		s.writeNegotiatedOutcome(w, r, http.StatusNotFound, "not-found", fmt.Sprintf("Measure %q not found", measureRef))
 		return
 	}
@@ -337,7 +336,7 @@ func (s *Server) handleEvaluateMeasure(w http.ResponseWriter, r *http.Request) {
 	var allowedGroupMembers map[string]bool
 	if targetGroupID != "" {
 		grpRec, gErr := s.store.ReadResourceWithMeta(r.Context(), tenant, "Group", targetGroupID)
-		if errors.Is(gErr, sql.ErrNoRows) || errors.Is(gErr, store.ErrResourceDeleted) || grpRec == nil {
+		if errors.Is(gErr, store.ErrNotFound) || errors.Is(gErr, store.ErrResourceDeleted) || grpRec == nil {
 			s.writeNegotiatedOutcome(w, r, http.StatusNotFound, "not-found", fmt.Sprintf("Group/%s not found", targetGroupID))
 			return
 		}
@@ -698,7 +697,7 @@ func (s *Server) handleCareGaps(w http.ResponseWriter, r *http.Request) {
 	seenSpecIDs := make(map[string]bool)
 	for _, mr := range measureRefs {
 		sp, err := resolveMeasureSpec(r.Context(), s, tenant, mr)
-		if errors.Is(err, sql.ErrNoRows) || sp == nil {
+		if errors.Is(err, store.ErrNotFound) || sp == nil {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Measure %q not found", mr))
 			return
 		}

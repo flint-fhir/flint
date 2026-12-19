@@ -2,7 +2,6 @@ package doris
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -285,7 +284,7 @@ func (s *Store) readCurrentRowStubSQL(ctx context.Context, tenantID, resType, re
 		return nil, err
 	}
 	if len(stubs) == 0 {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	return &stubs[0], nil
 }
@@ -645,7 +644,7 @@ func (s *Store) resolvePatientCompartmentBucketSQL(ctx context.Context, tenantID
 		return "", "", nil, err
 	}
 	if len(stubs) == 0 {
-		return "", "", nil, sql.ErrNoRows
+		return "", "", nil, store.ErrNotFound
 	}
 	st := stubs[0]
 	if st.isDeleted {
@@ -656,7 +655,7 @@ func (s *Store) resolvePatientCompartmentBucketSQL(ctx context.Context, tenantID
 		return "", "", nil, err
 	}
 	if len(entries) == 0 {
-		return "", "", nil, sql.ErrNoRows
+		return "", "", nil, store.ErrNotFound
 	}
 	e := entries[0]
 	return st.patientID, st.resID, &e, nil

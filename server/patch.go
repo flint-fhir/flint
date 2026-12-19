@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,7 +121,7 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request) {
 	)
 	for attempt := 0; ; attempt++ {
 		existingRec, err = s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found",
 				fmt.Sprintf("%s/%s not found", resType, resID))
 			return

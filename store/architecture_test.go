@@ -45,11 +45,11 @@ func TestArchitecture_ZeroCrossBackendImports(t *testing.T) {
 		},
 		{
 			pkg:       "github.com/flint-fhir/flint/server",
-			forbidden: append(append([]string{}, allBackendPkgs...), allSQLDrivers...),
+			forbidden: append(append([]string{"database/sql"}, allBackendPkgs...), allSQLDrivers...),
 		},
 		{
 			pkg:       "github.com/flint-fhir/flint/pkg/audit",
-			forbidden: append(append([]string{}, allBackendPkgs...), allSQLDrivers...),
+			forbidden: append(append([]string{"database/sql"}, allBackendPkgs...), allSQLDrivers...),
 		},
 		{
 			pkg:       "github.com/flint-fhir/flint/pkg/mcp",
@@ -65,7 +65,7 @@ func TestArchitecture_ZeroCrossBackendImports(t *testing.T) {
 		},
 		{
 			pkg:       "github.com/flint-fhir/flint/ingest/activity",
-			forbidden: append(append([]string{}, allBackendPkgs...), allSQLDrivers...),
+			forbidden: append(append([]string{"database/sql"}, allBackendPkgs...), allSQLDrivers...),
 		},
 		{
 			pkg: "github.com/flint-fhir/flint/store/postgres",

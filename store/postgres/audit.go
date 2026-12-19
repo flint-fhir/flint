@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -61,6 +62,9 @@ func (s *Store) ReadAuditEvent(ctx context.Context, tenantID, auditID string) (*
 			&rec.ClientIP, &rec.EntityType, &rec.EntityID, &rec.EntityVersion, &rec.TraceID, &rec.SpanID,
 		)
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

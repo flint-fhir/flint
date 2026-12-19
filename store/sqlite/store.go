@@ -782,7 +782,7 @@ func (s *Store) ExecuteTransactionBundle(ctx context.Context, ops []store.Bundle
 				}
 			}
 			rec, err := s.deleteUnlocked(ctx, op.Input.TenantID, op.Input.ResType, targetID, op.Input.ExpectedVersion)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				rollback()
 				return nil, fmt.Errorf("entry[%d] delete %s/%s: %w", i, op.Input.ResType, targetID, err)
 			}
@@ -900,7 +900,7 @@ func (s *Store) readResourceWithMetaSynced(tenantID, resType, resID string) (*st
 	entry, ok := s.resources[key]
 	s.mu.RUnlock()
 	if !ok {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	rec := &store.ResourceRecord{
 		TenantID:      entry.tenantID,
@@ -934,7 +934,7 @@ func (s *Store) ReadResourceVersion(ctx context.Context, tenantID, resType, resI
 			return &rec, nil
 		}
 	}
-	return nil, sql.ErrNoRows
+	return nil, store.ErrNotFound
 }
 
 // ListResourceHistory returns version history ordered by version descending.
@@ -1007,7 +1007,7 @@ func (s *Store) ListHistoryWithParams(ctx context.Context, params store.HistoryP
 // DeleteResource soft-deletes a resource.
 func (s *Store) DeleteResource(ctx context.Context, tenantID, resType, resID string) error {
 	_, err := s.DeleteResourceWithMeta(ctx, tenantID, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
 	return err
@@ -1037,7 +1037,7 @@ func (s *Store) deleteUnlocked(ctx context.Context, tenantID, resType, resID str
 		if expectedVersion > 0 {
 			return nil, fmt.Errorf("%w: resource does not exist (expected version %d)", store.ErrVersionConflict, expectedVersion)
 		}
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	if expectedVersion > 0 && (existing.isDeleted || existing.resVersion != expectedVersion) {
 		s.mu.Unlock()
@@ -2370,7 +2370,7 @@ func (s *Store) ReadAuditEvent(ctx context.Context, tenantID, auditID string) (*
 			return &cp, nil
 		}
 	}
-	return nil, sql.ErrNoRows
+	return nil, store.ErrNotFound
 }
 
 // QueryAuditEvents searches persisted AuditRecords ordered by recorded descending.
@@ -2653,7 +2653,7 @@ func (s *Store) GetOrCreateClusterSecret(ctx context.Context, key string, genera
 	s.mu.RUnlock()
 
 	if generate == nil {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	genBytes, err := generate()
 	if err != nil {
@@ -2966,7 +2966,7 @@ func (s *Store) GetExportJob(ctx context.Context, tenantID, jobID string) (*stor
 	job, ok := s.exportJobs[tenantID+"|"+jobID]
 	s.mu.RUnlock()
 	if !ok {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	cp := cloneExportJobRecord(job)
 	return &cp, nil

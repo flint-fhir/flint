@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -738,7 +737,7 @@ func (s *Server) handlePatientPurge(w http.ResponseWriter, r *http.Request) {
 
 	setAuditPatientID(r.Context(), patientID)
 	purged, err := s.store.PurgePatientCompartment(r.Context(), tenant, patientID, hardExpunge)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Patient/%s not found", patientID))
 		return
 	}
@@ -981,7 +980,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	curRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("%s/%s not found", resType, resID))
 		return
 	}
@@ -1014,7 +1013,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fromRec, err := s.store.ReadResourceVersion(r.Context(), tenant, resType, resID, fromVer)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s/_history/%d not found", resType, resID, fromVer))
 		return
@@ -1030,7 +1029,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	toRec, err := s.store.ReadResourceVersion(r.Context(), tenant, resType, resID, toVer)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s/_history/%d not found", resType, resID, toVer))
 		return

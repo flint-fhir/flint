@@ -344,6 +344,9 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 			WHERE tenant_id = $1 AND res_type = 'Patient' AND res_id = $2
 			FOR UPDATE
 		`, tenantID, patientID).Scan(&patVer, &patDeleted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
@@ -433,7 +436,7 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 				})
 			} else {
 				rec, err := s.deleteResourceInTx(ctx, tx, tenantID, t.resType, t.resID, 0)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				if err != nil && !errors.Is(err, ErrNotFound) {
 					return err
 				}
 				if rec != nil {

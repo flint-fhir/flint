@@ -156,8 +156,8 @@ func TestStore_Integration(t *testing.T) {
 
 		// Read should return not found
 		_, err := store.ReadResource(ctx, "test-tenant", "Patient", "pat-001")
-		if err != sql.ErrNoRows {
-			t.Errorf("expected ErrNoRows, got %v", err)
+		if !errors.Is(err, postgres.ErrNotFound) {
+			t.Errorf("expected ErrNotFound, got %v", err)
 		}
 
 		// Search indexes should be gone
@@ -724,7 +724,7 @@ func TestStore_Integration(t *testing.T) {
 
 		// Verify tx-ephemeral-1 was NOT created (POST in op[1] rolled back!)
 		_, err = store.ReadResourceWithMeta(ctx, "test-tenant", "Patient", "tx-ephemeral-1")
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !errors.Is(err, postgres.ErrNotFound) {
 			t.Fatalf("expected tx-ephemeral-1 to not exist after rollback, got %v", err)
 		}
 	})
@@ -1296,8 +1296,8 @@ func TestStore_Integration(t *testing.T) {
 		if deleted, err := store.DeleteExportJob(ctx, "test-tenant", "job-test-1"); err != nil || !deleted {
 			t.Fatalf("DeleteExportJob: deleted=%v err=%v", deleted, err)
 		}
-		if _, err := store.GetExportJob(ctx, "test-tenant", "job-test-1"); !errors.Is(err, sql.ErrNoRows) {
-			t.Errorf("expected sql.ErrNoRows after DeleteExportJob, got %v", err)
+		if _, err := store.GetExportJob(ctx, "test-tenant", "job-test-1"); !errors.Is(err, postgres.ErrNotFound) {
+			t.Errorf("expected ErrNotFound after DeleteExportJob, got %v", err)
 		}
 	})
 

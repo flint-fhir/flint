@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -548,7 +547,7 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			currentRec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, store.ErrNotFound) {
 				msg := fmt.Sprintf("entry[%d]: %s/%s not found", i, resType, resID)
 				if isTransaction {
 					writeOperationOutcome(w, http.StatusNotFound, "not-found", msg)
@@ -783,7 +782,7 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 				responseEntries[i] = bundleErrorResponse(http.StatusPreconditionFailed, err.Error())
 				continue
 			}
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				responseEntries[i] = bundleErrorResponse(
 					http.StatusInternalServerError, fmt.Sprintf("entry[%d]: delete failed: %v", i, err))
 				continue

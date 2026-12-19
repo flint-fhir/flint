@@ -230,7 +230,7 @@ func (s *Store) GetOrCreateClusterSecret(ctx context.Context, key string, genera
 		return nil, err
 	}
 	if generate == nil {
-		return nil, sql.ErrNoRows
+		return nil, ErrNotFound
 	}
 	genBytes, err := generate()
 	if err != nil {
@@ -247,6 +247,9 @@ func (s *Store) GetOrCreateClusterSecret(ctx context.Context, key string, genera
 	err = s.db.QueryRowContext(ctx, `
 		SELECT secret_bytes FROM fhir_cluster_secret WHERE secret_key = $1
 	`, key).Scan(&existing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +532,7 @@ func (s *Store) SaveExportJob(ctx context.Context, job ExportJobRecord) error {
 // GetExportJob retrieves a persisted Bulk Data ($export) job by tenant and job ID.
 func (s *Store) GetExportJob(ctx context.Context, tenantID, jobID string) (*ExportJobRecord, error) {
 	if s == nil || s.db == nil || jobID == "" {
-		return nil, sql.ErrNoRows
+		return nil, ErrNotFound
 	}
 	var rec ExportJobRecord
 	var typesRaw, countsRaw, filesRaw string
@@ -544,6 +547,9 @@ func (s *Store) GetExportJob(ctx context.Context, tenantID, jobID string) (*Expo
 			&rec.RequestURL, &rec.CreatedAt, &typesRaw, &countsRaw, &filesRaw, &rec.Combined,
 		)
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

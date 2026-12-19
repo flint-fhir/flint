@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -576,7 +575,7 @@ func (s *Server) executeBulkExport(w http.ResponseWriter, r *http.Request, isPat
 	// Verify target Patient exists upfront for single-patient compartment export
 	if patientID != "" {
 		_, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "Patient", patientID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found",
 				fmt.Sprintf("Patient/%s not found", patientID))
 			return
@@ -598,7 +597,7 @@ func (s *Server) executeBulkExport(w http.ResponseWriter, r *http.Request, isPat
 
 	if groupID != "" {
 		groupPatIDs, isBuiltinAll, err := s.resolveExportGroupCohort(r.Context(), tenant, groupID, 0, make(map[string]bool))
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found",
 				fmt.Sprintf("Group/%s not found", groupID))
 			return
@@ -858,7 +857,7 @@ func (s *Server) resolveExportGroupCohort(
 	visited[groupID] = true
 
 	res, err := s.store.ReadResourceWithMeta(ctx, tenant, "Group", groupID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		if depth == 0 && (strings.EqualFold(groupID, "all") || strings.EqualFold(groupID, "all-patients")) {
 			return nil, true, nil
 		}

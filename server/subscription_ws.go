@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
-	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -823,7 +822,7 @@ func (s *Server) loadAndValidateWebSocketSubscription(ctx context.Context, tenan
 		return nil, http.StatusInternalServerError, "exception", "operational store is not configured"
 	}
 	rec, err := s.store.ReadResourceWithMeta(ctx, tenant, "Subscription", subID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		return nil, http.StatusNotFound, "not-found", fmt.Sprintf("Subscription/%s not found", subID)
 	}
 	if errors.Is(err, store.ErrResourceDeleted) {

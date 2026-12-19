@@ -87,7 +87,7 @@ func (s *Store) readResourceVersionSQL(ctx context.Context, tenantID, resType, r
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	var rawDeleted, rawLastUpd any
 	if err := rows.Scan(&rawDeleted, &rawLastUpd); err != nil {
@@ -324,7 +324,7 @@ func (s *Store) listHistoryWithParamsSQL(ctx context.Context, params store.Histo
 func (s *Store) writeUnlockedSQL(ctx context.Context, input store.ResourceInput, beforeMutate func(tenantID, resType, resID string) error) (*store.ResourceRecord, error) {
 	curStub, err := s.readCurrentRowStubSQL(ctx, input.TenantID, input.ResType, input.ResID)
 	exists := true
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		exists = false
 		curStub = nil
 	} else if err != nil {
@@ -541,11 +541,11 @@ func (s *Store) writeBatchSQL(ctx context.Context, inputs []store.ResourceInput)
 
 func (s *Store) deleteUnlockedSQL(ctx context.Context, tenantID, resType, resID string, expectedVersion int, beforeMutate func(tenantID, resType, resID string) error) (*store.ResourceRecord, error) {
 	curStub, err := s.readCurrentRowStubSQL(ctx, tenantID, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		if expectedVersion > 0 {
 			return nil, fmt.Errorf("%w: resource does not exist (expected version %d)", store.ErrVersionConflict, expectedVersion)
 		}
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -658,7 +658,7 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 			return nil
 		}
 		stub, err := s.readCurrentRowStubSQL(ctx, tenantID, resType, resID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			snaps[k] = snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: nil}
 			return nil
 		}
@@ -909,7 +909,7 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 				}
 			}
 			rec, err := s.deleteUnlockedSQL(ctx, op.Input.TenantID, op.Input.ResType, targetID, op.Input.ExpectedVersion, beforeMutate)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				rollback()
 				return nil, fmt.Errorf("entry[%d] delete %s/%s: %w", idx, op.Input.ResType, targetID, err)
 			}
@@ -2072,7 +2072,7 @@ func (s *Store) groupEverythingSQL(ctx context.Context, params store.GroupEveryt
 
 func (s *Store) belongsToPatientCompartmentSQL(ctx context.Context, tenantID, resType, resID, patientID string) (bool, error) {
 	stub, err := s.readCurrentRowStubSQL(ctx, tenantID, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -2857,7 +2857,7 @@ func (s *Store) readAuditEventSQL(ctx context.Context, tenantID, auditID string)
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	rec, err := scanAuditRecord(rows)
 	if err != nil {
@@ -3004,7 +3004,7 @@ func (s *Store) getExportJobSQL(ctx context.Context, tenantID, jobID string) (*s
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	var (
 		job                              store.ExportJobRecord
@@ -3072,7 +3072,7 @@ func (s *Store) getOrCreateClusterSecretSQL(ctx context.Context, key string, gen
 		return b, nil
 	}
 	if generate == nil {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 
 	rel, err := s.acquireRowLock(ctx, "secret:"+key)
