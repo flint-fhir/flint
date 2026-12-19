@@ -83,6 +83,7 @@ store:
   dorisAuditQueueSize: ""
   dorisLockPostgresDSN: ""
   sqliteDSN: "/var/lib/flint/flint.db"
+  exportArtifactDir: ""
 
 patientMatcher:
   mode: ""

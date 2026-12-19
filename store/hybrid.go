@@ -28,20 +28,22 @@ var (
 const defaultMaxTrackedReplicationVersions = 65536
 
 type HybridStore struct {
-	primary           Store
-	replica           Store
-	analytical        AnalyticalStore
-	extractors        map[string]IndexExtractorFunc
-	repStripes        [64]sync.Mutex
-	repVerMu          sync.Mutex
-	lastRepVer        map[string]int
-	repVerOrder       []string
-	maxRepVerEntries  int
-	replicatedWrites  atomic.Uint64
-	replicatedDeletes atomic.Uint64
-	replicationErrors atomic.Uint64
-	syncedResources   atomic.Uint64
-	lastSyncUnixNano  atomic.Int64
+	primary               Store
+	replica               Store
+	analytical            AnalyticalStore
+	extractors            map[string]IndexExtractorFunc
+	repStripes            [64]sync.Mutex
+	repVerMu              sync.Mutex
+	lastRepVer            map[string]int
+	repVerOrder           []string
+	maxRepVerEntries      int
+	replicatedWrites      atomic.Uint64
+	replicatedDeletes     atomic.Uint64
+	replicationErrors     atomic.Uint64
+	syncedResources       atomic.Uint64
+	lastSyncUnixNano      atomic.Int64
+	hasPendingOutbox      atomic.Bool
+	replayedOutboxEntries atomic.Uint64
 }
 
 // NewHybridStore creates a new HybridStore backed by primary (OLTP) and replica (OLAP).
@@ -336,6 +338,9 @@ func (h *HybridStore) replicateRecord(ctx context.Context, baseInput ResourceInp
 	h.recordWriteReplication(err, 1)
 	if err == nil {
 		h.recordReplicatedVersion(key, rec.ResVersion)
+		h.clearReplicationOutboxEntry(ctx, key)
+	} else {
+		h.enqueueReplicationOutbox(ctx, "write", repIn.TenantID, repIn.ResType, repIn.ResID, rec.ResVersion)
 	}
 }
 
@@ -352,6 +357,9 @@ func (h *HybridStore) replicateDeleteWithMeta(ctx context.Context, tenantID, res
 	h.recordDeleteReplication(rErr, 1)
 	if rErr == nil {
 		h.recordReplicatedVersion(key, ver)
+		h.clearReplicationOutboxEntry(ctx, key)
+	} else {
+		h.enqueueReplicationOutbox(ctx, "delete", tenantID, resType, resID, ver)
 	}
 }
 
@@ -400,6 +408,15 @@ func (h *HybridStore) WriteBatch(ctx context.Context, inputs []ResourceInput) er
 		}
 		err := h.replica.WriteBatch(ctx, repInputs)
 		h.recordWriteReplication(err, uint64(len(repInputs)))
+		if err != nil {
+			for _, in := range repInputs {
+				h.enqueueReplicationOutbox(ctx, "write", in.TenantID, in.ResType, in.ResID, 0)
+			}
+		} else if h.hasPendingOutbox.Load() {
+			for _, in := range repInputs {
+				h.clearReplicationOutboxEntry(ctx, in.TenantID+"|"+in.ResType+"|"+in.ResID)
+			}
+		}
 	}
 	return nil
 }
@@ -515,6 +532,11 @@ func (h *HybridStore) ExecuteTransactionBundle(ctx context.Context, ops []Bundle
 				if wErr == nil {
 					for _, m := range toRecord {
 						h.recordReplicatedVersion(m.key, m.ver)
+						h.clearReplicationOutboxEntry(ctx, m.key)
+					}
+				} else {
+					for i, in := range toWrite {
+						h.enqueueReplicationOutbox(ctx, "write", in.TenantID, in.ResType, in.ResID, toRecord[i].ver)
 					}
 				}
 			}
@@ -601,10 +623,15 @@ func (h *HybridStore) DeleteResource(ctx context.Context, tenantID, resType, res
 		return err
 	}
 	if !IsNil(h.replica) {
-		_, unlock := h.lockReplicationStripe(tenantID, resType, resID)
+		key, unlock := h.lockReplicationStripe(tenantID, resType, resID)
 		defer unlock()
 		rErr := h.replica.DeleteResource(ctx, tenantID, resType, resID)
 		h.recordDeleteReplication(rErr, 1)
+		if rErr != nil {
+			h.enqueueReplicationOutbox(ctx, "delete", tenantID, resType, resID, 0)
+		} else {
+			h.clearReplicationOutboxEntry(ctx, key)
+		}
 	}
 	return nil
 }

@@ -61,6 +61,9 @@ data:
   FLINT_DORIS_AUDIT_QUEUE_SIZE: {{ .Values.store.dorisAuditQueueSize | quote }}
   {{- end }}
   FLINT_SQLITE_DSN: {{ .Values.store.sqliteDSN | quote }}
+  {{- if .Values.store.exportArtifactDir }}
+  FLINT_EXPORT_ARTIFACT_DIR: {{ .Values.store.exportArtifactDir | quote }}
+  {{- end }}
   {{- if or .Values.patientMatcher.endpoint .Values.patientMatcher.mode }}
   FLINT_PATIENT_MATCHER_MODE: {{ .Values.patientMatcher.mode | default "connect" | quote }}
   FLINT_PATIENT_MATCHER_ENDPOINT: {{ .Values.patientMatcher.endpoint | quote }}
