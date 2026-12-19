@@ -3495,44 +3495,50 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 		sample := spec.NewRow()
 		cols := formatDorisSelectList(sample.Columns(), sample.Values())
 		q := fmt.Sprintf(`SELECT %s FROM %s WHERE record_status != 'MERGED_OUT'`, cols, spec.TableName)
-		rows, err := s.db.QueryContext(ctx, q)
-		if err != nil {
-			return fmt.Errorf("doris load %s: %w", spec.TableName, err)
-		}
-		for rows.Next() {
-			cr := spec.NewRow()
-			if err := cr.ScanRow(rows); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("doris scan %s: %w", spec.TableName, err)
+		if err := func() error {
+			rows, err := s.db.QueryContext(ctx, q)
+			if err != nil {
+				return fmt.Errorf("doris load %s: %w", spec.TableName, err)
 			}
-			stubs = append(stubs, rowStubFromCore(spec.ResType, cr))
+			defer rows.Close()
+			for rows.Next() {
+				cr := spec.NewRow()
+				if err := cr.ScanRow(rows); err != nil {
+					return fmt.Errorf("doris scan %s: %w", spec.TableName, err)
+				}
+				stubs = append(stubs, rowStubFromCore(spec.ResType, cr))
+			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("doris iterate %s: %w", spec.TableName, err)
+			}
+			return nil
+		}(); err != nil {
+			return err
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("doris iterate %s: %w", spec.TableName, err)
-		}
-		_ = rows.Close()
 	}
 
 	var sampleIdx dorisschema.FhirResourceIndexRowDoris
 	idxQ := fmt.Sprintf(`SELECT %s FROM fhir_resource_index WHERE record_status != 'MERGED_OUT'`, formatDorisSelectList(sampleIdx.Columns(), sampleIdx.Values()))
-	idxRows, err := s.db.QueryContext(ctx, idxQ)
-	if err != nil {
-		return fmt.Errorf("doris load fhir_resource_index: %w", err)
-	}
-	for idxRows.Next() {
-		var ir dorisschema.FhirResourceIndexRowDoris
-		if err := ir.ScanRow(idxRows); err != nil {
-			_ = idxRows.Close()
-			return fmt.Errorf("doris scan fhir_resource_index: %w", err)
+	if err := func() error {
+		idxRows, err := s.db.QueryContext(ctx, idxQ)
+		if err != nil {
+			return fmt.Errorf("doris load fhir_resource_index: %w", err)
 		}
-		stubs = append(stubs, rowStubFromIndex(&ir))
+		defer idxRows.Close()
+		for idxRows.Next() {
+			var ir dorisschema.FhirResourceIndexRowDoris
+			if err := ir.ScanRow(idxRows); err != nil {
+				return fmt.Errorf("doris scan fhir_resource_index: %w", err)
+			}
+			stubs = append(stubs, rowStubFromIndex(&ir))
+		}
+		if err := idxRows.Err(); err != nil {
+			return fmt.Errorf("doris iterate fhir_resource_index: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	if err := idxRows.Err(); err != nil {
-		_ = idxRows.Close()
-		return fmt.Errorf("doris iterate fhir_resource_index: %w", err)
-	}
-	_ = idxRows.Close()
 
 	// Group stubs by tenantID for batched sidecar hydration without holding locks.
 	stubsByTenant := make(map[string][]rowStub)
@@ -3555,24 +3561,27 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 
 	var sampleHist dorisschema.FhirResourceHistoryRowDoris
 	histQ := fmt.Sprintf(`SELECT %s FROM fhir_resource_history ORDER BY res_version ASC`, formatDorisIdentList(sampleHist.Columns()))
-	histRows, err := s.db.QueryContext(ctx, histQ)
-	if err != nil {
-		return fmt.Errorf("doris load fhir_resource_history: %w", err)
-	}
 	var histItems []dorisschema.FhirResourceHistoryRowDoris
-	for histRows.Next() {
-		var hr dorisschema.FhirResourceHistoryRowDoris
-		if err := hr.ScanRow(histRows); err != nil {
-			_ = histRows.Close()
-			return fmt.Errorf("doris scan fhir_resource_history: %w", err)
+	if err := func() error {
+		histRows, err := s.db.QueryContext(ctx, histQ)
+		if err != nil {
+			return fmt.Errorf("doris load fhir_resource_history: %w", err)
 		}
-		histItems = append(histItems, hr)
+		defer histRows.Close()
+		for histRows.Next() {
+			var hr dorisschema.FhirResourceHistoryRowDoris
+			if err := hr.ScanRow(histRows); err != nil {
+				return fmt.Errorf("doris scan fhir_resource_history: %w", err)
+			}
+			histItems = append(histItems, hr)
+		}
+		if err := histRows.Err(); err != nil {
+			return fmt.Errorf("doris iterate fhir_resource_history: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	if err := histRows.Err(); err != nil {
-		_ = histRows.Close()
-		return fmt.Errorf("doris iterate fhir_resource_history: %w", err)
-	}
-	_ = histRows.Close()
 
 	for _, hr := range histItems {
 		rec, err := s.reconstructHistoricalVersionSQL(ctx, hr.TenantID, hr.ResType, hr.ResID, hr.ResVersion, hr.IsDeleted, hr.LastUpdated)
@@ -3583,25 +3592,33 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 		history[k] = append(history[k], rec)
 	}
 
-	auditRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, audit_id, recorded, action, subtype_code, outcome, COALESCE(outcome_desc, ''), COALESCE(http_method, ''), COALESCE(http_status, 0), COALESCE(request_uri, ''), COALESCE(agent_subject, ''), COALESCE(agent_patient, ''), COALESCE(client_ip, ''), COALESCE(entity_type, ''), COALESCE(entity_id, ''), COALESCE(entity_version, ''), COALESCE(trace_id, ''), COALESCE(span_id, '') FROM fhir_audit_event`)
-	if err != nil {
-		return fmt.Errorf("doris load fhir_audit_event: %w", err)
-	}
-	defer auditRows.Close()
-	for auditRows.Next() {
-		var rec store.AuditRecord
-		var rawRecorded any
-		if err := auditRows.Scan(
-			&rec.TenantID, &rec.AuditID, &rawRecorded, &rec.Action, &rec.SubtypeCode, &rec.Outcome,
-			&rec.OutcomeDesc, &rec.HTTPMethod, &rec.HTTPStatus, &rec.RequestURI,
-			&rec.AgentSubject, &rec.AgentPatient, &rec.ClientIP, &rec.EntityType,
-			&rec.EntityID, &rec.EntityVersion, &rec.TraceID, &rec.SpanID,
-		); err != nil {
-			return fmt.Errorf("doris scan fhir_audit_event: %w", err)
+	if err := func() error {
+		auditRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, audit_id, recorded, action, subtype_code, outcome, COALESCE(outcome_desc, ''), COALESCE(http_method, ''), COALESCE(http_status, 0), COALESCE(request_uri, ''), COALESCE(agent_subject, ''), COALESCE(agent_patient, ''), COALESCE(client_ip, ''), COALESCE(entity_type, ''), COALESCE(entity_id, ''), COALESCE(entity_version, ''), COALESCE(trace_id, ''), COALESCE(span_id, '') FROM fhir_audit_event`)
+		if err != nil {
+			return fmt.Errorf("doris load fhir_audit_event: %w", err)
 		}
-		rec.Recorded = parseDorisTime(rawRecorded)
-		store.HydrateAuditOutcomeMetadata(&rec)
-		audits[rec.TenantID] = append(audits[rec.TenantID], rec)
+		defer auditRows.Close()
+		for auditRows.Next() {
+			var rec store.AuditRecord
+			var rawRecorded any
+			if err := auditRows.Scan(
+				&rec.TenantID, &rec.AuditID, &rawRecorded, &rec.Action, &rec.SubtypeCode, &rec.Outcome,
+				&rec.OutcomeDesc, &rec.HTTPMethod, &rec.HTTPStatus, &rec.RequestURI,
+				&rec.AgentSubject, &rec.AgentPatient, &rec.ClientIP, &rec.EntityType,
+				&rec.EntityID, &rec.EntityVersion, &rec.TraceID, &rec.SpanID,
+			); err != nil {
+				return fmt.Errorf("doris scan fhir_audit_event: %w", err)
+			}
+			rec.Recorded = parseDorisTime(rawRecorded)
+			store.HydrateAuditOutcomeMetadata(&rec)
+			audits[rec.TenantID] = append(audits[rec.TenantID], rec)
+		}
+		if err := auditRows.Err(); err != nil {
+			return fmt.Errorf("doris iterate fhir_audit_event: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 
 	jobRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, job_id, COALESCE(patient_id, ''), COALESCE(status, 'complete'), COALESCE(err_msg, ''), COALESCE(output_format, ''), COALESCE(cancel_requested, FALSE), COALESCE(request_url, ''), created_at, COALESCE(types_order, ''), COALESCE(counts, ''), COALESCE(files_b64, '') FROM fhir_export_job`)
@@ -3625,6 +3642,9 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 		job.CreatedAt = parseDorisTime(rawCreated)
 		decodeExportJobFields(&job, typesJSON, countsJSON, filesJSON)
 		exportJobs[job.TenantID+"|"+job.ID] = job
+	}
+	if err := jobRows.Err(); err != nil {
+		return fmt.Errorf("doris iterate fhir_export_job: %w", err)
 	}
 
 	s.mu.Lock()

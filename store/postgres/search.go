@@ -1417,24 +1417,28 @@ func (s *Store) resolveIncludesWithExecutor(ctx context.Context, exec queryExece
 				args = append(args, inc.TargetType)
 			}
 
-			rows, err := exec.QueryContext(ctx, query, args...)
-			if err != nil {
-				return nil, fmt.Errorf("query include %s:%s: %w", inc.SourceType, inc.ParamName, err)
-			}
-			for rows.Next() {
-				var r SearchResult
-				if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
-					rows.Close()
-					return nil, err
+			if err := func() error {
+				rows, err := exec.QueryContext(ctx, query, args...)
+				if err != nil {
+					return fmt.Errorf("query include %s:%s: %w", inc.SourceType, inc.ParamName, err)
 				}
-				key := r.ResType + "/" + r.ResID
-				if !matchedSet[key] {
-					matchedSet[key] = true
-					includedResults = append(includedResults, r)
-					nextFrontier = append(nextFrontier, r)
+				defer rows.Close()
+				for rows.Next() {
+					var r SearchResult
+					if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
+						return err
+					}
+					key := r.ResType + "/" + r.ResID
+					if !matchedSet[key] {
+						matchedSet[key] = true
+						includedResults = append(includedResults, r)
+						nextFrontier = append(nextFrontier, r)
+					}
 				}
+				return rows.Err()
+			}(); err != nil {
+				return nil, err
 			}
-			rows.Close()
 		}
 
 		// Handle _revinclude (Source:param[:Target] or *)
@@ -1471,24 +1475,28 @@ func (s *Store) resolveIncludesWithExecutor(ctx context.Context, exec queryExece
 				query += fmt.Sprintf(" AND (rf.target_type = ANY($%d) OR rf.target_type = '')", len(args)+1)
 				args = append(args, pq.Array(frontierTypes))
 			}
-			rows, err := exec.QueryContext(ctx, query, args...)
-			if err != nil {
-				return nil, fmt.Errorf("query revinclude %s:%s: %w", rev.SourceType, rev.ParamName, err)
-			}
-			for rows.Next() {
-				var r SearchResult
-				if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
-					rows.Close()
-					return nil, err
+			if err := func() error {
+				rows, err := exec.QueryContext(ctx, query, args...)
+				if err != nil {
+					return fmt.Errorf("query revinclude %s:%s: %w", rev.SourceType, rev.ParamName, err)
 				}
-				key := r.ResType + "/" + r.ResID
-				if !matchedSet[key] {
-					matchedSet[key] = true
-					includedResults = append(includedResults, r)
-					nextFrontier = append(nextFrontier, r)
+				defer rows.Close()
+				for rows.Next() {
+					var r SearchResult
+					if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
+						return err
+					}
+					key := r.ResType + "/" + r.ResID
+					if !matchedSet[key] {
+						matchedSet[key] = true
+						includedResults = append(includedResults, r)
+						nextFrontier = append(nextFrontier, r)
+					}
 				}
+				return rows.Err()
+			}(); err != nil {
+				return nil, err
 			}
-			rows.Close()
 		}
 
 		frontier = nextFrontier
@@ -3347,23 +3355,23 @@ func (s *Store) traverseGraphLinks(
 						qArgs = append(qArgs, target.Type)
 					}
 					query += " ORDER BY r.res_type, r.res_id LIMIT 1000"
-					rows, err := tx.QueryContext(ctx, query, qArgs...)
-					if err != nil {
-						return fmt.Errorf("graph reverse wildcard query: %w", err)
-					}
-					for rows.Next() {
-						var r SearchResult
-						if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
-							rows.Close()
-							return err
+					if err := func() error {
+						rows, err := tx.QueryContext(ctx, query, qArgs...)
+						if err != nil {
+							return fmt.Errorf("graph reverse wildcard query: %w", err)
 						}
-						addTargetMatch(r)
-					}
-					if err := rows.Err(); err != nil {
-						rows.Close()
+						defer rows.Close()
+						for rows.Next() {
+							var r SearchResult
+							if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
+								return err
+							}
+							addTargetMatch(r)
+						}
+						return rows.Err()
+					}(); err != nil {
 						return err
 					}
-					rows.Close()
 				}
 			} else if rawParams != "" {
 				for _, src := range sources {
@@ -3405,23 +3413,23 @@ func (s *Store) traverseGraphLinks(
 						qArgs = append(qArgs, target.Type)
 					}
 					query += " ORDER BY r.res_type, r.res_id LIMIT 1000"
-					rows, err := tx.QueryContext(ctx, query, qArgs...)
-					if err != nil {
-						return fmt.Errorf("graph forward reference query: %w", err)
-					}
-					for rows.Next() {
-						var r SearchResult
-						if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
-							rows.Close()
-							return err
+					if err := func() error {
+						rows, err := tx.QueryContext(ctx, query, qArgs...)
+						if err != nil {
+							return fmt.Errorf("graph forward reference query: %w", err)
 						}
-						addTargetMatch(r)
-					}
-					if err := rows.Err(); err != nil {
-						rows.Close()
+						defer rows.Close()
+						for rows.Next() {
+							var r SearchResult
+							if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
+								return err
+							}
+							addTargetMatch(r)
+						}
+						return rows.Err()
+					}(); err != nil {
 						return err
 					}
-					rows.Close()
 				}
 			}
 
@@ -3520,19 +3528,23 @@ func (s *Store) AggregateMeta(ctx context.Context, tenantID, resType string) (*A
 			WHERE u.tenant_id = $1 AND ($2 = '' OR u.res_type = $2) AND u.sp_name = '_profile' AND u.sp_value != ''
 			ORDER BY u.sp_value
 		`
-		pRows, err := tx.QueryContext(ctx, profSQL, tenantID, resType)
-		if err != nil {
-			return fmt.Errorf("aggregate _profile: %w", err)
-		}
-		for pRows.Next() {
-			var p string
-			if err := pRows.Scan(&p); err != nil {
-				pRows.Close()
-				return err
+		if err := func() error {
+			pRows, err := tx.QueryContext(ctx, profSQL, tenantID, resType)
+			if err != nil {
+				return fmt.Errorf("aggregate _profile: %w", err)
 			}
-			out.Profiles = append(out.Profiles, p)
+			defer pRows.Close()
+			for pRows.Next() {
+				var p string
+				if err := pRows.Scan(&p); err != nil {
+					return err
+				}
+				out.Profiles = append(out.Profiles, p)
+			}
+			return pRows.Err()
+		}(); err != nil {
+			return err
 		}
-		pRows.Close()
 
 		tokSQL := `
 			SELECT DISTINCT t.sp_name, t.sp_system, t.sp_value
@@ -3541,24 +3553,28 @@ func (s *Store) AggregateMeta(ctx context.Context, tenantID, resType string) (*A
 			WHERE t.tenant_id = $1 AND ($2 = '' OR t.res_type = $2) AND t.sp_name IN ('_tag', '_security')
 			ORDER BY t.sp_name, t.sp_system, t.sp_value
 		`
-		tRows, err := tx.QueryContext(ctx, tokSQL, tenantID, resType)
-		if err != nil {
-			return fmt.Errorf("aggregate _tag/_security: %w", err)
-		}
-		for tRows.Next() {
-			var spName, sys, code string
-			if err := tRows.Scan(&spName, &sys, &code); err != nil {
-				tRows.Close()
-				return err
+		if err := func() error {
+			tRows, err := tx.QueryContext(ctx, tokSQL, tenantID, resType)
+			if err != nil {
+				return fmt.Errorf("aggregate _tag/_security: %w", err)
 			}
-			pair := MetaCodingPair{System: sys, Code: code}
-			if spName == "_security" {
-				out.Security = append(out.Security, pair)
-			} else {
-				out.Tags = append(out.Tags, pair)
+			defer tRows.Close()
+			for tRows.Next() {
+				var spName, sys, code string
+				if err := tRows.Scan(&spName, &sys, &code); err != nil {
+					return err
+				}
+				pair := MetaCodingPair{System: sys, Code: code}
+				if spName == "_security" {
+					out.Security = append(out.Security, pair)
+				} else {
+					out.Tags = append(out.Tags, pair)
+				}
 			}
+			return tRows.Err()
+		}(); err != nil {
+			return err
 		}
-		tRows.Close()
 		return nil
 	})
 	if err != nil {

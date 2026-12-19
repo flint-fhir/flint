@@ -3009,6 +3009,7 @@ func (s *Store) queryAuditsFromDB(ctx context.Context) (map[string][]store.Audit
 	if err != nil {
 		return nil, fmt.Errorf("sqlite load fhir_audit_event: %w", err)
 	}
+	defer auditRows.Close()
 	for auditRows.Next() {
 		var rec store.AuditRecord
 		var recStr string
@@ -3018,14 +3019,15 @@ func (s *Store) queryAuditsFromDB(ctx context.Context) (map[string][]store.Audit
 			&rec.AgentSubject, &rec.AgentPatient, &rec.ClientIP, &rec.EntityType,
 			&rec.EntityID, &rec.EntityVersion, &rec.TraceID, &rec.SpanID,
 		); err != nil {
-			_ = auditRows.Close()
 			return nil, fmt.Errorf("sqlite scan fhir_audit_event: %w", err)
 		}
 		rec.Recorded, _ = time.Parse(time.RFC3339Nano, recStr)
 		store.HydrateAuditOutcomeMetadata(&rec)
 		audits[rec.TenantID] = append(audits[rec.TenantID], rec)
 	}
-	_ = auditRows.Close()
+	if err := auditRows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite iterate fhir_audit_event: %w", err)
+	}
 	return audits, nil
 }
 
@@ -3035,181 +3037,229 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 	var audits map[string][]store.AuditRecord
 	exportJobs := make(map[string]store.ExportJobRecord)
 
-	resRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, res_version, is_deleted, last_updated, COALESCE(idempotency_key, ''), resource_proto FROM fhir_resource`)
-	if err != nil {
-		return fmt.Errorf("sqlite load fhir_resource: %w", err)
-	}
-	for resRows.Next() {
-		var (
-			tenantID, resType, resID, lastUpdStr, idemKey string
-			resVersion, isDelInt                          int
-			protoBytes                                    []byte
-		)
-		if err := resRows.Scan(&tenantID, &resType, &resID, &resVersion, &isDelInt, &lastUpdStr, &idemKey, &protoBytes); err != nil {
-			_ = resRows.Close()
-			return fmt.Errorf("sqlite scan fhir_resource: %w", err)
+	if err := func() error {
+		resRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, res_version, is_deleted, last_updated, COALESCE(idempotency_key, ''), resource_proto FROM fhir_resource`)
+		if err != nil {
+			return fmt.Errorf("sqlite load fhir_resource: %w", err)
 		}
-		lu, _ := time.Parse(time.RFC3339Nano, lastUpdStr)
-		isDeleted := isDelInt != 0
-		var idx *store.SearchIndexes
-		if !isDeleted {
-			idx = &store.SearchIndexes{}
+		defer resRows.Close()
+		for resRows.Next() {
+			var (
+				tenantID, resType, resID, lastUpdStr, idemKey string
+				resVersion, isDelInt                          int
+				protoBytes                                    []byte
+			)
+			if err := resRows.Scan(&tenantID, &resType, &resID, &resVersion, &isDelInt, &lastUpdStr, &idemKey, &protoBytes); err != nil {
+				return fmt.Errorf("sqlite scan fhir_resource: %w", err)
+			}
+			lu, _ := time.Parse(time.RFC3339Nano, lastUpdStr)
+			isDeleted := isDelInt != 0
+			var idx *store.SearchIndexes
+			if !isDeleted {
+				idx = &store.SearchIndexes{}
+			}
+			key := resKey(tenantID, resType, resID)
+			resources[key] = sqliteEntry{
+				tenantID:       tenantID,
+				resType:        resType,
+				resID:          resID,
+				resVersion:     resVersion,
+				isDeleted:      isDeleted,
+				lastUpdated:    lu,
+				idempotencyKey: idemKey,
+				resourceProto:  append([]byte(nil), protoBytes...),
+				indexes:        idx,
+			}
 		}
-		key := resKey(tenantID, resType, resID)
-		resources[key] = sqliteEntry{
-			tenantID:       tenantID,
-			resType:        resType,
-			resID:          resID,
-			resVersion:     resVersion,
-			isDeleted:      isDeleted,
-			lastUpdated:    lu,
-			idempotencyKey: idemKey,
-			resourceProto:  append([]byte(nil), protoBytes...),
-			indexes:        idx,
+		if err := resRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_resource: %w", err)
 		}
-	}
-	resErr := resRows.Err()
-	_ = resRows.Close()
-	if resErr != nil {
-		return fmt.Errorf("sqlite iterate fhir_resource: %w", resErr)
+		return nil
+	}(); err != nil {
+		return err
 	}
 
-	histRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto FROM fhir_resource_history ORDER BY res_version ASC`)
-	if err != nil {
-		return fmt.Errorf("sqlite load fhir_resource_history: %w", err)
-	}
-	for histRows.Next() {
-		var (
-			tenantID, resType, resID, lastUpdStr string
-			resVersion, isDelInt                 int
-			protoBytes                           []byte
-		)
-		if err := histRows.Scan(&tenantID, &resType, &resID, &resVersion, &isDelInt, &lastUpdStr, &protoBytes); err != nil {
-			_ = histRows.Close()
-			return fmt.Errorf("sqlite scan fhir_resource_history: %w", err)
+	if err := func() error {
+		histRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, res_version, is_deleted, last_updated, resource_proto FROM fhir_resource_history ORDER BY res_version ASC`)
+		if err != nil {
+			return fmt.Errorf("sqlite load fhir_resource_history: %w", err)
 		}
-		lu, _ := time.Parse(time.RFC3339Nano, lastUpdStr)
-		key := resKey(tenantID, resType, resID)
-		history[key] = append(history[key], store.ResourceRecord{
-			TenantID:      tenantID,
-			ResType:       resType,
-			ResID:         resID,
-			ResVersion:    resVersion,
-			LastUpdated:   lu,
-			ResourceProto: append([]byte(nil), protoBytes...),
-			IsDeleted:     isDelInt != 0,
-		})
-	}
-	histErr := histRows.Err()
-	_ = histRows.Close()
-	if histErr != nil {
-		return fmt.Errorf("sqlite iterate fhir_resource_history: %w", histErr)
+		defer histRows.Close()
+		for histRows.Next() {
+			var (
+				tenantID, resType, resID, lastUpdStr string
+				resVersion, isDelInt                 int
+				protoBytes                           []byte
+			)
+			if err := histRows.Scan(&tenantID, &resType, &resID, &resVersion, &isDelInt, &lastUpdStr, &protoBytes); err != nil {
+				return fmt.Errorf("sqlite scan fhir_resource_history: %w", err)
+			}
+			lu, _ := time.Parse(time.RFC3339Nano, lastUpdStr)
+			key := resKey(tenantID, resType, resID)
+			history[key] = append(history[key], store.ResourceRecord{
+				TenantID:      tenantID,
+				ResType:       resType,
+				ResID:         resID,
+				ResVersion:    resVersion,
+				LastUpdated:   lu,
+				ResourceProto: append([]byte(nil), protoBytes...),
+				IsDeleted:     isDelInt != 0,
+			})
+		}
+		if err := histRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_resource_history: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 
-	strRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_value FROM spidx_string`)
-	if err != nil {
-		return fmt.Errorf("sqlite load spidx_string: %w", err)
-	}
-	for strRows.Next() {
-		var tenantID, resType, resID, spName, spValue string
-		if err := strRows.Scan(&tenantID, &resType, &resID, &spName, &spValue); err != nil {
-			_ = strRows.Close()
-			return fmt.Errorf("sqlite scan spidx_string: %w", err)
+	if err := func() error {
+		strRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_value FROM spidx_string`)
+		if err != nil {
+			return fmt.Errorf("sqlite load spidx_string: %w", err)
 		}
-		key := resKey(tenantID, resType, resID)
-		if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
-			e.indexes.Strings = append(e.indexes.Strings, store.SpidxString{SpName: spName, SpValue: spValue})
+		defer strRows.Close()
+		for strRows.Next() {
+			var tenantID, resType, resID, spName, spValue string
+			if err := strRows.Scan(&tenantID, &resType, &resID, &spName, &spValue); err != nil {
+				return fmt.Errorf("sqlite scan spidx_string: %w", err)
+			}
+			key := resKey(tenantID, resType, resID)
+			if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
+				e.indexes.Strings = append(e.indexes.Strings, store.SpidxString{SpName: spName, SpValue: spValue})
+			}
 		}
+		if err := strRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate spidx_string: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	_ = strRows.Close()
 
-	tokRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_system, sp_value FROM spidx_token`)
-	if err != nil {
-		return fmt.Errorf("sqlite load spidx_token: %w", err)
-	}
-	for tokRows.Next() {
-		var tenantID, resType, resID, spName, spSystem, spValue string
-		if err := tokRows.Scan(&tenantID, &resType, &resID, &spName, &spSystem, &spValue); err != nil {
-			_ = tokRows.Close()
-			return fmt.Errorf("sqlite scan spidx_token: %w", err)
+	if err := func() error {
+		tokRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_system, sp_value FROM spidx_token`)
+		if err != nil {
+			return fmt.Errorf("sqlite load spidx_token: %w", err)
 		}
-		key := resKey(tenantID, resType, resID)
-		if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
-			e.indexes.Tokens = append(e.indexes.Tokens, store.SpidxToken{SpName: spName, SpSystem: spSystem, SpValue: spValue})
+		defer tokRows.Close()
+		for tokRows.Next() {
+			var tenantID, resType, resID, spName, spSystem, spValue string
+			if err := tokRows.Scan(&tenantID, &resType, &resID, &spName, &spSystem, &spValue); err != nil {
+				return fmt.Errorf("sqlite scan spidx_token: %w", err)
+			}
+			key := resKey(tenantID, resType, resID)
+			if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
+				e.indexes.Tokens = append(e.indexes.Tokens, store.SpidxToken{SpName: spName, SpSystem: spSystem, SpValue: spValue})
+			}
 		}
+		if err := tokRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate spidx_token: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	_ = tokRows.Close()
 
-	dateRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_low, sp_high FROM spidx_date`)
-	if err != nil {
-		return fmt.Errorf("sqlite load spidx_date: %w", err)
-	}
-	for dateRows.Next() {
-		var tenantID, resType, resID, spName, spLowStr, spHighStr string
-		if err := dateRows.Scan(&tenantID, &resType, &resID, &spName, &spLowStr, &spHighStr); err != nil {
-			_ = dateRows.Close()
-			return fmt.Errorf("sqlite scan spidx_date: %w", err)
+	if err := func() error {
+		dateRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_low, sp_high FROM spidx_date`)
+		if err != nil {
+			return fmt.Errorf("sqlite load spidx_date: %w", err)
 		}
-		low, _ := time.Parse(time.RFC3339Nano, spLowStr)
-		high, _ := time.Parse(time.RFC3339Nano, spHighStr)
-		key := resKey(tenantID, resType, resID)
-		if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
-			e.indexes.Dates = append(e.indexes.Dates, store.SpidxDate{SpName: spName, SpLow: low, SpHigh: high})
+		defer dateRows.Close()
+		for dateRows.Next() {
+			var tenantID, resType, resID, spName, spLowStr, spHighStr string
+			if err := dateRows.Scan(&tenantID, &resType, &resID, &spName, &spLowStr, &spHighStr); err != nil {
+				return fmt.Errorf("sqlite scan spidx_date: %w", err)
+			}
+			low, _ := time.Parse(time.RFC3339Nano, spLowStr)
+			high, _ := time.Parse(time.RFC3339Nano, spHighStr)
+			key := resKey(tenantID, resType, resID)
+			if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
+				e.indexes.Dates = append(e.indexes.Dates, store.SpidxDate{SpName: spName, SpLow: low, SpHigh: high})
+			}
 		}
+		if err := dateRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate spidx_date: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	_ = dateRows.Close()
 
-	refRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, target_type, target_id FROM spidx_reference`)
-	if err != nil {
-		return fmt.Errorf("sqlite load spidx_reference: %w", err)
-	}
-	for refRows.Next() {
-		var tenantID, resType, resID, spName, targetType, targetID string
-		if err := refRows.Scan(&tenantID, &resType, &resID, &spName, &targetType, &targetID); err != nil {
-			_ = refRows.Close()
-			return fmt.Errorf("sqlite scan spidx_reference: %w", err)
+	if err := func() error {
+		refRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, target_type, target_id FROM spidx_reference`)
+		if err != nil {
+			return fmt.Errorf("sqlite load spidx_reference: %w", err)
 		}
-		key := resKey(tenantID, resType, resID)
-		if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
-			e.indexes.References = append(e.indexes.References, store.SpidxReference{SpName: spName, TargetType: targetType, TargetID: targetID})
+		defer refRows.Close()
+		for refRows.Next() {
+			var tenantID, resType, resID, spName, targetType, targetID string
+			if err := refRows.Scan(&tenantID, &resType, &resID, &spName, &targetType, &targetID); err != nil {
+				return fmt.Errorf("sqlite scan spidx_reference: %w", err)
+			}
+			key := resKey(tenantID, resType, resID)
+			if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
+				e.indexes.References = append(e.indexes.References, store.SpidxReference{SpName: spName, TargetType: targetType, TargetID: targetID})
+			}
 		}
+		if err := refRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate spidx_reference: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	_ = refRows.Close()
 
-	qtyRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_system, sp_code, sp_value FROM spidx_quantity`)
-	if err != nil {
-		return fmt.Errorf("sqlite load spidx_quantity: %w", err)
-	}
-	for qtyRows.Next() {
-		var tenantID, resType, resID, spName, spSystem, spCode string
-		var spValue float64
-		if err := qtyRows.Scan(&tenantID, &resType, &resID, &spName, &spSystem, &spCode, &spValue); err != nil {
-			_ = qtyRows.Close()
-			return fmt.Errorf("sqlite scan spidx_quantity: %w", err)
+	if err := func() error {
+		qtyRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_system, sp_code, sp_value FROM spidx_quantity`)
+		if err != nil {
+			return fmt.Errorf("sqlite load spidx_quantity: %w", err)
 		}
-		key := resKey(tenantID, resType, resID)
-		if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
-			e.indexes.Quantities = append(e.indexes.Quantities, store.SpidxQuantity{SpName: spName, SpSystem: spSystem, SpCode: spCode, SpValue: spValue})
+		defer qtyRows.Close()
+		for qtyRows.Next() {
+			var tenantID, resType, resID, spName, spSystem, spCode string
+			var spValue float64
+			if err := qtyRows.Scan(&tenantID, &resType, &resID, &spName, &spSystem, &spCode, &spValue); err != nil {
+				return fmt.Errorf("sqlite scan spidx_quantity: %w", err)
+			}
+			key := resKey(tenantID, resType, resID)
+			if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
+				e.indexes.Quantities = append(e.indexes.Quantities, store.SpidxQuantity{SpName: spName, SpSystem: spSystem, SpCode: spCode, SpValue: spValue})
+			}
 		}
+		if err := qtyRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate spidx_quantity: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	_ = qtyRows.Close()
 
-	uriRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_value FROM spidx_uri`)
-	if err != nil {
-		return fmt.Errorf("sqlite load spidx_uri: %w", err)
-	}
-	for uriRows.Next() {
-		var tenantID, resType, resID, spName, spValue string
-		if err := uriRows.Scan(&tenantID, &resType, &resID, &spName, &spValue); err != nil {
-			_ = uriRows.Close()
-			return fmt.Errorf("sqlite scan spidx_uri: %w", err)
+	if err := func() error {
+		uriRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, res_type, res_id, sp_name, sp_value FROM spidx_uri`)
+		if err != nil {
+			return fmt.Errorf("sqlite load spidx_uri: %w", err)
 		}
-		key := resKey(tenantID, resType, resID)
-		if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
-			e.indexes.URIs = append(e.indexes.URIs, store.SpidxURI{SpName: spName, SpValue: spValue})
+		defer uriRows.Close()
+		for uriRows.Next() {
+			var tenantID, resType, resID, spName, spValue string
+			if err := uriRows.Scan(&tenantID, &resType, &resID, &spName, &spValue); err != nil {
+				return fmt.Errorf("sqlite scan spidx_uri: %w", err)
+			}
+			key := resKey(tenantID, resType, resID)
+			if e, ok := resources[key]; ok && !e.isDeleted && e.indexes != nil {
+				e.indexes.URIs = append(e.indexes.URIs, store.SpidxURI{SpName: spName, SpValue: spValue})
+			}
 		}
+		if err := uriRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate spidx_uri: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	_ = uriRows.Close()
 
 	for k, e := range resources {
 		if !e.isDeleted {
@@ -3226,46 +3276,58 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		audits = loadedAudits
 	}
 
-	jobRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, job_id, COALESCE(patient_id, ''), COALESCE(status, 'complete'), COALESCE(err_msg, ''), COALESCE(output_format, ''), COALESCE(cancel_requested, 0), COALESCE(request_url, ''), created_at, COALESCE(types_order, ''), COALESCE(counts, ''), COALESCE(files_b64, ''), combined FROM fhir_export_job`)
-	if err != nil {
-		return fmt.Errorf("sqlite load fhir_export_job: %w", err)
-	}
-	for jobRows.Next() {
-		var job store.ExportJobRecord
-		var createdStr, typesRaw, countsRaw, filesRaw string
-		var cancelInt int
-		if err := jobRows.Scan(
-			&job.TenantID, &job.ID, &job.PatientID, &job.Status, &job.Err, &job.OutputFormat,
-			&cancelInt, &job.RequestURL, &createdStr, &typesRaw, &countsRaw, &filesRaw, &job.Combined,
-		); err != nil {
-			_ = jobRows.Close()
-			return fmt.Errorf("sqlite scan fhir_export_job: %w", err)
+	if err := func() error {
+		jobRows, err := s.db.QueryContext(ctx, `SELECT tenant_id, job_id, COALESCE(patient_id, ''), COALESCE(status, 'complete'), COALESCE(err_msg, ''), COALESCE(output_format, ''), COALESCE(cancel_requested, 0), COALESCE(request_url, ''), created_at, COALESCE(types_order, ''), COALESCE(counts, ''), COALESCE(files_b64, ''), combined FROM fhir_export_job`)
+		if err != nil {
+			return fmt.Errorf("sqlite load fhir_export_job: %w", err)
 		}
-		job.CancelRequested = cancelInt != 0
-		job.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
-		if typesRaw != "" {
-			_ = json.Unmarshal([]byte(typesRaw), &job.TypesOrder)
-		}
-		if countsRaw != "" {
-			_ = json.Unmarshal([]byte(countsRaw), &job.Counts)
-		}
-		if filesRaw != "" {
-			var enc map[string]string
-			if json.Unmarshal([]byte(filesRaw), &enc) == nil {
-				job.Files = make(map[string][]byte, len(enc))
-				for k, b64 := range enc {
-					if dec, dErr := base64.StdEncoding.DecodeString(b64); dErr == nil {
-						job.Files[k] = dec
+		defer jobRows.Close()
+		for jobRows.Next() {
+			var job store.ExportJobRecord
+			var createdStr, typesRaw, countsRaw, filesRaw string
+			var cancelInt int
+			if err := jobRows.Scan(
+				&job.TenantID, &job.ID, &job.PatientID, &job.Status, &job.Err, &job.OutputFormat,
+				&cancelInt, &job.RequestURL, &createdStr, &typesRaw, &countsRaw, &filesRaw, &job.Combined,
+			); err != nil {
+				return fmt.Errorf("sqlite scan fhir_export_job: %w", err)
+			}
+			job.CancelRequested = cancelInt != 0
+			job.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
+			if typesRaw != "" {
+				_ = json.Unmarshal([]byte(typesRaw), &job.TypesOrder)
+			}
+			if countsRaw != "" {
+				_ = json.Unmarshal([]byte(countsRaw), &job.Counts)
+			}
+			if filesRaw != "" {
+				var enc map[string]string
+				if json.Unmarshal([]byte(filesRaw), &enc) == nil {
+					job.Files = make(map[string][]byte, len(enc))
+					for k, b64 := range enc {
+						if dec, dErr := base64.StdEncoding.DecodeString(b64); dErr == nil {
+							job.Files[k] = dec
+						}
 					}
 				}
 			}
+			exportJobs[job.TenantID+"|"+job.ID] = job
 		}
-		exportJobs[job.TenantID+"|"+job.ID] = job
+		if err := jobRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_export_job: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
-	_ = jobRows.Close()
 
 	clusterSecrets := make(map[string][]byte)
-	if secRows, sErr := s.db.QueryContext(ctx, `SELECT secret_key, secret_bytes FROM fhir_cluster_secret`); sErr == nil {
+	if err := func() error {
+		secRows, sErr := s.db.QueryContext(ctx, `SELECT secret_key, secret_bytes FROM fhir_cluster_secret`)
+		if sErr != nil {
+			return nil
+		}
+		defer secRows.Close()
 		for secRows.Next() {
 			var k string
 			var b []byte
@@ -3273,11 +3335,21 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 				clusterSecrets[k] = append([]byte(nil), b...)
 			}
 		}
-		_ = secRows.Close()
+		if err := secRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_cluster_secret: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 
 	clusterStates := make(map[string]store.ClusterStateRecord)
-	if stRows, stErr := s.db.QueryContext(ctx, `SELECT namespace, state_key, tenant_id, secondary_key, value_blob, version, COALESCE(expires_at, ''), updated_at FROM fhir_cluster_state`); stErr == nil {
+	if err := func() error {
+		stRows, stErr := s.db.QueryContext(ctx, `SELECT namespace, state_key, tenant_id, secondary_key, value_blob, version, COALESCE(expires_at, ''), updated_at FROM fhir_cluster_state`)
+		if stErr != nil {
+			return nil
+		}
+		defer stRows.Close()
 		for stRows.Next() {
 			var rec store.ClusterStateRecord
 			var expStr, updStr string
@@ -3291,11 +3363,21 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 				clusterStates[clusterStateMapKey(rec.Namespace, rec.Key)] = rec
 			}
 		}
-		_ = stRows.Close()
+		if err := stRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_cluster_state: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 
 	authCodes := make(map[string]store.OAuthAuthCodeRecord)
-	if acRows, acErr := s.db.QueryContext(ctx, `SELECT code_hash, client_id, redirect_uri, scope, code_challenge, code_challenge_method, patient_id, encounter_id, tenant_id, nonce, fhir_user, extra_claims_text, expires_at FROM fhir_oauth_auth_code`); acErr == nil {
+	if err := func() error {
+		acRows, acErr := s.db.QueryContext(ctx, `SELECT code_hash, client_id, redirect_uri, scope, code_challenge, code_challenge_method, patient_id, encounter_id, tenant_id, nonce, fhir_user, extra_claims_text, expires_at FROM fhir_oauth_auth_code`)
+		if acErr != nil {
+			return nil
+		}
+		defer acRows.Close()
 		for acRows.Next() {
 			var h, expStr string
 			var rec store.OAuthAuthCodeRecord
@@ -3307,11 +3389,21 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 				authCodes[h] = rec
 			}
 		}
-		_ = acRows.Close()
+		if err := acRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_oauth_auth_code: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 
 	refreshTokens := make(map[string]store.OAuthRefreshTokenRecord)
-	if rtRows, rtErr := s.db.QueryContext(ctx, `SELECT token_hash, subject, grant_id, client_id, tenant_id, patient_id, encounter_id, scope, nonce, fhir_user, extra_claims_text, expires_at FROM fhir_oauth_refresh_token`); rtErr == nil {
+	if err := func() error {
+		rtRows, rtErr := s.db.QueryContext(ctx, `SELECT token_hash, subject, grant_id, client_id, tenant_id, patient_id, encounter_id, scope, nonce, fhir_user, extra_claims_text, expires_at FROM fhir_oauth_refresh_token`)
+		if rtErr != nil {
+			return nil
+		}
+		defer rtRows.Close()
 		for rtRows.Next() {
 			var h, expStr string
 			var rec store.OAuthRefreshTokenRecord
@@ -3323,11 +3415,21 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 				refreshTokens[h] = rec
 			}
 		}
-		_ = rtRows.Close()
+		if err := rtRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_oauth_refresh_token: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 
 	revokedTokens := make(map[string]time.Time)
-	if rvRows, rvErr := s.db.QueryContext(ctx, `SELECT token_hash, expires_at FROM fhir_oauth_revoked_token`); rvErr == nil {
+	if err := func() error {
+		rvRows, rvErr := s.db.QueryContext(ctx, `SELECT token_hash, expires_at FROM fhir_oauth_revoked_token`)
+		if rvErr != nil {
+			return nil
+		}
+		defer rvRows.Close()
 		for rvRows.Next() {
 			var h, expStr string
 			if rvRows.Scan(&h, &expStr) == nil {
@@ -3336,7 +3438,12 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 				}
 			}
 		}
-		_ = rvRows.Close()
+		if err := rvRows.Err(); err != nil {
+			return fmt.Errorf("sqlite iterate fhir_oauth_revoked_token: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 
 	var loadedEpoch int64

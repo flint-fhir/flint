@@ -177,23 +177,26 @@ func (s *Store) ReassignPatientRecords(
 				`SELECT %s FROM %s WHERE tenant_id = ? AND patient_id = ? AND is_deleted = FALSE AND origin_source_record_id IN (%s)`,
 				selectCols, tblRef, strings.Join(ph, ", "),
 			)
-			rows, err := s.queryDorisSQL(ctx, q, args...)
-			if err != nil {
-				return totalSQLMoved, fmt.Errorf("doris unmerge select %s: %w", tblName, err)
-			}
-			for rows.Next() {
-				r, _ := newPatientGroupRow(tblName)
-				if err := r.ScanRow(rows); err != nil {
-					_ = rows.Close()
-					return totalSQLMoved, fmt.Errorf("doris unmerge scan %s: %w", tblName, err)
+			if err := func() error {
+				rows, err := s.queryDorisSQL(ctx, q, args...)
+				if err != nil {
+					return fmt.Errorf("doris unmerge select %s: %w", tblName, err)
 				}
-				fetched = append(fetched, r.Values())
+				defer rows.Close()
+				for rows.Next() {
+					r, _ := newPatientGroupRow(tblName)
+					if err := r.ScanRow(rows); err != nil {
+						return fmt.Errorf("doris unmerge scan %s: %w", tblName, err)
+					}
+					fetched = append(fetched, r.Values())
+				}
+				if err := rows.Err(); err != nil {
+					return fmt.Errorf("doris unmerge iterate %s: %w", tblName, err)
+				}
+				return nil
+			}(); err != nil {
+				return totalSQLMoved, err
 			}
-			if err := rows.Err(); err != nil {
-				_ = rows.Close()
-				return totalSQLMoved, fmt.Errorf("doris unmerge iterate %s: %w", tblName, err)
-			}
-			_ = rows.Close()
 		}
 
 		if len(fetched) == 0 {

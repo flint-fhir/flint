@@ -949,29 +949,29 @@ func (s *Store) Reindex(ctx context.Context, params ReindexParams) (*ReindexResu
 			where += fmt.Sprintf(" AND res_id = $%d", len(args))
 		}
 
-		rows, err := tx.QueryContext(ctx, "SELECT res_type, res_id, resource_proto FROM fhir_resource "+where+" ORDER BY res_type, res_id", args...)
-		if err != nil {
-			return fmt.Errorf("query resources for reindex: %w", err)
-		}
 		type item struct {
 			resType string
 			resID   string
 			proto   []byte
 		}
 		var items []item
-		for rows.Next() {
-			var it item
-			if err := rows.Scan(&it.resType, &it.resID, &it.proto); err != nil {
-				rows.Close()
-				return fmt.Errorf("scan resource for reindex: %w", err)
+		if err := func() error {
+			rows, err := tx.QueryContext(ctx, "SELECT res_type, res_id, resource_proto FROM fhir_resource "+where+" ORDER BY res_type, res_id", args...)
+			if err != nil {
+				return fmt.Errorf("query resources for reindex: %w", err)
 			}
-			items = append(items, it)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var it item
+				if err := rows.Scan(&it.resType, &it.resID, &it.proto); err != nil {
+					return fmt.Errorf("scan resource for reindex: %w", err)
+				}
+				items = append(items, it)
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		rows.Close()
 
 		for _, it := range items {
 			extractor := params.Extractors[it.resType]

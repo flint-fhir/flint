@@ -14,6 +14,8 @@ linters:
     - errorlint
     - govet
     - ineffassign
+    - rowserrcheck
+    - sqlclosecheck
     - staticcheck
     - unconvert
     - unused

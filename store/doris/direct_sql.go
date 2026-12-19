@@ -267,22 +267,22 @@ func (s *Store) listHistoryWithParamsSQL(ctx context.Context, params store.Histo
 	whereClause := strings.Join(conds, " AND ")
 
 	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE %s`, histTbl, whereClause)
-	countRows, err := s.queryDorisSQL(ctx, countQuery, args...)
-	if err != nil {
-		return nil, 0, err
-	}
 	var total int
-	if countRows.Next() {
-		if err := countRows.Scan(&total); err != nil {
-			_ = countRows.Close()
-			return nil, 0, err
+	if err := func() error {
+		countRows, err := s.queryDorisSQL(ctx, countQuery, args...)
+		if err != nil {
+			return err
 		}
-	}
-	if err := countRows.Err(); err != nil {
-		_ = countRows.Close()
+		defer countRows.Close()
+		if countRows.Next() {
+			if err := countRows.Scan(&total); err != nil {
+				return err
+			}
+		}
+		return countRows.Err()
+	}(); err != nil {
 		return nil, 0, err
 	}
-	_ = countRows.Close()
 
 	if offset >= total || total == 0 {
 		return []store.ResourceRecord{}, total, nil
@@ -2485,22 +2485,22 @@ func (s *Store) evaluateCohortCountsSQL(ctx context.Context, tenantID string, re
 		}
 		if tgt.isCore {
 			q := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE tenant_id = ? AND is_deleted = FALSE`, tblRef)
-			rows, err := s.queryDorisSQL(ctx, q, tenantID)
-			if err != nil {
-				return nil, err
-			}
 			var cnt int
-			if rows.Next() {
-				if err := rows.Scan(&cnt); err != nil {
-					_ = rows.Close()
-					return nil, err
+			if err := func() error {
+				rows, err := s.queryDorisSQL(ctx, q, tenantID)
+				if err != nil {
+					return err
 				}
-			}
-			if err := rows.Err(); err != nil {
-				_ = rows.Close()
+				defer rows.Close()
+				if rows.Next() {
+					if err := rows.Scan(&cnt); err != nil {
+						return err
+					}
+				}
+				return rows.Err()
+			}(); err != nil {
 				return nil, err
 			}
-			_ = rows.Close()
 			if cnt > 0 {
 				counts[tgt.resType] = cnt
 			}
@@ -2518,26 +2518,26 @@ func (s *Store) evaluateCohortCountsSQL(ctx context.Context, tenantID string, re
 			conds = append(conds, "res_type IN ("+strings.Join(ph, ", ")+")")
 		}
 		q := fmt.Sprintf(`SELECT res_type, COUNT(*) FROM %s WHERE %s GROUP BY res_type`, tblRef, strings.Join(conds, " AND "))
-		rows, err := s.queryDorisSQL(ctx, q, args...)
-		if err != nil {
+		if err := func() error {
+			rows, err := s.queryDorisSQL(ctx, q, args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var rt string
+				var cnt int
+				if err := rows.Scan(&rt, &cnt); err != nil {
+					return err
+				}
+				if cnt > 0 {
+					counts[rt] = cnt
+				}
+			}
+			return rows.Err()
+		}(); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var rt string
-			var cnt int
-			if err := rows.Scan(&rt, &cnt); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			if cnt > 0 {
-				counts[rt] = cnt
-			}
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		_ = rows.Close()
 	}
 	return counts, nil
 }
@@ -2706,15 +2706,20 @@ func (s *Store) expungeResourcesSQL(ctx context.Context, params store.ExpungePar
 	expunged := 0
 	for _, st := range allStubs {
 		histCountQ := fmt.Sprintf(`SELECT COUNT(*), COALESCE(MAX(res_version), 0) FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl)
-		cRows, err := s.queryDorisSQL(ctx, histCountQ, params.TenantID, st.resType, st.resID)
-		if err != nil {
+		var hCount, maxVer int
+		if err := func() error {
+			cRows, err := s.queryDorisSQL(ctx, histCountQ, params.TenantID, st.resType, st.resID)
+			if err != nil {
+				return err
+			}
+			defer cRows.Close()
+			if cRows.Next() {
+				_ = cRows.Scan(&hCount, &maxVer)
+			}
+			return cRows.Err()
+		}(); err != nil {
 			return expunged, err
 		}
-		var hCount, maxVer int
-		if cRows.Next() {
-			_ = cRows.Scan(&hCount, &maxVer)
-		}
-		_ = cRows.Close()
 
 		if params.ExpungeEverything || (params.ExpungeDeletedResources && st.isDeleted) {
 			expunged += 1 + hCount
@@ -2903,18 +2908,22 @@ func (s *Store) queryAuditEventsSQL(ctx context.Context, params store.AuditQuery
 	}
 	whereClause := strings.Join(conds, " AND ")
 
-	cRows, err := s.queryDorisSQL(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE %s`, auditTbl, whereClause), args...)
-	if err != nil {
+	var total int
+	if err := func() error {
+		cRows, err := s.queryDorisSQL(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE %s`, auditTbl, whereClause), args...)
+		if err != nil {
+			return err
+		}
+		defer cRows.Close()
+		if cRows.Next() {
+			if err := cRows.Scan(&total); err != nil {
+				return err
+			}
+		}
+		return cRows.Err()
+	}(); err != nil {
 		return nil, 0, err
 	}
-	var total int
-	if cRows.Next() {
-		if err := cRows.Scan(&total); err != nil {
-			_ = cRows.Close()
-			return nil, 0, err
-		}
-	}
-	_ = cRows.Close()
 
 	count := params.Count
 	if count <= 0 {
@@ -3029,12 +3038,17 @@ func (s *Store) deleteExportJobSQL(ctx context.Context, tenantID, jobID string) 
 		return false, err
 	}
 	existed := false
-	rows, err := s.queryDorisSQL(ctx, fmt.Sprintf(`SELECT 1 FROM %s WHERE tenant_id = ? AND job_id = ? LIMIT 1`, jobTbl), tenantID, jobID)
-	if err != nil {
+	if err := func() error {
+		rows, err := s.queryDorisSQL(ctx, fmt.Sprintf(`SELECT 1 FROM %s WHERE tenant_id = ? AND job_id = ? LIMIT 1`, jobTbl), tenantID, jobID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		existed = rows.Next()
+		return rows.Err()
+	}(); err != nil {
 		return false, err
 	}
-	existed = rows.Next()
-	_ = rows.Close()
 	if err := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND job_id = ?`, jobTbl), tenantID, jobID); err != nil {
 		return false, err
 	}
