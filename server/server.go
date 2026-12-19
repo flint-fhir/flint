@@ -143,7 +143,6 @@ type Server struct {
 	securityMu                 sync.RWMutex
 	compiledPolicy             compiledSecurityPolicy
 	rateLimiter                *tenantRateLimiter
-	idemLocks                  [256]sync.Mutex
 	idemMem                    idemMemCache
 	bgMu                       sync.Mutex
 	bgCtx                      context.Context

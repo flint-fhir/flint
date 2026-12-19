@@ -17,15 +17,18 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -43,6 +46,12 @@ import (
 	"github.com/flint-fhir/flint/store/doris"
 	"github.com/flint-fhir/flint/store/postgres"
 	"github.com/flint-fhir/flint/store/sqlite"
+)
+
+const (
+	defaultHTTPReadHeaderTimeout = 15 * time.Second
+	defaultHTTPIdleTimeout       = 120 * time.Second
+	defaultShutdownTimeout       = 15 * time.Second
 )
 
 var (
@@ -102,7 +111,10 @@ type cliOptions struct {
 
 func main() {
 	logger := slog.New(telemetry.WrapSlogHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	err := run(
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	err := runWithContext(
+		ctx,
 		os.Args[1:],
 		os.Getenv,
 		os.Stdout,
@@ -702,6 +714,57 @@ func parseOptionalDuration(raw, name string) (time.Duration, error) {
 	return v, nil
 }
 
+func parseShutdownTimeout(getenv func(string) string) (time.Duration, error) {
+	d, err := parseOptionalDuration(getenv("FLINT_SHUTDOWN_TIMEOUT"), "FLINT_SHUTDOWN_TIMEOUT")
+	if err != nil {
+		return 0, err
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("invalid FLINT_SHUTDOWN_TIMEOUT %v: must be >= 0", d)
+	}
+	if d == 0 {
+		return defaultShutdownTimeout, nil
+	}
+	return d, nil
+}
+
+func parsePostgresPoolConfig(getenv func(string) string) (postgres.PoolConfig, error) {
+	maxOpen, err := parseOptionalInt(getenv("FLINT_PG_MAX_OPEN_CONNS"), "FLINT_PG_MAX_OPEN_CONNS")
+	if err != nil {
+		return postgres.PoolConfig{}, err
+	}
+	if maxOpen < 0 {
+		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_OPEN_CONNS %d: must be >= 0", maxOpen)
+	}
+	maxIdle, err := parseOptionalInt(getenv("FLINT_PG_MAX_IDLE_CONNS"), "FLINT_PG_MAX_IDLE_CONNS")
+	if err != nil {
+		return postgres.PoolConfig{}, err
+	}
+	if maxIdle < 0 {
+		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_IDLE_CONNS %d: must be >= 0", maxIdle)
+	}
+	maxLifetime, err := parseOptionalDuration(getenv("FLINT_PG_CONN_MAX_LIFETIME"), "FLINT_PG_CONN_MAX_LIFETIME")
+	if err != nil {
+		return postgres.PoolConfig{}, err
+	}
+	if maxLifetime < 0 {
+		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_LIFETIME %v: must be >= 0", maxLifetime)
+	}
+	maxIdleTime, err := parseOptionalDuration(getenv("FLINT_PG_CONN_MAX_IDLE_TIME"), "FLINT_PG_CONN_MAX_IDLE_TIME")
+	if err != nil {
+		return postgres.PoolConfig{}, err
+	}
+	if maxIdleTime < 0 {
+		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_IDLE_TIME %v: must be >= 0", maxIdleTime)
+	}
+	return postgres.PoolConfig{
+		MaxOpenConns:    maxOpen,
+		MaxIdleConns:    maxIdle,
+		ConnMaxLifetime: maxLifetime,
+		ConnMaxIdleTime: maxIdleTime,
+	}, nil
+}
+
 func openDorisStore(getenv func(string) string, openDB func(driverName, dsn string) (*sql.DB, error)) (*doris.Store, func(), error) {
 	groupCommit, err := doris.ParseGroupCommitMode(getenv("FLINT_DORIS_GROUP_COMMIT"))
 	if err != nil {
@@ -926,11 +989,17 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 	}
 
 	if lockPGDSN := strings.TrimSpace(getenv("FLINT_DORIS_LOCK_POSTGRES_DSN")); lockPGDSN != "" {
+		pgPoolCfg, err := parsePostgresPoolConfig(getenv)
+		if err != nil {
+			closeDBs()
+			return nil, nil, err
+		}
 		lockDB, err = openDB("postgres", lockPGDSN)
 		if err != nil {
 			closeDBs()
 			return nil, nil, fmt.Errorf("open doris lock postgres db: %w", err)
 		}
+		postgres.ConfigurePool(lockDB, pgPoolCfg)
 		if err := lockDB.Ping(); err != nil {
 			closeDBs()
 			return nil, nil, fmt.Errorf("ping doris lock postgres db: %w", err)
@@ -1007,6 +1076,21 @@ func run(
 	openDB func(driverName, dsn string) (*sql.DB, error),
 	serve func(addr string, handler http.Handler) error,
 ) error {
+	return runWithContext(context.Background(), args, getenv, out, logger, openDB, serve)
+}
+
+func runWithContext(
+	ctx context.Context,
+	args []string,
+	getenv func(string) string,
+	out io.Writer,
+	logger *slog.Logger,
+	openDB func(driverName, dsn string) (*sql.DB, error),
+	serve func(addr string, handler http.Handler) error,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cliOpts, err := parseCLIOptions(args, out)
 	if err != nil {
 		return err
@@ -1088,11 +1172,17 @@ func run(
 			dsn = "postgres://flint:flint@localhost:5432/flint?sslmode=disable"
 		}
 
+		pgPoolCfg, err := parsePostgresPoolConfig(getenv)
+		if err != nil {
+			return err
+		}
+
 		db, err := openDB("postgres", dsn)
 		if err != nil {
 			return fmt.Errorf("open db: %w", err)
 		}
 		defer db.Close()
+		postgres.ConfigurePool(db, pgPoolCfg)
 
 		if err := db.Ping(); err != nil {
 			return fmt.Errorf("ping db: %w", err)
@@ -1214,21 +1304,39 @@ func run(
 		defer func() { _ = mllpSrv.Close() }()
 	}
 
+	shutdownTimeout, err := parseShutdownTimeout(getenv)
+	if err != nil {
+		return err
+	}
+
 	addr := getenv("FLINT_ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
 
+	isDefaultServe := serve == nil || reflect.ValueOf(serve).Pointer() == reflect.ValueOf(http.ListenAndServe).Pointer()
 	if tlsCertFile != "" {
 		logger.Info("starting flint with TLS", "addr", addr, "min_version", "1.2")
-		if serve == nil || reflect.ValueOf(serve).Pointer() == reflect.ValueOf(http.ListenAndServe).Pointer() {
-			if err := serveTLSFunc(addr, tlsCertFile, tlsKeyFile, srv.Handler()); err != nil {
+		if isDefaultServe {
+			if reflect.ValueOf(serveTLSFunc).Pointer() != reflect.ValueOf(listenAndServeTLS).Pointer() {
+				if err := serveTLSFunc(addr, tlsCertFile, tlsKeyFile, srv.Handler()); err != nil {
+					return fmt.Errorf("tls server: %w", err)
+				}
+				return nil
+			}
+			if err := serveHTTPWithGracefulShutdown(ctx, newTLSServer(addr, srv.Handler()), tlsCertFile, tlsKeyFile, shutdownTimeout, logger); err != nil {
 				return fmt.Errorf("tls server: %w", err)
 			}
 			return nil
 		}
 	} else {
 		logger.Info("starting flint", "addr", addr)
+		if isDefaultServe {
+			if err := serveHTTPWithGracefulShutdown(ctx, newHTTPServer(addr, srv.Handler()), "", "", shutdownTimeout, logger); err != nil {
+				return fmt.Errorf("server: %w", err)
+			}
+			return nil
+		}
 	}
 	if err := serve(addr, srv.Handler()); err != nil {
 		return fmt.Errorf("server: %w", err)
@@ -1251,15 +1359,59 @@ func resolveTLSConfig(cliOpts cliOptions, getenv func(string) string) (string, s
 	return certFile, keyFile, nil
 }
 
-func newTLSServer(addr string, handler http.Handler) *http.Server {
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
-		ReadHeaderTimeout: 15 * time.Second,
-		TLSConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-		},
+		ReadHeaderTimeout: defaultHTTPReadHeaderTimeout,
+		IdleTimeout:       defaultHTTPIdleTimeout,
 	}
+}
+
+func newTLSServer(addr string, handler http.Handler) *http.Server {
+	srv := newHTTPServer(addr, handler)
+	srv.TLSConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+	return srv
+}
+
+func serveWithGracefulShutdown(ctx context.Context, httpSrv *http.Server, serveFn func() error, shutdownTimeout time.Duration, logger *slog.Logger) error {
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = defaultShutdownTimeout
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- serveFn()
+	}()
+	select {
+	case err := <-errCh:
+		if err == nil || errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		if logger != nil {
+			logger.Info("received shutdown signal, draining in-flight HTTP requests", "timeout", shutdownTimeout.String())
+		}
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		shutErr := httpSrv.Shutdown(shutCtx)
+		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && shutErr == nil {
+			return serveErr
+		}
+		return shutErr
+	}
+}
+
+func serveHTTPWithGracefulShutdown(ctx context.Context, httpSrv *http.Server, tlsCertFile, tlsKeyFile string, shutdownTimeout time.Duration, logger *slog.Logger) error {
+	serveFn := httpSrv.ListenAndServe
+	if tlsCertFile != "" {
+		serveFn = func() error {
+			return httpSrv.ListenAndServeTLS(tlsCertFile, tlsKeyFile)
+		}
+	}
+	return serveWithGracefulShutdown(ctx, httpSrv, serveFn, shutdownTimeout, logger)
 }
 
 func listenAndServeTLS(addr, certFile, keyFile string, handler http.Handler) error {

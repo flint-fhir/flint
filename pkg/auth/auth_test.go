@@ -741,3 +741,45 @@ func TestMockTokenValidator_ExportAndLoadKeysPEM(t *testing.T) {
 	require.Error(t, nodeB.LoadKeysPEM(nil, rsaPEM))   // RSA key in EC slot
 	require.Error(t, nodeB.LoadKeysPEM(nil, ec384PEM)) // non-P256 curve rejected
 }
+
+func TestParseScopesAndConstraints_FailClosed(t *testing.T) {
+	invalidScopes := []string{
+		"patient/Observation.rs?",
+		"patient/Observation.rs?category=%ZZ",
+		"patient/Observation.rs?category=",
+		"patient/Observation.rs?category=%20",
+		"patient/Observation.rs?=vital-signs",
+		"patient/Observation.rxyz",
+		"patient/Observation.x",
+		"patient/Observation.",
+		"patient/.rs",
+	}
+	for _, raw := range invalidScopes {
+		s, ok := auth.ParseSingleScope(raw)
+		assert.False(t, ok, "expected ParseSingleScope(%q) to fail closed", raw)
+		assert.Nil(t, s, "expected nil scope for %q", raw)
+		assert.Empty(t, auth.ParseScopes(raw), "expected ParseScopes(%q) to reject invalid scope", raw)
+	}
+
+	// Defense-in-depth: directly constructed SmartScope with malformed query suffix fails closed.
+	malformed := &authv1.SmartScope{
+		Raw:          "patient/Observation.rs?category=%ZZ",
+		Context:      authv1.ScopeContext_SCOPE_CONTEXT_PATIENT,
+		ResourceType: "Observation",
+		Actions:      []authv1.Action{auth.ActionRead, auth.ActionSearch},
+	}
+	assert.False(t, auth.ScopeMatches(malformed, "Observation", auth.ActionRead))
+	assert.False(t, auth.Allows(&authv1.SecurityContext{Scopes: []*authv1.SmartScope{malformed}}, "Observation", auth.ActionRead))
+
+	valid := &authv1.SmartScope{
+		Raw:          "patient/Observation.rs?category=vital-signs",
+		Context:      authv1.ScopeContext_SCOPE_CONTEXT_PATIENT,
+		ResourceType: "Observation",
+		Actions:      []authv1.Action{auth.ActionRead, auth.ActionSearch},
+	}
+	sc := &authv1.SecurityContext{Scopes: []*authv1.SmartScope{malformed, valid}}
+	assert.True(t, auth.Allows(sc, "Observation", auth.ActionRead))
+	vals, constrained := auth.ScopeQueryConstraints(sc, "Observation", auth.ActionRead)
+	assert.True(t, constrained)
+	assert.Equal(t, "vital-signs", vals.Get("category"))
+}

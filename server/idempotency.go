@@ -15,9 +15,15 @@ import (
 	"github.com/flint-fhir/flint/store"
 )
 
-const idempotencyNamespacePrefix = "idempotency:"
+const (
+	idempotencyNamespacePrefix = "idempotency:"
+	idempotencyStateInProgress = "in_progress"
+	idempotencyStateCompleted  = "completed"
+	defaultIdempotencyLeaseTTL = 60 * time.Second
+)
 
 type idempotencyStoredRecord struct {
+	State        string    `json:"state,omitempty"`
 	RequestHash  string    `json:"request_hash"`
 	StatusCode   int       `json:"status_code"`
 	ContentType  string    `json:"content_type,omitempty"`
@@ -98,20 +104,38 @@ func (s *Server) idempotencyMiddleware(next http.Handler) http.Handler {
 		keySum := sha256.Sum256([]byte(idemKey))
 		keyHash := hex.EncodeToString(keySum[:])
 
-		shard := &s.idemLocks[keySum[0]]
-		shard.Lock()
-		defer shard.Unlock()
-
 		now := time.Now().UTC()
-		if existing, found, err := s.loadIdempotencyRecord(r.Context(), tenant, keyHash, now); err == nil && found {
+		claimVer, existing, claimed, err := s.claimIdempotencyLease(r.Context(), tenant, keyHash, reqHash, now)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("failed to claim idempotency lease", "error", err, "tenant", tenant)
+			}
+			writeOperationOutcome(w, http.StatusServiceUnavailable, "transient",
+				"idempotency state temporarily unavailable")
+			return
+		}
+		if !claimed {
 			if existing.RequestHash != reqHash {
 				writeOperationOutcome(w, http.StatusConflict, "conflict",
 					"Idempotency-Key was already used with a different request payload")
 				return
 			}
-			writeReplayedIdempotencyResponse(w, existing)
+			if existing.State == idempotencyStateInProgress {
+				w.Header().Set("Retry-After", "1")
+				writeOperationOutcome(w, http.StatusConflict, "conflict",
+					"A request with this Idempotency-Key is currently in progress; retry shortly")
+				return
+			}
+			writeReplayedIdempotencyResponse(w, *existing)
 			return
 		}
+
+		persisted := false
+		defer func() {
+			if !persisted {
+				s.releaseIdempotencyLease(context.WithoutCancel(r.Context()), tenant, keyHash)
+			}
+		}()
 
 		cw := &idempotencyCaptureWriter{
 			header:     make(http.Header),
@@ -123,6 +147,7 @@ func (s *Server) idempotencyMiddleware(next http.Handler) http.Handler {
 		if cw.statusCode >= 200 && cw.statusCode < 300 {
 			exp := now.Add(s.effectiveIdempotencyTTL())
 			rec := idempotencyStoredRecord{
+				State:        idempotencyStateCompleted,
 				RequestHash:  reqHash,
 				StatusCode:   cw.statusCode,
 				ContentType:  cw.header.Get("Content-Type"),
@@ -133,8 +158,12 @@ func (s *Server) idempotencyMiddleware(next http.Handler) http.Handler {
 				CreatedAt:    now,
 				ExpiresAt:    exp,
 			}
-			if saveErr := s.saveIdempotencyRecord(r.Context(), tenant, keyHash, rec); saveErr != nil {
-				s.logger.Warn("failed to persist idempotency record", "error", saveErr, "tenant", tenant)
+			if saveErr := s.completeIdempotencyRecord(context.WithoutCancel(r.Context()), tenant, keyHash, claimVer, rec); saveErr != nil {
+				if s.logger != nil {
+					s.logger.Warn("failed to persist idempotency record", "error", saveErr, "tenant", tenant)
+				}
+			} else {
+				persisted = true
 			}
 		}
 
@@ -193,7 +222,63 @@ func (s *Server) loadIdempotencyRecord(ctx context.Context, tenant, keyHash stri
 	return rec, true, nil
 }
 
-func (s *Server) saveIdempotencyRecord(ctx context.Context, tenant, keyHash string, rec idempotencyStoredRecord) error {
+func (s *Server) claimIdempotencyLease(ctx context.Context, tenant, keyHash, reqHash string, now time.Time) (int64, *idempotencyStoredRecord, bool, error) {
+	leaseExp := now.Add(defaultIdempotencyLeaseTTL)
+	pending := idempotencyStoredRecord{
+		State:       idempotencyStateInProgress,
+		RequestHash: reqHash,
+		CreatedAt:   now,
+		ExpiresAt:   leaseExp,
+	}
+	raw, err := json.Marshal(pending)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	ns := idempotencyNamespacePrefix + tenant
+	if s.store != nil {
+		for range 2 {
+			stored, ok, casErr := s.store.CompareAndSwapClusterState(ctx, 0, store.ClusterStateRecord{
+				Namespace: ns,
+				Key:       keyHash,
+				TenantID:  tenant,
+				Value:     raw,
+				ExpiresAt: &leaseExp,
+			})
+			if casErr != nil {
+				return 0, nil, false, casErr
+			}
+			if ok {
+				return stored.Version, nil, true, nil
+			}
+			rec, found, loadErr := s.loadIdempotencyRecord(ctx, tenant, keyHash, now)
+			if loadErr != nil {
+				return 0, nil, false, loadErr
+			}
+			if found {
+				return 0, &rec, false, nil
+			}
+		}
+		return 0, nil, false, fmt.Errorf("idempotency key contention")
+	}
+
+	memKey := ns + "|" + keyHash
+	s.idemMem.mu.Lock()
+	defer s.idemMem.mu.Unlock()
+	if s.idemMem.entries == nil {
+		s.idemMem.entries = make(map[string][]byte)
+	}
+	if val, ok := s.idemMem.entries[memKey]; ok {
+		var rec idempotencyStoredRecord
+		if uErr := json.Unmarshal(val, &rec); uErr == nil && (rec.ExpiresAt.IsZero() || !now.After(rec.ExpiresAt)) {
+			return 0, &rec, false, nil
+		}
+	}
+	s.idemMem.entries[memKey] = raw
+	return 1, nil, true, nil
+}
+
+func (s *Server) completeIdempotencyRecord(ctx context.Context, tenant, keyHash string, claimVersion int64, rec idempotencyStoredRecord) error {
+	rec.State = idempotencyStateCompleted
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -201,14 +286,19 @@ func (s *Server) saveIdempotencyRecord(ctx context.Context, tenant, keyHash stri
 	ns := idempotencyNamespacePrefix + tenant
 	if s.store != nil {
 		exp := rec.ExpiresAt
-		_, err := s.store.PutClusterState(ctx, store.ClusterStateRecord{
+		csRec := store.ClusterStateRecord{
 			Namespace: ns,
 			Key:       keyHash,
 			TenantID:  tenant,
 			Value:     raw,
 			ExpiresAt: &exp,
-		})
-		return err
+		}
+		_, swapped, casErr := s.store.CompareAndSwapClusterState(ctx, claimVersion, csRec)
+		if casErr == nil && swapped {
+			return nil
+		}
+		_, putErr := s.store.PutClusterState(ctx, csRec)
+		return putErr
 	}
 	s.idemMem.mu.Lock()
 	if s.idemMem.entries == nil {
@@ -217,6 +307,17 @@ func (s *Server) saveIdempotencyRecord(ctx context.Context, tenant, keyHash stri
 	s.idemMem.entries[ns+"|"+keyHash] = raw
 	s.idemMem.mu.Unlock()
 	return nil
+}
+
+func (s *Server) releaseIdempotencyLease(ctx context.Context, tenant, keyHash string) {
+	ns := idempotencyNamespacePrefix + tenant
+	if s.store != nil {
+		_, _ = s.store.DeleteClusterState(ctx, ns, keyHash)
+		return
+	}
+	s.idemMem.mu.Lock()
+	delete(s.idemMem.entries, ns+"|"+keyHash)
+	s.idemMem.mu.Unlock()
 }
 
 func writeReplayedIdempotencyResponse(w http.ResponseWriter, rec idempotencyStoredRecord) {

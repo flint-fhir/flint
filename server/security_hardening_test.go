@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -913,4 +915,177 @@ func TestSecurityHardening_OpenBaoPerIssuerRoleToScopesIsolation(t *testing.T) {
 		server.DefaultTenantHeaderName: "dev",
 	}, nil)
 	assert.Equal(t, http.StatusOK, rHuman.StatusCode)
+}
+
+type blockingIdempotencyStore struct {
+	store.Store
+	entered  chan struct{}
+	release  chan struct{}
+	calls    atomic.Int32
+	casErr   error
+	saveErr  error
+	putCalls atomic.Int32
+}
+
+func (b *blockingIdempotencyStore) WriteResourceWithMeta(ctx context.Context, input store.ResourceInput) (*store.ResourceRecord, error) {
+	if b.calls.Add(1) == 1 && b.entered != nil {
+		close(b.entered)
+		<-b.release
+	}
+	return b.Store.WriteResourceWithMeta(ctx, input)
+}
+
+func (b *blockingIdempotencyStore) CompareAndSwapClusterState(ctx context.Context, expectedVersion int64, rec store.ClusterStateRecord) (store.ClusterStateRecord, bool, error) {
+	if b.casErr != nil {
+		return store.ClusterStateRecord{}, false, b.casErr
+	}
+	if b.saveErr != nil && expectedVersion > 0 {
+		return store.ClusterStateRecord{}, false, b.saveErr
+	}
+	return b.Store.CompareAndSwapClusterState(ctx, expectedVersion, rec)
+}
+
+func (b *blockingIdempotencyStore) PutClusterState(ctx context.Context, rec store.ClusterStateRecord) (store.ClusterStateRecord, error) {
+	b.putCalls.Add(1)
+	if b.saveErr != nil {
+		return store.ClusterStateRecord{}, b.saveErr
+	}
+	return b.Store.PutClusterState(ctx, rec)
+}
+
+func TestSecurityHardening_IdempotencyDistributedLeaseAndNilLogger(t *testing.T) {
+	t.Run("concurrent multi-replica retries return 409 in-progress then replay", func(t *testing.T) {
+		ctx := context.Background()
+		dbPath := filepath.Join(t.TempDir(), "idem-race.db")
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = db.Close() })
+		require.NoError(t, sqlite.RunMigrations(ctx, db, sqlite.JournalWAL))
+		base := sqlite.New(db, sqlite.WithJournalMode(sqlite.JournalWAL), sqlite.WithDSN(dbPath))
+		require.NoError(t, base.LoadFromDB(ctx))
+
+		wrapped := &blockingIdempotencyStore{
+			Store:   base,
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		srvA := server.New(wrapped, logger)
+		t.Cleanup(func() { _ = srvA.Close() })
+		server.RegisterDefaultResourceTypes(srvA)
+		tsA := httptest.NewServer(srvA.Handler())
+		t.Cleanup(tsA.Close)
+
+		srvB := server.New(wrapped, logger)
+		t.Cleanup(func() { _ = srvB.Close() })
+		server.RegisterDefaultResourceTypes(srvB)
+		tsB := httptest.NewServer(srvB.Handler())
+		t.Cleanup(tsB.Close)
+
+		patBody := map[string]any{
+			"resourceType": "Patient",
+			"name":         []map[string]any{{"family": "ConcurrentIdem"}},
+		}
+		headers := map[string]string{
+			server.DefaultTenantHeaderName: "tenant-race",
+			"Idempotency-Key":              "race-key-1",
+		}
+
+		type res struct {
+			resp *http.Response
+			body []byte
+		}
+		doneA := make(chan res, 1)
+		go func() {
+			r, b := doHardeningReq(t, http.MethodPost, tsA.URL+"/fhir/r4/Patient", headers, patBody)
+			doneA <- res{resp: r, body: b}
+		}()
+
+		<-wrapped.entered
+
+		// Node B arrives while Node A still holds the in-progress lease.
+		respInFlight, _ := doHardeningReq(t, http.MethodPost, tsB.URL+"/fhir/r4/Patient", headers, patBody)
+		assert.Equal(t, http.StatusConflict, respInFlight.StatusCode)
+		assert.Equal(t, "1", respInFlight.Header.Get("Retry-After"))
+		assert.Equal(t, int32(1), wrapped.calls.Load(), "in-flight duplicate must not enter WriteResourceWithMeta")
+
+		// Release Node A and verify completion.
+		close(wrapped.release)
+		resA := <-doneA
+		require.Equal(t, http.StatusCreated, resA.resp.StatusCode)
+
+		// Node B retries after completion and receives the replayed response.
+		respReplay, bodyReplay := doHardeningReq(t, http.MethodPost, tsB.URL+"/fhir/r4/Patient", headers, patBody)
+		require.Equal(t, http.StatusCreated, respReplay.StatusCode)
+		assert.Equal(t, "true", respReplay.Header.Get("X-Idempotency-Replayed"))
+		assert.Equal(t, resA.resp.Header.Get("Location"), respReplay.Header.Get("Location"))
+		assert.Equal(t, resA.body, bodyReplay)
+
+		sr, err := base.Search(ctx, store.SearchParams{TenantID: "tenant-race", ResType: "Patient"})
+		require.NoError(t, err)
+		assert.Equal(t, 1, sr.Total)
+	})
+
+	t.Run("non-2xx releases lease so key can be retried", func(t *testing.T) {
+		_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+		headers := map[string]string{
+			server.DefaultTenantHeaderName: "tenant-release",
+			"Idempotency-Key":              "release-key-1",
+		}
+		badResp, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/Patient", headers, "{invalid-json")
+		assert.GreaterOrEqual(t, badResp.StatusCode, 400)
+
+		okResp, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/Patient", headers, map[string]any{
+			"resourceType": "Patient",
+			"name":         []map[string]any{{"family": "Recovered"}},
+		})
+		assert.Equal(t, http.StatusCreated, okResp.StatusCode)
+	})
+
+	t.Run("nil logger never panics on idempotency store failure or storeless replay", func(t *testing.T) {
+		failStore := &blockingIdempotencyStore{
+			Store:  sqlite.New(nil),
+			casErr: errors.New("cluster state unavailable"),
+		}
+		srvFail := server.New(failStore, nil)
+		t.Cleanup(func() { _ = srvFail.Close() })
+		server.RegisterDefaultResourceTypes(srvFail)
+		tsFail := httptest.NewServer(srvFail.Handler())
+		t.Cleanup(tsFail.Close)
+
+		respFail, _ := doHardeningReq(t, http.MethodPost, tsFail.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-fail",
+		}, map[string]any{"resourceType": "Patient"})
+		assert.Equal(t, http.StatusServiceUnavailable, respFail.StatusCode)
+
+		// Save failure after 2xx write with nil logger must not panic (original line 137 bug).
+		saveFailStore := &blockingIdempotencyStore{
+			Store:   sqlite.New(nil),
+			saveErr: errors.New("persist idempotency failed"),
+		}
+		srvSaveFail := server.New(saveFailStore, nil)
+		t.Cleanup(func() { _ = srvSaveFail.Close() })
+		server.RegisterDefaultResourceTypes(srvSaveFail)
+		tsSaveFail := httptest.NewServer(srvSaveFail.Handler())
+		t.Cleanup(tsSaveFail.Close)
+
+		respSaveFail, _ := doHardeningReq(t, http.MethodPost, tsSaveFail.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-save-fail",
+		}, map[string]any{"resourceType": "Patient"})
+		assert.Equal(t, http.StatusCreated, respSaveFail.StatusCode)
+		assert.Equal(t, int32(1), saveFailStore.putCalls.Load())
+
+		// Storeless server with nil logger handles in-memory lease claim and release without panic.
+		srvMem := server.New(nil, nil)
+		t.Cleanup(func() { _ = srvMem.Close() })
+		server.RegisterDefaultResourceTypes(srvMem)
+		tsMem := httptest.NewServer(srvMem.Handler())
+		t.Cleanup(tsMem.Close)
+
+		respMem, _ := doHardeningReq(t, http.MethodPost, tsMem.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-mem",
+		}, "{invalid-json")
+		assert.Equal(t, http.StatusBadRequest, respMem.StatusCode)
+	})
 }
