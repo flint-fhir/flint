@@ -92,7 +92,7 @@ type Server struct {
 	subBaseURLMu               sync.RWMutex
 	subTenantBaseURL           map[string]string
 	subHbCancel                map[string]context.CancelFunc
-	disallowPrivateWebhooks    bool
+	disallowPrivateWebhooks    atomic.Bool
 	clientJWKs                 map[string]auth.JWK
 	clientJWKSets              map[string]auth.JWKSet
 	clientSecrets              map[string]string

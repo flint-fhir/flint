@@ -550,7 +550,7 @@ func (s *Server) fetchCDSJKU(ctx context.Context, jkuURL, kid string, now time.T
 			if !s.isCDSJKUAllowed(req.URL.String()) {
 				return fmt.Errorf("JKU redirect target %q is not allowlisted", req.URL.String())
 			}
-			return ValidateSubscriptionEndpoint(req.URL.String(), s.disallowPrivateWebhooks)
+			return ValidateSubscriptionEndpoint(req.URL.String(), s.disallowPrivateWebhooks.Load())
 		}
 		cli = safeCli
 	}

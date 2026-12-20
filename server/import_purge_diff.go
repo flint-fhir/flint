@@ -410,7 +410,7 @@ func (s *Server) resolveImportInputURL(ctx context.Context, rawURL string) (stri
 		return rawURL, nil
 	}
 
-	if err := ValidateSubscriptionEndpoint(rawURL, s.disallowPrivateWebhooks); err != nil {
+	if err := ValidateSubscriptionEndpoint(rawURL, s.disallowPrivateWebhooks.Load()); err != nil {
 		return "", fmt.Errorf("invalid $import input.url %q: %w", rawURL, err)
 	}
 

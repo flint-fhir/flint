@@ -76,6 +76,7 @@ data:
   {{- end }}
   FLINT_SMART_ENFORCE_DEV_AUTH: {{ .Values.auth.enforceDevAuth | quote }}
   FLINT_SMART_REQUIRE_CLIENT_JWK: {{ .Values.auth.requireClientJWK | quote }}
+  FLINT_SMART_REQUIRE_PKCE: {{ .Values.auth.requirePKCE | quote }}
   {{- if .Values.auth.oidcIssuer }}
   FLINT_OIDC_ISSUER: {{ .Values.auth.oidcIssuer | quote }}
   {{- end }}
@@ -93,6 +94,9 @@ data:
   {{- end }}
   {{- if .Values.securityPolicy.disableUnauthenticatedEndpoints }}
   FLINT_DISABLE_UNAUTH_ENDPOINTS: {{ .Values.securityPolicy.disableUnauthenticatedEndpoints | quote }}
+  {{- end }}
+  {{- if .Values.securityPolicy.disallowPrivateWebhooks }}
+  FLINT_DISALLOW_PRIVATE_WEBHOOKS: {{ .Values.securityPolicy.disallowPrivateWebhooks | quote }}
   {{- end }}
   {{- if .Values.securityPolicy.allowedOrigins }}
   FLINT_ALLOWED_ORIGINS: {{ .Values.securityPolicy.allowedOrigins | quote }}

@@ -476,6 +476,13 @@ func configureAuth(srv *server.Server, logger *slog.Logger, getenv func(string) 
 	if strings.EqualFold(strings.TrimSpace(getenv("FLINT_SMART_REQUIRE_CLIENT_JWK")), "true") {
 		srv.SetRequireRegisteredClientJWK(true)
 	}
+	requirePKCE, err := parseOptionalBool(getenv("FLINT_SMART_REQUIRE_PKCE"), "FLINT_SMART_REQUIRE_PKCE")
+	if err != nil {
+		return err
+	}
+	if requirePKCE {
+		srv.SetRequirePKCE(true)
+	}
 
 	roleToScopes, err := auth.ParseRoleToScopesMap(getenv("FLINT_OIDC_ROLE_TO_SCOPES"))
 	if err != nil {
@@ -626,6 +633,10 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 	if err != nil {
 		return err
 	}
+	disallowPrivateWebhooks, err := parseOptionalBool(getenv("FLINT_DISALLOW_PRIVATE_WEBHOOKS"), "FLINT_DISALLOW_PRIVATE_WEBHOOKS")
+	if err != nil {
+		return err
+	}
 
 	policy := server.SecurityPolicy{
 		RequireAuth:                     requireAuth,
@@ -644,16 +655,20 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 		IdempotencyTTL:                  idemTTL,
 	}
 	srv.SetSecurityPolicy(policy)
+	if disallowPrivateWebhooks {
+		srv.SetDisallowPrivateWebhooks(true)
+	}
 	if err := srv.ValidateSecurityPolicy(); err != nil {
 		return err
 	}
-	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0) {
+	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0 || disallowPrivateWebhooks) {
 		logger.Info("Security policy hardened",
 			"require_auth", policy.RequireAuth,
 			"require_tenant_claim", policy.RequireTenantClaim,
 			"local_references_only", policy.EnforceLocalReferencesOnly,
 			"lock_referential_integrity", policy.LockReferentialIntegrity,
 			"rate_limit_rps", policy.RateLimitPerSecond,
+			"disallow_private_webhooks", disallowPrivateWebhooks,
 		)
 	}
 	return nil

@@ -1559,3 +1559,51 @@ func TestParseHybridOutboxInterval(t *testing.T) {
 		require.ErrorContains(t, err, "FLINT_HYBRID_OUTBOX_INTERVAL")
 	})
 }
+
+func TestConfigureSecurityPolicy_DisallowPrivateWebhooksAndPKCE(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("enables disallow private webhooks from env", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.False(t, srv.DisallowPrivateWebhooks())
+		err := configureSecurityPolicy(srv, logger, func(k string) string {
+			if k == "FLINT_DISALLOW_PRIVATE_WEBHOOKS" {
+				return "true"
+			}
+			return ""
+		})
+		require.NoError(t, err)
+		assert.True(t, srv.DisallowPrivateWebhooks())
+	})
+
+	t.Run("rejects invalid FLINT_DISALLOW_PRIVATE_WEBHOOKS", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		err := configureSecurityPolicy(srv, logger, func(k string) string {
+			if k == "FLINT_DISALLOW_PRIVATE_WEBHOOKS" {
+				return "notabool"
+			}
+			return ""
+		})
+		require.ErrorContains(t, err, "FLINT_DISALLOW_PRIVATE_WEBHOOKS")
+	})
+
+	t.Run("enables and validates FLINT_SMART_REQUIRE_PKCE", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureAuth(srv, logger, func(k string) string {
+			if k == "FLINT_SMART_REQUIRE_PKCE" {
+				return "true"
+			}
+			return ""
+		}))
+		err := configureAuth(srv, logger, func(k string) string {
+			if k == "FLINT_SMART_REQUIRE_PKCE" {
+				return "notabool"
+			}
+			return ""
+		})
+		require.ErrorContains(t, err, "FLINT_SMART_REQUIRE_PKCE")
+	})
+}

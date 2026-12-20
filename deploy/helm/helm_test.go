@@ -108,6 +108,8 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 		"--set", "worker.enabled=true",
 		"--set", "seedJob.enabled=true",
 		"--set", "terminology.serverURL=https://tx.fhir.org/r4",
+		"--set", "auth.requirePKCE=true",
+		"--set", "securityPolicy.disallowPrivateWebhooks=true",
 	}
 	runHelm(t, append([]string{"lint", "--strict", dir}, haArgs...)...)
 	haOut := runHelm(t, append([]string{"template", "flint-ha", dir}, haArgs...)...)
@@ -124,6 +126,8 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 	assert.Contains(t, haCM, `FLINT_OTLP_PROTOCOL: "http/protobuf"`)
 	assert.Contains(t, haCM, `FLINT_OTLP_SAMPLE_RATIO: "0.5"`)
 	assert.Contains(t, haCM, `FLINT_TX_SERVER_URL: "https://tx.fhir.org/r4"`)
+	assert.Contains(t, haCM, `FLINT_SMART_REQUIRE_PKCE: "true"`)
+	assert.Contains(t, haCM, `FLINT_DISALLOW_PRIVATE_WEBHOOKS: "true"`)
 
 	assert.NotEmpty(t, findManifest(haDocs, "HorizontalPodAutoscaler", "flint-ha"))
 	assert.NotEmpty(t, findManifest(haDocs, "Ingress", "flint-ha"))

@@ -318,9 +318,11 @@ CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=dori
 | `FLINT_ZITADEL_TENANT_FROM_DOMAIN` | `false` | Auth | Derive Flint tenant slug from Zitadel organization primary domain |
 | `FLINT_SMART_AUTH_URL` | `/oauth2/authorize` | Auth | Advertised OAuth2 authorization endpoint in `/.well-known/smart-configuration` |
 | `FLINT_SMART_TOKEN_URL` | `/oauth2/token` | Auth | Advertised OAuth2 token endpoint in `/.well-known/smart-configuration` |
+| `FLINT_SMART_REQUIRE_PKCE` | `false` | Auth | Require PKCE `S256` on all `/oauth2/authorize` requests (even without `aud`) |
 | `FLINT_REQUIRE_AUTH` | `false` | Security | Fail closed at boot if no `TokenValidator` is configured; reject unauthenticated calls |
 | `FLINT_REQUIRE_TENANT_CLAIM` | `false` | Security | Reject tokens lacking an active tenant or tenant grant (`403 Forbidden`) |
 | `FLINT_DISABLE_UNAUTH_ENDPOINTS` | `false` | Security | Require auth on public `$bulk-publish`, `$uds-plus-*`, and `$health-cards-*` routes |
+| `FLINT_DISALLOW_PRIVATE_WEBHOOKS` | `false` | Security | Block loopback, RFC 1918 private IPs, `localhost`, and `*.internal` targets on outbound Subscription, Bulk `$import`, Da Vinci CRD, and CDS Hooks JKU HTTP requests |
 | `FLINT_ALLOWED_ORIGINS` | `*` *(when empty)* | Security | Comma-separated CORS origin allowlist |
 | `FLINT_TENANT_HEADER` | `X-Azra-Tenant-Id` | Routing | HTTP header for flat `/fhir/r4/...` tenant routing (`-`/`none` disables) |
 | `FLINT_REQUIRE_TENANT_HEADER` | `false` | Routing | Require configured tenant header on clinical FHIR endpoints (`400`) |

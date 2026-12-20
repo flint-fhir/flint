@@ -242,7 +242,7 @@ func (s *Server) collectCRDTargetResources(ctx context.Context, hook, fhirServer
 				safeID := strings.TrimSpace(wantID)
 				if safeRT != "" && safeID != "" && !strings.Contains(safeRT, "..") && !strings.Contains(safeID, "..") {
 					fetchURL := strings.TrimRight(fhirServer, "/") + "/" + url.PathEscape(safeRT) + "/" + url.PathEscape(safeID)
-					if ValidateSubscriptionEndpoint(fetchURL, s.disallowPrivateWebhooks) == nil {
+					if ValidateSubscriptionEndpoint(fetchURL, s.disallowPrivateWebhooks.Load()) == nil {
 						if freq, ferr := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil); ferr == nil {
 							freq.Header.Set("Accept", "application/fhir+json")
 							if accessToken != "" {
@@ -341,7 +341,7 @@ func (s *Server) handleCRDServiceInvoke(w http.ResponseWriter, r *http.Request, 
 	} else if !hasPrefetchCov && fhirServer != "" && accessToken != "" {
 		// Probe EHR FHIR server for Coverage if prefetch was omitted; 5xx triggers indeterminate technical response
 		probeURL := strings.TrimRight(fhirServer, "/") + "/Coverage?patient=" + url.QueryEscape(rawPatientID)
-		if ValidateSubscriptionEndpoint(probeURL, s.disallowPrivateWebhooks) == nil {
+		if ValidateSubscriptionEndpoint(probeURL, s.disallowPrivateWebhooks.Load()) == nil {
 			probeReq, pErr := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
 			if pErr == nil {
 				probeReq.Header.Set("Authorization", "Bearer "+accessToken)

@@ -96,6 +96,7 @@ patientMatcher:
 auth:
   enforceDevAuth: false
   requireClientJWK: false
+  requirePKCE: false
   oidcIssuer: ""
   oidcAudience: ""
   provider: ""
@@ -106,6 +107,7 @@ securityPolicy:
   requireAuth: false
   requireTenantClaim: false
   disableUnauthenticatedEndpoints: false
+  disallowPrivateWebhooks: false
   allowedOrigins: ""
   rateLimitRPS: ""
   rateLimitBurst: ""

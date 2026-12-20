@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pluggable streaming Bulk Data `$export` artifact storage (`server.ExportArtifactStore` + atomic `FileExportArtifactStore`, `--export-artifact-dir` / `FLINT_EXPORT_ARTIFACT_DIR`).
 - Durable `HybridStore` replication retry outbox (`ClusterStateRecord`-backed, coalesced per resource, `ReplayReplicationOutbox`, `PendingOutboxCount`, `StartOutboxReplayWorker`), wired into `Server.StartHybridOutboxWorker`, `FLINT_HYBRID_OUTBOX_INTERVAL`, Prometheus metrics (`flint_hybrid_outbox_pending`, `flint_hybrid_outbox_replayed_total`), and `$sync-analytics` (`outboxReplayed`, `outboxPending`).
 - `store.ErrNotFound` sentinel error across storage backends, decoupling `server/` from `database/sql`.
+- Wired `FLINT_DISALLOW_PRIVATE_WEBHOOKS` and `FLINT_SMART_REQUIRE_PKCE` across `flintd` and the Helm chart, and made `Server.disallowPrivateWebhooks` race-free (`atomic.Bool`) with a `DisallowPrivateWebhooks()` getter.
 
 ### Fixed
 

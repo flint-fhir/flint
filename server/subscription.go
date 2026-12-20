@@ -393,7 +393,7 @@ func (s *Server) dispatchPASBundleNotification(ctx context.Context, tenant, bund
 		if !strings.EqualFold(chType, "rest-hook") || endpoint == "" {
 			continue
 		}
-		if vErr := ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks); vErr != nil {
+		if vErr := ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks.Load()); vErr != nil {
 			s.recordSubscriptionDelivery(tenant, subRes.ResID, false, vErr.Error())
 			continue
 		}
@@ -490,7 +490,13 @@ func (s *Server) getSubscriptionDeliveryStats(tenant, subID string) subscription
 // may target loopback or RFC 1918 private network addresses. Cloud metadata and
 // link-local addresses (e.g. 169.254.169.254) are always blocked unconditionally.
 func (s *Server) SetDisallowPrivateWebhooks(disallow bool) {
-	s.disallowPrivateWebhooks = disallow
+	s.disallowPrivateWebhooks.Store(disallow)
+}
+
+// DisallowPrivateWebhooks reports whether outbound SSRF policy blocks loopback
+// and RFC 1918 private network addresses.
+func (s *Server) DisallowPrivateWebhooks() bool {
+	return s.disallowPrivateWebhooks.Load()
 }
 
 // ValidateSubscriptionEndpoint validates a FHIR Subscription channel.endpoint URL
@@ -546,7 +552,7 @@ func validateWebhookIP(addr netip.Addr, disallowPrivate bool) error {
 // disallowPrivateWebhooks is enabled) and validates or disables HTTP redirects.
 // Callers should invoke the returned cleanup function to close idle connections.
 func (s *Server) newSafeOutboundHTTPClient(timeout time.Duration, maxRedirects int) (*http.Client, func()) {
-	disallowPrivate := s.disallowPrivateWebhooks
+	disallowPrivate := s.disallowPrivateWebhooks.Load()
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	transport := &http.Transport{
 		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
@@ -660,7 +666,7 @@ func (s *Server) validateSubscriptionResourceJSON(resType string, rawJSON []byte
 	}
 	endpoint := strings.TrimSpace(stringField(ch, "endpoint"))
 	if chType == "rest-hook" && (endpoint != "" || isBackportSubscription(m)) {
-		return ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks)
+		return ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks.Load())
 	}
 	return nil
 }
@@ -974,7 +980,7 @@ func (s *Server) dispatchSubscriptionsWithAction(ctx context.Context, tenant, re
 		if !strings.EqualFold(chType, "rest-hook") || strings.TrimSpace(endpoint) == "" {
 			continue
 		}
-		if err := ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks); err != nil {
+		if err := ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks.Load()); err != nil {
 			s.recordSubscriptionDelivery(tenant, subRes.ResID, false, err.Error())
 			if s.metrics != nil {
 				s.metrics.subscriptionDeliveryErrorsTotal.Add(1)
@@ -1947,7 +1953,7 @@ func (s *Server) deliverRestHook(ctx context.Context, tenant, subID, endpoint, p
 }
 
 func (s *Server) deliverRestHookWithStatus(ctx context.Context, tenant, subID, endpoint, payloadType string, headers []string, bodyBytes []byte, countEvent bool) bool {
-	if err := ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks); err != nil {
+	if err := ValidateSubscriptionEndpoint(endpoint, s.disallowPrivateWebhooks.Load()); err != nil {
 		s.recordSubscriptionDelivery(tenant, subID, false, err.Error())
 		if s.metrics != nil {
 			s.metrics.subscriptionDeliveryErrorsTotal.Add(1)
