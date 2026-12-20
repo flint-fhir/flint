@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, `server/terminology_tx.go`, `server/openapi.go` (extracted `server/openapi_catalog.go` and `server/docs_ui.go`), `store/doris/store.go`, and `store/sqlite/store.go` (each extracted into `search.go`, `analytics_ops.go`, `auth_state.go`, and `load.go`) into focused domain files.
+- Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, `server/terminology_tx.go`, `server/openapi.go` (extracted `server/openapi_catalog.go` and `server/docs_ui.go`), `store/doris/store.go`, `store/sqlite/store.go` (each extracted into `search.go`, `analytics_ops.go`, `auth_state.go`, and `load.go`), and `store/postgres/search.go` (extracted `search_predicates.go`, `search_filter.go`, and `search_operations.go`) into focused domain files.
 - Expanded zero-exclusion `golangci-lint` enforcement to 18 linters (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errorlint`, `fatcontext`, `govet`, `ineffassign`, `makezero`, `mirror`, `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
 
 ## [0.10.0] - 2026-12-08
