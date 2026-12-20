@@ -94,3 +94,34 @@ func TestImportJobsMap_BoundsCapacity(t *testing.T) {
 	assert.False(t, hasOldest)
 	assert.Len(t, s.importJobs, maxStoredImportJobs)
 }
+
+func TestWSBindTokens_BoundsCapacity(t *testing.T) {
+	hub := newSubscriptionWSHub()
+	now := time.Now().UTC()
+
+	hub.mu.Lock()
+	hub.tokens["wsbt-oldest"] = wsBindToken{
+		token:     "wsbt-oldest",
+		tenant:    "t1",
+		expiresAt: now.Add(time.Minute),
+	}
+	for i := 1; i < maxWSBindTokens; i++ {
+		tok := fmt.Sprintf("wsbt-%d", i)
+		hub.tokens[tok] = wsBindToken{
+			token:     tok,
+			tenant:    "t1",
+			expiresAt: now.Add(5*time.Minute + time.Duration(i)*time.Millisecond),
+		}
+	}
+	require.Equal(t, maxWSBindTokens, len(hub.tokens))
+	hub.mu.Unlock()
+
+	minted := hub.mintBindToken("t1", []string{"sub-1"}, nil, now)
+	require.NotEmpty(t, minted.token)
+
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	_, hasOldest := hub.tokens["wsbt-oldest"]
+	assert.False(t, hasOldest)
+	assert.Equal(t, maxWSBindTokens, len(hub.tokens))
+}

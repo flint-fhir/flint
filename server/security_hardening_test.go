@@ -1402,3 +1402,42 @@ func TestSecurityHardening_CRDFhirServerSSRFBlocked(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, int32(0), ehrHits.Load())
 }
+
+func TestSecurityHardening_WebSocketOriginAndMaxConns(t *testing.T) {
+	srv, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{
+		AllowedOrigins: []string{"https://trusted.example"},
+	}, nil)
+	srv.SetMaxWebSocketConns(1)
+
+	// Disallowed Origin is rejected before upgrade (CSWSH defense).
+	_, badStatus, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+		"Origin": "https://evil.example",
+	})
+	assert.Equal(t, http.StatusForbidden, badStatus)
+
+	// Allowed Origin succeeds and occupies the single permitted slot.
+	ws1, okStatus, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+		"Origin": "https://trusted.example",
+	})
+	require.Equal(t, http.StatusSwitchingProtocols, okStatus)
+	require.NotNil(t, ws1)
+
+	// Second concurrent connection receives 503 Service Unavailable.
+	_, fullStatus, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+		"Origin": "https://trusted.example",
+	})
+	assert.Equal(t, http.StatusServiceUnavailable, fullStatus)
+
+	// Closing ws1 frees the slot for a subsequent upgrade.
+	_ = ws1.conn.Close()
+	require.Eventually(t, func() bool {
+		ws2, st, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+			"Origin": "https://trusted.example",
+		})
+		if st == http.StatusSwitchingProtocols && ws2 != nil {
+			_ = ws2.conn.Close()
+			return true
+		}
+		return false
+	}, 2*time.Second, 20*time.Millisecond)
+}

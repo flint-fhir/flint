@@ -34,6 +34,8 @@ const (
 	maxWSControlPayloadBytes   = 125
 	maxWSFramesPerMessage      = 1024
 	wsReadInitialAllocBytes    = 4096
+	defaultMaxWSConns          = 1024
+	maxWSBindTokens            = 10000
 
 	backportHeartbeatExtURL      = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-heartbeat-period"
 	backportPayloadContentExtURL = "http://hl7.org/fhir/uv/subscriptions-backport/StructureDefinition/backport-payload-content"
@@ -322,6 +324,8 @@ type subscriptionWSHub struct {
 	tokens             map[string]wsBindToken
 	conns              map[string]*wsSubscriberConn
 	byTenantSub        map[string]map[string]*wsSubscriberConn
+	maxConns           int
+	reserved           int
 	defaultHeartbeat   time.Duration
 	bindTokenTTL       time.Duration
 	initialBindTimeout time.Duration
@@ -332,6 +336,7 @@ func newSubscriptionWSHub() *subscriptionWSHub {
 		tokens:             make(map[string]wsBindToken),
 		conns:              make(map[string]*wsSubscriberConn),
 		byTenantSub:        make(map[string]map[string]*wsSubscriberConn),
+		maxConns:           defaultMaxWSConns,
 		defaultHeartbeat:   defaultWSHeartbeatInterval,
 		bindTokenTTL:       defaultWSBindTokenTTL,
 		initialBindTimeout: defaultWSInitialBindWait,
@@ -344,6 +349,19 @@ func (h *subscriptionWSHub) mintBindToken(tenant string, subIDs []string, secCtx
 	for k, v := range h.tokens {
 		if !v.expiresAt.After(now) {
 			delete(h.tokens, k)
+		}
+	}
+	if len(h.tokens) >= maxWSBindTokens {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range h.tokens {
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(h.tokens, oldestKey)
 		}
 	}
 	ttl := h.bindTokenTTL
@@ -386,9 +404,30 @@ func (h *subscriptionWSHub) consumeBindToken(tenant, token string, now time.Time
 	return tok, nil
 }
 
-func (h *subscriptionWSHub) registerConn(c *wsSubscriberConn) {
+func (h *subscriptionWSHub) tryReserveConn() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.maxConns > 0 && len(h.conns)+h.reserved >= h.maxConns {
+		return false
+	}
+	h.reserved++
+	return true
+}
+
+func (h *subscriptionWSHub) releaseReservedConn() {
+	h.mu.Lock()
+	if h.reserved > 0 {
+		h.reserved--
+	}
+	h.mu.Unlock()
+}
+
+func (h *subscriptionWSHub) registerReservedConn(c *wsSubscriberConn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reserved > 0 {
+		h.reserved--
+	}
 	h.conns[c.id] = c
 }
 
@@ -494,6 +533,20 @@ func (s *Server) SetSubscriptionHeartbeatInterval(d time.Duration) {
 	}
 	s.subWSHub.mu.Lock()
 	s.subWSHub.defaultHeartbeat = d
+	s.subWSHub.mu.Unlock()
+}
+
+// SetMaxWebSocketConns configures the maximum number of concurrent RFC 6455
+// WebSocket Subscription connections permitted by this server (defaults to 1024 when <= 0).
+func (s *Server) SetMaxWebSocketConns(n int) {
+	if s.subWSHub == nil {
+		s.subWSHub = newSubscriptionWSHub()
+	}
+	if n <= 0 {
+		n = defaultMaxWSConns
+	}
+	s.subWSHub.mu.Lock()
+	s.subWSHub.maxConns = n
 	s.subWSHub.mu.Unlock()
 }
 
@@ -872,14 +925,26 @@ func (s *Server) handleSubscriptionsWS(w http.ResponseWriter, r *http.Request) {
 		writeOperationOutcome(w, http.StatusServiceUnavailable, "transient", "server shutting down")
 		return
 	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if allow, restricted, _ := s.checkCORSOrigin(origin); restricted && !allow {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "WebSocket origin is not permitted by CORS policy")
+			return
+		}
+	}
+	if !s.subWSHub.tryReserveConn() {
+		writeOperationOutcome(w, http.StatusServiceUnavailable, "throttled", "maximum concurrent WebSocket subscriptions reached")
+		return
+	}
 
 	ws, err := upgradeWebSocket(w, r, tenant)
 	if err != nil {
+		s.subWSHub.releaseReservedConn()
 		return
 	}
 	s.bgMu.Lock()
 	if s.closed.Load() {
 		s.bgMu.Unlock()
+		s.subWSHub.releaseReservedConn()
 		ws.close()
 		return
 	}
@@ -887,14 +952,14 @@ func (s *Server) handleSubscriptionsWS(w http.ResponseWriter, r *http.Request) {
 	s.bgMu.Unlock()
 	defer s.bgWG.Done()
 
-	s.subWSHub.registerConn(ws)
+	s.subWSHub.registerReservedConn(ws)
 	defer s.subWSHub.unregisterConn(ws)
 
 	if !s.startBackgroundWorker(func() { s.runWSHeartbeatLoop(ws) }) {
 		return
 	}
 
-	requiresTokenBinding := s.tokenValidator != nil && !hasUpgradeSecCtx
+	requiresTokenBinding := s.getTokenValidator() != nil && !hasUpgradeSecCtx
 	if qSub := cleanID(strings.TrimSpace(r.URL.Query().Get("subscription"))); qSub != "" && !requiresTokenBinding {
 		_ = s.bindWSLegacyOrHandshake(r, ws, qSub, upgradeSecCtx, false)
 	}
