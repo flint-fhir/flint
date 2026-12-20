@@ -21,6 +21,10 @@ const (
 
 	// ContentTypeProtoDelimited is the media type for varint-delimited ContainedResource streams.
 	ContentTypeProtoDelimited = "application/fhir+protobuf; framing=delimited"
+
+	// maxEagerFrameAlloc caps eager single-slice allocation for length-prefixed frames
+	// so truncated inputs declaring multi-megabyte sizes cannot trigger OOM amplification.
+	maxEagerFrameAlloc = 64 * 1024
 )
 
 // ErrRecordTooLarge indicates an NDJSON line, delimited protobuf frame, or Bundle entry
@@ -87,7 +91,7 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	for {
 		b, err := br.ReadByte()
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				if len(buf) == 0 {
 					return nil, io.EOF
 				}
@@ -165,12 +169,23 @@ func (r *ProtoDelimReader) NextContained() (*bcrpb.ContainedResource, error) {
 		return nil, ErrRecordTooLarge
 	}
 
-	buf := make([]byte, int(size))
-	if _, err := io.ReadFull(r.br, buf); err != nil {
-		if err == io.EOF {
+	var buf []byte
+	if size <= maxEagerFrameAlloc {
+		buf = make([]byte, int(size))
+		if _, err := io.ReadFull(r.br, buf); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	} else {
+		buf, err = io.ReadAll(io.LimitReader(r.br, int64(size)))
+		if err != nil {
+			return nil, err
+		}
+		if uint64(len(buf)) != size {
 			return nil, io.ErrUnexpectedEOF
 		}
-		return nil, err
 	}
 
 	cr := &bcrpb.ContainedResource{}

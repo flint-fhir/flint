@@ -34,7 +34,7 @@ func TestStream_NDJSONAndProtoDelimRoundTrip_Over64KiB(t *testing.T) {
 	var count int
 	for {
 		resType, msg, err := ndReader.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -66,7 +66,7 @@ func TestStream_NDJSONAndProtoDelimRoundTrip_Over64KiB(t *testing.T) {
 	var gotTypes []string
 	for {
 		rt, wire, err := pbReader.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -113,6 +113,35 @@ func TestStream_BoundsAndTruncatedFrames(t *testing.T) {
 	prTrunc := stream.NewProtoDelimReader(&trunc, 1024)
 	if _, err := prTrunc.NextContained(); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("expected io.ErrUnexpectedEOF, got %v", err)
+	}
+
+	// Large declared frame (8 MiB, under DefaultMaxRecordBytes) with short payload returns io.ErrUnexpectedEOF without eager OOM.
+	var largeTrunc bytes.Buffer
+	k := binary.PutUvarint(hugeHeader[:], 8*1024*1024)
+	largeTrunc.Write(hugeHeader[:k])
+	largeTrunc.WriteString("tiny")
+	prLargeTrunc := stream.NewProtoDelimReader(&largeTrunc, 0)
+	if _, err := prLargeTrunc.NextContained(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected io.ErrUnexpectedEOF for large truncated frame, got %v", err)
+	}
+
+	// WriteContained(nil) returns an error.
+	var sink bytes.Buffer
+	if err := stream.NewProtoDelimWriter(&sink).WriteContained(nil); err == nil {
+		t.Fatal("expected error for WriteContained(nil)")
+	}
+
+	// NDJSONReader.NextContained round-trip and clean EOF.
+	ndc := stream.NewNDJSONReaderWithType(strings.NewReader("{\"resourceType\":\"Patient\",\"id\":\"c1\"}\r\n"), "Patient", 0)
+	cr, err := ndc.NextContained()
+	if err != nil {
+		t.Fatalf("NextContained failed: %v", err)
+	}
+	if rt, _, err := codec.UnwrapContained(cr); err != nil || rt != "Patient" {
+		t.Fatalf("unexpected NextContained result: (%q, %v)", rt, err)
+	}
+	if _, err := ndc.NextContained(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF from NextContained, got %v", err)
 	}
 }
 
@@ -171,5 +200,14 @@ func TestStream_SplitBundle(t *testing.T) {
 	// Single entry exceeding maxBytes returns ErrRecordTooLarge.
 	if _, err := stream.SplitBundle(bundle, 0, 10); !errors.Is(err, stream.ErrRecordTooLarge) {
 		t.Fatalf("expected ErrRecordTooLarge, got %v", err)
+	}
+
+	// Nil and empty bundle edge cases.
+	if _, err := stream.SplitBundle(nil, 2, 0); err == nil {
+		t.Fatal("expected error for SplitBundle(nil)")
+	}
+	emptyChunks, err := stream.SplitBundle(&bcrpb.Bundle{Type: bundle.Type}, 2, 1024)
+	if err != nil || len(emptyChunks) != 1 || len(emptyChunks[0].Entry) != 0 {
+		t.Fatalf("unexpected empty SplitBundle result: (%d, %v)", len(emptyChunks), err)
 	}
 }

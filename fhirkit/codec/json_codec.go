@@ -873,6 +873,7 @@ func formatProtoTemporalToISO(vMap map[string]any) string {
 }
 
 func formatProtoTemporalToISOWithType(fullName string, vMap map[string]any) string {
+	precision, _ := vMap["precision"].(string)
 	var us int64
 	switch raw := vMap["valueUs"].(type) {
 	case string:
@@ -884,11 +885,14 @@ func formatProtoTemporalToISOWithType(fullName string, vMap map[string]any) stri
 	case float64:
 		us = int64(raw)
 	default:
-		return ""
+		// Proto3 omits value_us == 0 (Unix epoch 1970-01-01T00:00:00Z) on the wire;
+		// preserve it when precision is explicitly set.
+		if precision == "" {
+			return ""
+		}
 	}
 
 	t := time.UnixMicro(us).UTC()
-	precision, _ := vMap["precision"].(string)
 	if fullName == "google.fhir.r4.core.Time" {
 		switch precision {
 		case "MILLISECOND":
