@@ -18,9 +18,18 @@ pre-commit:
     buf-lint:
       glob: "*.proto"
       run: buf lint
+    fhirkit-go-vet:
+      glob: "fhirkit/**/*.go"
+      run: sh -c 'cd fhirkit && go vet ./...'
+    fhirkit-golangci-lint:
+      glob: "fhirkit/**/*.go"
+      run: sh -c 'cd fhirkit && golangci-lint run --config ../.golangci.yml'
 
 pre-push:
   commands:
     go-test:
       glob: "{*.go,go.mod,go.sum}"
       run: go test -short -timeout 5m ./...
+    fhirkit-go-test:
+      glob: "fhirkit/**/*.{go,mod,sum}"
+      run: sh -c 'cd fhirkit && go test -short -timeout 5m ./...'

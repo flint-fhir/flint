@@ -58,10 +58,29 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test & Vet fhirkit Submodule (Dependency Purity Gate)
+      - name: Test & Vet fhirkit Submodule (Dependency Purity & >= 75% Coverage Gate)
         run: |
           cd fhirkit
-          go test -v -race -cover ./...
+          go test -v -race -cover ./... | tee /tmp/fhirkit-coverage.log
+          awk '
+            /^ok[[:space:]]+github\.com\/flint-fhir\/flint\/fhirkit\// {
+              pkg = $2
+              for (i = 1; i <= NF; i++) {
+                if ($i == "coverage:" && $(i+1) != "[no") {
+                  pct = $(i+1)
+                  sub(/%/, "", pct)
+                  printf "Package %-48s %6.1f%%\n", pkg, pct + 0
+                  if (pct + 0 < 75.0) {
+                    printf "::error::Package %s coverage %.1f%% is below the 75.0%% threshold\n", pkg, pct + 0
+                    failed = 1
+                  }
+                }
+              }
+            }
+            END {
+              if (failed) exit 1
+            }
+          ' /tmp/fhirkit-coverage.log
           go vet ./...
           go list -m -f '{{if and (not .Main) (not .Indirect)}}{{.Path}}{{end}}' all | awk 'NF' | sort > /tmp/fhirkit-direct-deps.txt
           printf "github.com/google/fhir/go\ngoogle.golang.org/protobuf\n" | sort > /tmp/fhirkit-expected-deps.txt
@@ -149,6 +168,14 @@ jobs:
         with:
           version: latest
 
+      - name: golangci-lint (fhirkit)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+          working-directory: fhirkit
+          verify: false
+          args: --config=../.golangci.yml
+
       - name: staticcheck
         uses: dominikh/staticcheck-action@v1
         with:
@@ -156,7 +183,9 @@ jobs:
           install-go: false
 
       - name: Go vulnerability check (govulncheck)
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          (cd fhirkit && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
 
   buf:
     runs-on: ubuntu-latest

@@ -19,16 +19,6 @@ func TestXML_RoundTripAndHL7R4Vectors(t *testing.T) {
 		"active": true,
 		"gender": "female",
 		"birthDate": "1985-11-23",
-		"name": [{"family": "Rostova", "given": ["Elena", null]}],
-		"_given": null
-	}`)
-	// Clean valid _given primitive extension test
-	patJSON = []byte(`{
-		"resourceType": "Patient",
-		"id": "xml-pat-1",
-		"active": true,
-		"gender": "female",
-		"birthDate": "1985-11-23",
 		"name": [{
 			"family": "Rostova",
 			"given": ["Elena", null],
