@@ -155,6 +155,7 @@ func initStoreBackend(
 		if err != nil {
 			return nil, nil, fmt.Errorf("open postgres: %w", err)
 		}
+		postgres.ConfigurePool(db, postgres.PoolConfig{})
 		if err := db.PingContext(ctx); err != nil {
 			_ = db.Close()
 			return nil, nil, fmt.Errorf("ping postgres: %w", err)
@@ -234,6 +235,7 @@ func initStoreBackend(
 			doris.WithSessionGroupCommitConfigured(sessionGroupConfigured),
 		)
 		cleanup := func() {
+			_ = st.Close()
 			if db != nil {
 				_ = db.Close()
 			}

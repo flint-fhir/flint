@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardened `pkg/mcp` with JSON-RPC batch size capping (`MaxBatchSize = 100`), `413 Request Entity Too Large` oversize HTTP body handling, bounded TTL in-memory sessions (`10,000` / `24h`), and SSE `tenant` escaping, and bounded `pkg/shlink` in-memory link storage (`10,000`).
 - Hardened `$subscriptions-ws` WebSocket handling with CSWSH `Origin` validation against `SecurityPolicy.AllowedOrigins`, `SetMaxWebSocketConns` concurrent connection capping (default `1024`, returning `503`), bounded `maxWSBindTokens` (`10,000`), and race-free `getTokenValidator()` reads.
 - Bounded OTLP collector response draining in `pkg/telemetry` to `64 KiB`, guarded `enqueue` against post-shutdown span submissions, and drained `MLLPServer.Shutdown` gracefully within `FLINT_SHUTDOWN_TIMEOUT` in `flintd`.
+- Decoupled `automq.Producer` Schema Registry network locking (`registerMu`) from cached reads (`schemaMu`), URL-escaped subject names, and fixed zero-ID error formatting; enforced explicit `4 MiB` ConnectRPC response limits and CR/LF `AuthHeader` rejection in `pkg/mpi`; configured PostgreSQL connection pooling and Doris `st.Close()` cleanup in `cmd/flint-mcp`.
 
 ### Changed
 

@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,7 @@ type Producer struct {
 	DefaultSchemaID uint32
 
 	httpClient *http.Client
+	registerMu sync.Mutex
 	schemaMu   sync.RWMutex
 	schemaIDs  map[string]uint32
 }
@@ -185,11 +187,14 @@ func (p *Producer) EnsureSchemaID(ctx context.Context, topic string) (uint32, er
 		return p.DefaultSchemaID, nil
 	}
 
-	p.schemaMu.Lock()
-	defer p.schemaMu.Unlock()
+	p.registerMu.Lock()
+	defer p.registerMu.Unlock()
+	p.schemaMu.RLock()
 	if id, ok := p.schemaIDs[topic]; ok && id > 0 {
+		p.schemaMu.RUnlock()
 		return id, nil
 	}
+	p.schemaMu.RUnlock()
 
 	reqBody, err := json.Marshal(map[string]string{
 		"schemaType": "PROTOBUF",
@@ -200,7 +205,7 @@ func (p *Producer) EnsureSchemaID(ctx context.Context, topic string) (uint32, er
 	}
 
 	subject := topic + "-value"
-	endpoint := fmt.Sprintf("%s/subjects/%s/versions", baseURL, subject)
+	endpoint := fmt.Sprintf("%s/subjects/%s/versions", baseURL, url.PathEscape(subject))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return 0, fmt.Errorf("automq.EnsureSchemaID request: %w", err)
@@ -226,14 +231,19 @@ func (p *Producer) EnsureSchemaID(ctx context.Context, topic string) (uint32, er
 	var parsed struct {
 		ID uint32 `json:"id"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil || parsed.ID == 0 {
+	if err := json.Unmarshal(body, &parsed); err != nil {
 		return 0, fmt.Errorf("automq.EnsureSchemaID invalid response %q: %w", string(body), err)
 	}
+	if parsed.ID == 0 {
+		return 0, fmt.Errorf("automq.EnsureSchemaID missing non-zero schema id in response %q", string(body))
+	}
 
+	p.schemaMu.Lock()
 	if p.schemaIDs == nil {
 		p.schemaIDs = make(map[string]uint32)
 	}
 	p.schemaIDs[topic] = parsed.ID
+	p.schemaMu.Unlock()
 	return parsed.ID, nil
 }
 

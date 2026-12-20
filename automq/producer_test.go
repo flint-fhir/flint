@@ -9,6 +9,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -245,6 +246,10 @@ func TestProducer_TraceContextHeadersAndErrorBranches(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":0}`))
 			return
 		}
+		if r.URL.Path == "/subjects/fhir.MalformedJSON-value/versions" {
+			_, _ = w.Write([]byte(`{not-json`))
+			return
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer errSrv.Close()
@@ -261,6 +266,10 @@ func TestProducer_TraceContextHeadersAndErrorBranches(t *testing.T) {
 	require.Error(t, err)
 	_, err = prod.EnsureSchemaID(ctx, "fhir.BadJSON")
 	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "%!w")
+	_, err = prod.EnsureSchemaID(ctx, "fhir.MalformedJSON")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid response")
 	require.Error(t, prod.Publish(ctx, []automq.Message{{ResType: "Observation", ResID: "o1"}}))
 
 	// Cancelled context immediately terminates ProduceSync without waiting on unreachable broker
@@ -273,4 +282,89 @@ func TestProducer_TraceContextHeadersAndErrorBranches(t *testing.T) {
 	cCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	require.Error(t, prodNoReg.Publish(cCtx, []automq.Message{{TenantID: "demo", ResType: "Patient", ResID: "p1", Op: "U"}}))
+}
+
+func TestProducer_EnsureSchemaID_NonBlockingCachedLookupAndEscaping(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var gotEscapedPath atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/subjects/fhir.Patient-value/versions":
+			_, _ = w.Write([]byte(`{"id":11}`))
+		case "/subjects/fhir.Observation-value/versions":
+			close(started)
+			<-release
+			_, _ = w.Write([]byte(`{"id":12}`))
+		case "/subjects/fhir.Custom%2FType-value/versions":
+			gotEscapedPath.Store(r.URL.EscapedPath())
+			_, _ = w.Write([]byte(`{"id":13}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	prod, err := automq.NewProducer(automq.Config{
+		Brokers:           []string{"127.0.0.1:1"},
+		TopicPrefix:       "fhir.",
+		SchemaRegistryURL: srv.URL,
+	})
+	require.NoError(t, err)
+	defer prod.Close()
+
+	// Seed cache for fhir.Patient.
+	id, err := prod.EnsureSchemaID(context.Background(), "fhir.Patient")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(11), id)
+
+	// Start a slow registration for fhir.Observation.
+	errCh := make(chan error, 1)
+	go func() {
+		obsID, regErr := prod.EnsureSchemaID(context.Background(), "fhir.Observation")
+		if regErr == nil && obsID != 12 {
+			errCh <- assert.AnError
+			return
+		}
+		errCh <- regErr
+	}()
+
+	<-started
+
+	// Cached lookups and record building must not block while fhir.Observation is registering.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gotID, lookupErr := prod.EnsureSchemaID(context.Background(), "fhir.Patient")
+		assert.NoError(t, lookupErr)
+		assert.Equal(t, uint32(11), gotID)
+
+		rec := prod.BuildRecord(automq.Message{
+			TenantID:  "demo",
+			ResType:   "Patient",
+			ResID:     "p-1",
+			ProtoData: []byte("p"),
+			Op:        "U",
+		})
+		wrappedID, _, unwrapErr := automq.UnwrapConfluentProtobuf(rec.Value)
+		assert.NoError(t, unwrapErr)
+		assert.Equal(t, uint32(11), wrappedID)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("cached EnsureSchemaID/BuildRecord blocked on slow registration")
+	}
+
+	close(release)
+	require.NoError(t, <-errCh)
+
+	// Subject names with reserved path characters must be escaped.
+	customID, err := prod.EnsureSchemaID(context.Background(), "fhir.Custom/Type")
+	require.NoError(t, err)
+	assert.Equal(t, uint32(13), customID)
+	assert.Equal(t, "/subjects/fhir.Custom%2FType-value/versions", gotEscapedPath.Load())
 }

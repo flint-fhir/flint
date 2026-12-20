@@ -1,6 +1,7 @@
 package mpi_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -373,4 +374,28 @@ func TestRemoteMatcher_EdgeCases(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "rojo=00f067aa0ba902b7", gotTraceState)
 	assert.Equal(t, "grpc-key", gotGRPCApiKey)
+}
+
+func TestRemoteMatcher_AuthHeaderCRLFAndOversizeResponse(t *testing.T) {
+	_, err := mpi.NewRemoteMatcher(mpi.Config{
+		Mode:       mpi.ModeConnect,
+		Endpoint:   "http://127.0.0.1:9090",
+		AuthHeader: "Bearer tok\r\nX-Injected: 1",
+	})
+	require.ErrorContains(t, err, "CR/LF")
+
+	bigBody := bytes.Repeat([]byte("a"), 4*1024*1024+16)
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(bigBody)
+	}))
+	defer bigSrv.Close()
+
+	rmBig, err := mpi.NewRemoteMatcher(mpi.Config{
+		Mode:     mpi.ModeConnect,
+		Endpoint: bigSrv.URL,
+	})
+	require.NoError(t, err)
+	_, err = rmBig.MatchPatients(context.Background(), &mpiv1.MatchPatientsRequest{TenantId: "acme"})
+	require.ErrorContains(t, err, "byte limit")
 }

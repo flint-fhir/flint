@@ -31,6 +31,8 @@ const (
 
 	// DefaultTimeout is the per-request timeout applied when Config.Timeout <= 0.
 	DefaultTimeout = 3 * time.Second
+
+	maxMPIResponseBytes = 4 * 1024 * 1024
 )
 
 // Mode selects the Patient/$match transport implementation.
@@ -88,6 +90,9 @@ func NewRemoteMatcher(cfg Config) (*RemoteMatcher, error) {
 	ep := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
 	if ep == "" {
 		return nil, errors.New("mpi: remote matcher requires non-empty Endpoint")
+	}
+	if strings.ContainsAny(cfg.AuthHeader, "\r\n") {
+		return nil, errors.New("mpi: invalid AuthHeader (must not contain CR/LF)")
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
@@ -181,9 +186,12 @@ func (m *RemoteMatcher) matchConnect(ctx context.Context, req *mpiv1.MatchPatien
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxMPIResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("mpi connect: read response: %w", err)
+	}
+	if len(respBody) > maxMPIResponseBytes {
+		return nil, fmt.Errorf("mpi connect: response exceeds %d byte limit", maxMPIResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("mpi connect: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
@@ -232,7 +240,7 @@ func (m *RemoteMatcher) matchGRPC(ctx context.Context, req *mpiv1.MatchPatientsR
 
 func parseAuthHeader(raw string) (name, value string, ok bool) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
 		return "", "", false
 	}
 	if k, v, hasColon := strings.Cut(trimmed, ":"); hasColon && !strings.HasPrefix(strings.ToLower(trimmed), "bearer ") {
