@@ -231,3 +231,19 @@ type idemMemCache struct {
 	mu      sync.RWMutex
 	entries map[string][]byte
 }
+
+// securityHeadersMiddleware applies baseline HTTP response hardening headers
+// across all endpoints without wrapping http.ResponseWriter (preserving http.Hijacker
+// and http.Flusher for WebSockets and streaming).
+func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hdr := w.Header()
+		if hdr.Get("X-Content-Type-Options") == "" {
+			hdr.Set("X-Content-Type-Options", "nosniff")
+		}
+		if hdr.Get("Referrer-Policy") == "" {
+			hdr.Set("Referrer-Policy", "no-referrer")
+		}
+		next.ServeHTTP(w, r)
+	})
+}

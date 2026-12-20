@@ -44,7 +44,7 @@ func (s *Server) handleDaVinciATRWave51(w http.ResponseWriter, r *http.Request, 
 	covID := strings.TrimPrefix(q.Get("coverage"), "Coverage/")
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -251,7 +251,7 @@ func (s *Server) handlePACIOSPLASCHWave51(w http.ResponseWriter, r *http.Request
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -470,7 +470,7 @@ func (s *Server) handleVulcanRWDWave51(w http.ResponseWriter, r *http.Request, o
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -676,7 +676,7 @@ func (s *Server) handlePublicHealthSANERWave52(w http.ResponseWriter, r *http.Re
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -891,7 +891,7 @@ func (s *Server) handleCodeXRTTDWave52(w http.ResponseWriter, r *http.Request, o
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -1073,7 +1073,7 @@ func (s *Server) handleGravitySDOHConsentAndCareWave52(w http.ResponseWriter, r 
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {

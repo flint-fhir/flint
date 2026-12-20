@@ -1284,3 +1284,47 @@ func TestSecurityHardening_BinaryRawResponseXSSDefense(t *testing.T) {
 	assert.Equal(t, "default-src 'none'; sandbox", plainResp.Header.Get("Content-Security-Policy"))
 	assert.Empty(t, plainResp.Header.Get("Content-Disposition"))
 }
+
+func TestSecurityHardening_GlobalSecurityHeaders(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	for _, tc := range []struct {
+		path       string
+		wantStatus int
+	}{
+		{"/healthz", http.StatusOK},
+		{"/fhir/r4/t1/metadata", http.StatusOK},
+		{"/fhir/r4/t1/Patient/does-not-exist", http.StatusNotFound},
+	} {
+		resp, err := ts.Client().Get(ts.URL + tc.path)
+		require.NoError(t, err, tc.path)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+
+		assert.Equal(t, tc.wantStatus, resp.StatusCode, tc.path)
+		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"), tc.path)
+		assert.Equal(t, "no-referrer", resp.Header.Get("Referrer-Policy"), tc.path)
+	}
+}
+
+func TestSecurityHardening_NoUnboundedRequestBodyReads(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+
+	var offenders []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		raw, readErr := os.ReadFile(f)
+		require.NoError(t, readErr, f)
+		for idx, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, "io.ReadAll(r.Body)") {
+				offenders = append(offenders, f)
+				t.Errorf("unbounded io.ReadAll(r.Body) in %s:%d: %s", f, idx+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	assert.Empty(t, offenders)
+}

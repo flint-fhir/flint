@@ -21,10 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Checked `rows.Err()` and closed SQL cursors immediately across PostgreSQL, SQLite, and Apache Doris store queries, and fixed `exitAfterDefer` resource cleanups in `cmd/certify` and `cmd/e2e`.
 - Hardened `/$docs` against reflected XSS (strict tenant slug validation, context-aware HTML/URL/JS escaping, `X-Content-Type-Options: nosniff`), confined Bundle `GET`/`HEAD` sub-requests to the active tenant with path-traversal and absolute-URL rejection, and hardened OAuth2 `redirect_uri` validation against unsafe schemes, fragments, userinfo, and missing hosts.
 - Added stored-XSS defenses (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: attachment` for active web media types) and CR/LF header sanitization on raw `Binary` read/vread responses.
+- Bounded all 28 remaining unbounded `io.ReadAll(r.Body)` IG handler reads with `io.LimitReader(r.Body, 4<<20)` (plus a static regression test) and added global `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` response headers via `securityHeadersMiddleware`.
 
 ### Changed
 
-- Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, and `server/terminology_tx.go` into focused domain files.
+- Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, `server/terminology_tx.go`, and `server/openapi.go` (extracted `server/openapi_catalog.go` and `server/docs_ui.go`) into focused domain files.
 - Expanded zero-exclusion `golangci-lint` enforcement to 18 linters (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errorlint`, `fatcontext`, `govet`, `ineffassign`, `makezero`, `mirror`, `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
 
 ## [0.10.0] - 2026-12-08

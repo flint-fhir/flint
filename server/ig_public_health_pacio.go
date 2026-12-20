@@ -2610,7 +2610,7 @@ func (s *Server) handlePublicHealthBFDRWave42(w http.ResponseWriter, r *http.Req
 	gestationalAgeWeeks := 39.0
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -2864,7 +2864,7 @@ func (s *Server) handleDaVinciCDexWave42(w http.ResponseWriter, r *http.Request)
 	questionnaireCanonical := "http://hl7.org/fhir/us/davinci-cdex/Questionnaire/cdex-questionnaire-example1"
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -3042,7 +3042,7 @@ func (s *Server) handleMCODERadiotherapyWave42(w http.ResponseWriter, r *http.Re
 	fractionsDelivered := 25
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -3212,7 +3212,7 @@ func (s *Server) handlePublicHealthIISWave43(w http.ResponseWriter, r *http.Requ
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -3385,7 +3385,7 @@ func (s *Server) handleDaVinciCDexSignatureWave43(w http.ResponseWriter, r *http
 	bundleID := firstNonEmptyStr(resID, "cdex-signed-bundle-1")
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -3536,7 +3536,7 @@ func (s *Server) handleMCODEGenomicsWave43(w http.ResponseWriter, r *http.Reques
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -3733,7 +3733,7 @@ func (s *Server) handlePublicHealthNBSWave44(w http.ResponseWriter, r *http.Requ
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -3912,7 +3912,7 @@ func (s *Server) handleDaVinciPCTWave44(w http.ResponseWriter, r *http.Request) 
 	memberCostShare := 250.0
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
@@ -4061,7 +4061,7 @@ func (s *Server) handleVulcanICSRAndSOAWave44(w http.ResponseWriter, r *http.Req
 	studyID := strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("study")), "ResearchStudy/")
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)

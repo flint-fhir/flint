@@ -30,7 +30,7 @@ func (s *Server) handlePublicHealthECRWave45(w http.ResponseWriter, r *http.Requ
 	), "Patient/"), "Bundle/")
 
 	if r.Body != nil && r.Method == http.MethodPost {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -201,7 +201,7 @@ func (s *Server) handleGravitySDOHWave45(w http.ResponseWriter, r *http.Request,
 	), "Patient/"), "QuestionnaireResponse/"), "Task/")
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -460,7 +460,7 @@ func (s *Server) handleVulcanESourceWave45(w http.ResponseWriter, r *http.Reques
 	), "Patient/"), "ResearchSubject/"), "ResearchStudy/")
 
 	if r.Body != nil && r.Method == http.MethodPost {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -606,7 +606,7 @@ func (s *Server) handlePublicHealthELRAndCCRRWave46(w http.ResponseWriter, r *ht
 	), "Patient/"), "Bundle/")
 
 	if r.Body != nil && r.Method == http.MethodPost {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -875,7 +875,7 @@ func (s *Server) handleCARINBBAndRTPBCWave46(w http.ResponseWriter, r *http.Requ
 	), "Patient/"), "ExplanationOfBenefit/")
 
 	if r.Body != nil && r.Method == http.MethodPost {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -1067,7 +1067,7 @@ func (s *Server) handlePACIOTOCAndADIWave46(w http.ResponseWriter, r *http.Reque
 	), "Patient/"), "Composition/"), "Consent/")
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -1226,7 +1226,7 @@ func (s *Server) handleNHSNHAIAURWave47(w http.ResponseWriter, r *http.Request, 
 	), "Patient/"), "MeasureReport/")
 
 	if r.Body != nil && r.Method == http.MethodPost {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -1372,7 +1372,7 @@ func (s *Server) handleCodeXMCODEWave47(w http.ResponseWriter, r *http.Request, 
 	), "Patient/"), "Observation/")
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -1654,7 +1654,7 @@ func (s *Server) handleFASTNDHNetworkWave47(w http.ResponseWriter, r *http.Reque
 	netParam := strings.TrimPrefix(strings.TrimSpace(q.Get("network")), "Organization/")
 	oaParam := strings.TrimPrefix(strings.TrimSpace(q.Get("organizationAffiliation")), "OrganizationAffiliation/")
 	if r.Body != nil && r.Method == http.MethodPost {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -1836,7 +1836,7 @@ func (s *Server) handleDaVinciRAAndCDexWave49(w http.ResponseWriter, r *http.Req
 
 	var body map[string]any
 	if r.Body != nil {
-		if raw, err := io.ReadAll(r.Body); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20)); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 			body, _ = s.decodeOperationBodyMap(r, raw, "Parameters")
 		}
 	}
@@ -2202,7 +2202,7 @@ func (s *Server) handleNHSNDQMWave49(w http.ResponseWriter, r *http.Request, op 
 
 	var body map[string]any
 	if r.Body != nil {
-		if raw, err := io.ReadAll(r.Body); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20)); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 			body, _ = s.decodeOperationBodyMap(r, raw, "Parameters")
 		}
 	}
@@ -2519,7 +2519,7 @@ func (s *Server) handleDaVinciBurdenReductionWave50(w http.ResponseWriter, r *ht
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {
@@ -2898,7 +2898,7 @@ func (s *Server) handleFASTNDHVerifyAndDirectoryWave50(w http.ResponseWriter, r 
 	}
 
 	if r.Body != nil {
-		raw, _ := io.ReadAll(r.Body)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				if params, ok := body["parameter"].([]any); ok {

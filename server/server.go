@@ -464,13 +464,15 @@ func (s *Server) RegisterIndexExtractor(resType string, fn store.IndexExtractorF
 func (s *Server) Handler() http.Handler {
 	return s.telemetryMiddleware(
 		s.metricsMiddleware(
-			s.corsMiddleware(
-				s.tenantRoutingMiddleware(
-					s.xmlNegotiationMiddleware(
-						s.auditMiddleware(
-							s.authMiddleware(
-								s.rateLimitMiddleware(
-									s.idempotencyMiddleware(s.fhirRouter()),
+			s.securityHeadersMiddleware(
+				s.corsMiddleware(
+					s.tenantRoutingMiddleware(
+						s.xmlNegotiationMiddleware(
+							s.auditMiddleware(
+								s.authMiddleware(
+									s.rateLimitMiddleware(
+										s.idempotencyMiddleware(s.fhirRouter()),
+									),
 								),
 							),
 						),
