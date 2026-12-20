@@ -294,7 +294,7 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if resTypeFromURL != "" && !strings.HasPrefix(resTypeFromURL, "$") && resTypeFromURL != "_history" && resTypeFromURL != "metadata" {
-					allowed := false
+					var allowed bool
 					if resID != "" {
 						allowed = auth.Allows(secCtx, resTypeFromURL, auth.ActionRead)
 					} else {

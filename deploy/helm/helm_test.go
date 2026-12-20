@@ -137,6 +137,7 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 	extArgs := []string{
 		"--set", "existingSecret=flint-vault-secret",
 		"--set", "store.backend=sqlite",
+		"--set", "replicaCount=1",
 	}
 	runHelm(t, append([]string{"lint", "--strict", dir}, extArgs...)...)
 	extOut := runHelm(t, append([]string{"template", "flint-ext", dir}, extArgs...)...)
@@ -146,6 +147,12 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 	require.NotEmpty(t, extDep)
 	assert.Contains(t, extDep, "name: flint-vault-secret")
 	assert.Contains(t, extDep, "mountPath: /var/lib/flint")
+
+	// 4b. SQLite backend rejects multi-replica / autoscaled deployments
+	badSQLiteCmd := exec.Command("helm", "template", "flint-bad-sqlite", dir, "--set", "store.backend=sqlite", "--set", "replicaCount=2")
+	badSQLiteOut, badSQLiteErr := badSQLiteCmd.CombinedOutput()
+	require.Error(t, badSQLiteErr, "expected helm template to reject sqlite with replicaCount=2")
+	assert.Contains(t, string(badSQLiteOut), "SQLite backend uses ephemeral per-pod emptyDir storage")
 
 	// 5. OCI chart archive packaging verification
 	pkgDir := t.TempDir()

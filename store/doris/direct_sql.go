@@ -508,7 +508,7 @@ func (s *Store) writeBatchSQL(ctx context.Context, inputs []store.ResourceInput)
 		}
 		newVer := curVersion + 1
 		newPubGen := ComputePublicationGeneration(in.PublicationGeneration, prevPubGen, now)
-		canonicalAPID := ""
+		var canonicalAPID string
 		if strings.EqualFold(in.ResType, "Patient") {
 			canonicalAPID = pendingAPID[in.ResID]
 		} else {
@@ -799,7 +799,7 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 
 				newVersion := curVersion + 1
 				newPubGen := ComputePublicationGeneration(in.PublicationGeneration, prevPubGen, now)
-				canonicalAPID := ""
+				var canonicalAPID string
 				if strings.EqualFold(in.ResType, "Patient") {
 					canonicalAPID = pendingAPID[in.ResID]
 				} else {

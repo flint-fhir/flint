@@ -1433,7 +1433,6 @@ func (b *bundleBuilder) mapORMOrders(msg *Message, patID, encID string, condRefs
 		case "ORC":
 			if cur != nil && (cur.orc != nil || cur.obr != nil) {
 				groups = append(groups, cur)
-				cur = nil
 			}
 			cur = &ormGroup{orc: seg}
 		case "OBR":

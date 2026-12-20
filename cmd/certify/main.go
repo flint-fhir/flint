@@ -45,7 +45,6 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
 
 	code := runCertifyCLI(
 		ctx,
@@ -54,6 +53,7 @@ func main() {
 		os.Stdout,
 		os.Stderr,
 	)
+	cancel()
 	if code != 0 {
 		os.Exit(code)
 	}

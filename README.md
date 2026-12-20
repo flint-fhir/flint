@@ -266,15 +266,19 @@ docker run --rm --entrypoint /usr/local/bin/certify \
 
 ### Runtime Configuration (`flintd` CLI Flags & Environment Variables)
 
-CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=doris|sqlite|none`, `--sqlite-dsn=flint.db|:memory:`, `--tenant-isolation=schema|shared`, `--referential-integrity=lenient|strict`, `--tls-cert-file=<pem>`, `--tls-key-file=<pem>`, `--ig-package=<path>`, `--ig-load-examples`, `--mllp-addr=<host:port>`, `--mllp-tenant=<slug>`, `--tx-server-url=<url>`, `--tx-timeout=5s`, `--tx-cache-ttl=15m`, `--tx-cache-max-entries=4096`, `--tx-auth-header=<hdr>`, `--tx-fail-open=true|false`, `--patient-matcher-mode=builtin|connect|grpc`, `--patient-matcher-endpoint=<url|host:port>`, `--patient-matcher-timeout=3s`, `--patient-matcher-auth-header=<hdr>`, `--patient-matcher-fail-open=true|false`, `--patient-matcher-insecure-grpc=true|false`.
+CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=doris|sqlite|none`, `--sqlite-dsn=flint.db|:memory:`, `--tenant-isolation=schema|shared`, `--referential-integrity=lenient|strict`, `--export-artifact-dir=<path>`, `--tls-cert-file=<pem>`, `--tls-key-file=<pem>`, `--ig-package=<path>`, `--ig-load-examples`, `--mllp-addr=<host:port>`, `--mllp-tenant=<slug>`, `--tx-server-url=<url>`, `--tx-timeout=5s`, `--tx-cache-ttl=15m`, `--tx-cache-max-entries=4096`, `--tx-auth-header=<hdr>`, `--tx-fail-open=true|false`, `--patient-matcher-mode=builtin|connect|grpc`, `--patient-matcher-endpoint=<url|host:port>`, `--patient-matcher-timeout=3s`, `--patient-matcher-auth-header=<hdr>`, `--patient-matcher-fail-open=true|false`, `--patient-matcher-insecure-grpc=true|false`.
 
 | Environment Variable | Default | Backend / Scope | Description |
 |:---------------------|:--------|:----------------|:------------|
 | `FLINT_STORE_BACKEND` | `postgres` | All | Primary operational `store.Store` backend: `postgres`, `sqlite`, or `doris` (also `--store`) |
 | `FLINT_ANALYTICS_BACKEND` | `none` | Hybrid OLAP | Optional `store.AnalyticalStore` replica paired via `HybridStore`: `doris`, `sqlite`, or `none` (also `--analytics-store`) |
+| `FLINT_HYBRID_OUTBOX_INTERVAL` | `5s` | Hybrid OLAP | Background retry interval for durable `HybridStore` replication outbox entries (`0`/`off`/`false`/`disabled` disables worker) |
 | `FLINT_REFERENTIAL_INTEGRITY` | `lenient` | API Layer | Referential integrity mode (`lenient` or `strict` — rejects dangling local references with `422` and inbound-referenced deletes with `409 Conflict` unless `?_cascade=delete` is passed; also `--referential-integrity`) |
 | `FLINT_ADDR` | `:8080` | API Layer | HTTP listen address |
+| `FLINT_SHUTDOWN_TIMEOUT` | `30s` | API Layer | Graceful HTTP/MLLP shutdown drain timeout |
+| `FLINT_EXPORT_ARTIFACT_DIR` | *(empty — in-memory)* | API Layer | Filesystem directory for streaming Bulk Data `$export` NDJSON artifacts (also `--export-artifact-dir`) |
 | `FLINT_POSTGRES_DSN` | `postgres://flint:flint@localhost:5432/flint?sslmode=disable` | `postgres` | PostgreSQL connection string (auto-runs embedded migrations on boot) |
+| `FLINT_PG_MAX_OPEN_CONNS` / `FLINT_PG_MAX_IDLE_CONNS` / `FLINT_PG_CONN_MAX_LIFETIME` / `FLINT_PG_CONN_MAX_IDLE_TIME` | *(driver defaults)* | `postgres` | Explicit PostgreSQL SQL connection pool limits and connection lifetimes |
 | `FLINT_TENANT_ISOLATION` | `schema` | `postgres` | Multi-tenant physical isolation mode: `schema` (`tenant_<slug>` schemas) or `shared` (PostgreSQL RLS) |
 | `FLINT_TENANT_AUTO_PROVISION` | `true` | `postgres` | Automatically provision `tenant_<slug>` schema on first write (`false` disables auto-provisioning) |
 | `FLINT_TENANT_ROLE_SWITCH` | `false` | `postgres` | Enable per-transaction PostgreSQL `SET LOCAL ROLE` tenant role switching |

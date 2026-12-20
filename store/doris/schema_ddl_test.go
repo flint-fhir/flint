@@ -426,7 +426,7 @@ func TestDoris4xDDLHardConstraints(t *testing.T) {
 	} {
 		raw, err := os.ReadFile(rel)
 		require.NoError(t, err, "read %s", rel)
-		assert.False(t, reForbiddenZeroBlob.MatchString(string(raw)), "iceberg DDL %s contains forbidden blob/JSON/STRUCT token", rel)
+		assert.False(t, reForbiddenZeroBlob.Match(raw), "iceberg DDL %s contains forbidden blob/JSON/STRUCT token", rel)
 	}
 }
 

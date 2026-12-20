@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Graceful HTTP/MLLP shutdown (`FLINT_SHUTDOWN_TIMEOUT`), explicit PostgreSQL connection pool controls (`FLINT_PG_MAX_OPEN_CONNS`, `FLINT_PG_MAX_IDLE_CONNS`, `FLINT_PG_CONN_MAX_LIFETIME`, `FLINT_PG_CONN_MAX_IDLE_TIME`), and Helm chart configuration for shutdown, pool limits, export artifacts, and hybrid outbox replay.
+- Pluggable streaming Bulk Data `$export` artifact storage (`server.ExportArtifactStore` + atomic `FileExportArtifactStore`, `--export-artifact-dir` / `FLINT_EXPORT_ARTIFACT_DIR`).
+- Durable `HybridStore` replication retry outbox (`ClusterStateRecord`-backed, coalesced per resource, `ReplayReplicationOutbox`, `PendingOutboxCount`, `StartOutboxReplayWorker`), wired into `Server.StartHybridOutboxWorker`, `FLINT_HYBRID_OUTBOX_INTERVAL`, Prometheus metrics (`flint_hybrid_outbox_pending`, `flint_hybrid_outbox_replayed_total`), and `$sync-analytics` (`outboxReplayed`, `outboxPending`).
+- `store.ErrNotFound` sentinel error across storage backends, decoupling `server/` from `database/sql`.
+
+### Fixed
+
+- Fail-closed SMART v2 scope enforcement, distributed cluster-state `Idempotency-Key` persistence, and per-resource striped locking with monotonic version ordering in `HybridStore`.
+- Unwrapped wrapped `HybridStore` instances via `s.hybridStore()` in `$sync-analytics` and replayed pending outbox deletes before tenant backfill.
+- Checked `rows.Err()` and closed SQL cursors immediately across PostgreSQL, SQLite, and Apache Doris store queries, and fixed `exitAfterDefer` resource cleanups in `cmd/certify` and `cmd/e2e`.
+
+### Changed
+
+- Split monolithic `server/plandef.go`, `server/server.go`, and `server/sqlonfhir.go` into focused domain files.
+- Expanded zero-exclusion `golangci-lint` enforcement to 18 linters (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errorlint`, `fatcontext`, `govet`, `ineffassign`, `makezero`, `mirror`, `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
+
 ## [0.10.0] - 2026-12-08
 
 ### Added

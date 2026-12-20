@@ -128,7 +128,8 @@ When no `AnalyticalStore` is configured (`--analytics-store=none`), `server.Serv
 [`store.HybridStore`](../store/hybrid.go) composes any operational `store.Store` primary (such as PostgreSQL) with a dedicated `store.AnalyticalStore` replica (such as Apache Doris or SQLite):
 
 - Every committed operational mutation (`WriteResourceWithMeta`, `DeleteResource`, `Conditional*`, `ExecuteTransactionBundle`) is synchronously or group-commit replicated to the analytical store.
-- `POST /fhir/r4/{tenant}/$sync-analytics` backfills existing primary resources into the analytical replica idempotently and reports `X-Flint-Analytics-Backend` headers on OLAP-accelerated responses.
+- Failed replications are durably enqueued in a coalesced, `ClusterStateRecord`-backed retry outbox and drained automatically in the background via `StartOutboxReplayWorker` (`FLINT_HYBRID_OUTBOX_INTERVAL`, Prometheus `flint_hybrid_outbox_pending` and `flint_hybrid_outbox_replayed_total` metrics).
+- `POST /fhir/r4/{tenant}/$sync-analytics` replays pending outbox entries (including deletes) before backfilling existing primary resources into the analytical replica idempotently, reports `outboxReplayed` / `outboxPending`, and sets `X-Flint-Analytical-Backend` headers on OLAP-accelerated responses.
 
 ### 4.4 Physical Package Decoupling & CI Import Guard (`store/architecture_test.go`)
 

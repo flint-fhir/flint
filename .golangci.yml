@@ -8,16 +8,23 @@ run:
 
 linters:
   enable:
+    - asciicheck
+    - bidichk
     - bodyclose
     - copyloopvar
     - durationcheck
     - errorlint
+    - fatcontext
     - govet
     - ineffassign
+    - makezero
+    - mirror
+    - reassign
     - rowserrcheck
     - sqlclosecheck
     - staticcheck
     - unconvert
     - unused
+    - wastedassign
   disable:
     - errcheck
