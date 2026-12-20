@@ -188,7 +188,7 @@ module FlintTrack8Payloads
             {
               system: 'http://www.ama-assn.org/go/cpt',
               code: '99213',
-              display: 'Established patient office or other outpatient visit, 20-29 minutes'
+              display: 'Office or other outpatient visit for the evaluation and management of an established patient, which requires a medically appropriate history and/or examination and low level of medical decision making. When using total time on the date of the encounter for code selection, 20 minutes must be met or exceeded.'
             }
           ]
         }
@@ -290,7 +290,7 @@ module FlintTrack8Payloads
             {
               system: 'http://www.ama-assn.org/go/cpt',
               code: '99214',
-              display: 'Established patient office or other outpatient visit, 30-39 minutes'
+              display: 'Office or other outpatient visit for the evaluation and management of an established patient, which requires a medically appropriate history and/or examination and moderate level of medical decision making. When using total time on the date of the encounter for code selection, 30 minutes must be met or exceeded.'
             }
           ]
         }

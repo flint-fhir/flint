@@ -509,7 +509,7 @@ func (s *Server) handleCRDServiceInvoke(w http.ResponseWriter, r *http.Request, 
 				map[string]any{"url": "doc-needed", "valueCode": "clinical"},
 				map[string]any{
 					"url":         "billingCode",
-					"valueCoding": map[string]any{"system": "http://www.ama-assn.org/go/cpt", "code": "99213", "display": "Established patient office or other outpatient visit, 20-29 minutes"},
+					"valueCoding": map[string]any{"system": "http://www.ama-assn.org/go/cpt", "code": "99213", "display": "Office or other outpatient visit for the evaluation and management of an established patient, which requires a medically appropriate history and/or examination and low level of medical decision making. When using total time on the date of the encounter for code selection, 20 minutes must be met or exceeded."},
 				},
 				map[string]any{"url": "questionnaire", "valueCanonical": "http://flint.health/fhir/Questionnaire/dtr-home-oxygen|2.2.0"},
 				map[string]any{"url": "date", "valueDate": today},
