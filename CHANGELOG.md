@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fail-closed SMART v2 scope enforcement, distributed cluster-state `Idempotency-Key` persistence, and per-resource striped locking with monotonic version ordering in `HybridStore`.
 - Unwrapped wrapped `HybridStore` instances via `s.hybridStore()` in `$sync-analytics` and replayed pending outbox deletes before tenant backfill.
 - Checked `rows.Err()` and closed SQL cursors immediately across PostgreSQL, SQLite, and Apache Doris store queries, and fixed `exitAfterDefer` resource cleanups in `cmd/certify` and `cmd/e2e`.
+- Hardened `/$docs` against reflected XSS (strict tenant slug validation, context-aware HTML/URL/JS escaping, `X-Content-Type-Options: nosniff`), confined Bundle `GET`/`HEAD` sub-requests to the active tenant with path-traversal and absolute-URL rejection, and hardened OAuth2 `redirect_uri` validation against unsafe schemes, fragments, userinfo, and missing hosts.
 
 ### Changed
 

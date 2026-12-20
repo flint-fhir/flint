@@ -3,7 +3,9 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -6684,6 +6686,26 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(spec)
 }
 
+func isValidDocsTenantSlug(tenant string) bool {
+	if len(tenant) == 0 || len(tenant) > 64 {
+		return false
+	}
+	for i := 0; i < len(tenant); i++ {
+		c := tenant[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !isAlphaNum {
+				return false
+			}
+			continue
+		}
+		if !isAlphaNum && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return !strings.Contains(tenant, "..")
+}
+
 // handleDocsUI serves GET /fhir/r4/$docs and GET /fhir/r4/{tenant}/$docs — a self-contained
 // interactive OpenAPI 3.1 & FHIR R4 Conformance Explorer with zero external runtime dependencies.
 func (s *Server) handleDocsUI(w http.ResponseWriter, r *http.Request) {
@@ -6694,11 +6716,25 @@ func (s *Server) handleDocsUI(w http.ResponseWriter, r *http.Request) {
 	if tenant == "" {
 		tenant = "demo"
 	}
+	if !isValidDocsTenantSlug(tenant) {
+		writeOperationOutcome(w, http.StatusBadRequest, "invalid", "invalid tenant identifier")
+		return
+	}
+
+	tenantHTML := html.EscapeString(tenant)
+	tenantURL := url.PathEscape(tenant)
+	tenantJSBytes, _ := json.Marshal(tenant)
+
+	htmlBody := strings.NewReplacer(
+		"{{TENANT_HTML}}", tenantHTML,
+		"{{TENANT_URL}}", tenantURL,
+		"{{TENANT_JS}}", string(tenantJSBytes),
+	).Replace(docsHTMLTemplate)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	html := strings.ReplaceAll(docsHTMLTemplate, "{{TENANT}}", tenant)
-	_, _ = w.Write([]byte(html))
+	_, _ = w.Write([]byte(htmlBody))
 }
 
 const docsHTMLTemplate = `<!DOCTYPE html>
@@ -6706,7 +6742,7 @@ const docsHTMLTemplate = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Flint FHIR R4 API, SMART v2 Sandbox &amp; Conformance Explorer ({{TENANT}})</title>
+  <title>Flint FHIR R4 API, SMART v2 Sandbox &amp; Conformance Explorer ({{TENANT_HTML}})</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -6872,8 +6908,8 @@ const docsHTMLTemplate = `<!DOCTYPE html>
       <button class="btn btn-secondary" onclick="mintToken('system/*.cruds', '')">Mint System Admin Token</button>
       <button class="btn btn-secondary" onclick="mintToken('patient/*.rs', 'example-patient-1')">Mint Patient Token (example-patient-1)</button>
       <button class="btn btn-secondary" onclick="mintToken('patient/Observation.rs?category=vital-signs', 'example-patient-1')">Mint Granular Vital-Signs Token</button>
-      <a class="btn" href="/fhir/r4/{{TENANT}}/openapi.json" target="_blank">OpenAPI 3.1 JSON</a>
-      <a class="btn" href="/fhir/r4/{{TENANT}}/metadata" target="_blank">CapabilityStatement</a>
+      <a class="btn" href="/fhir/r4/{{TENANT_URL}}/openapi.json" target="_blank">OpenAPI 3.1 JSON</a>
+      <a class="btn" href="/fhir/r4/{{TENANT_URL}}/metadata" target="_blank">CapabilityStatement</a>
     </div>
   </header>
   <main>
@@ -6917,7 +6953,7 @@ const docsHTMLTemplate = `<!DOCTYPE html>
     <div id="endpointsContainer">Loading OpenAPI 3.1 specification...</div>
   </main>
   <script>
-    const tenant = "{{TENANT}}";
+    const tenant = {{TENANT_JS}};
     const specUrl = "/fhir/r4/" + tenant + "/openapi.json";
 
     const clinicalRecipes = [

@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1099,4 +1100,130 @@ func TestSecurityHardening_IdempotencyDistributedLeaseAndNilLogger(t *testing.T)
 		}, map[string]any{"resourceType": "Patient"})
 		assert.Equal(t, http.StatusServiceUnavailable, respMemValid.StatusCode)
 	})
+}
+
+func TestSecurityHardening_DocsUIRejectsXSS(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	for _, bad := range []string{
+		`";</script><script>alert(1)</script>`,
+		`../etc`,
+		`-leading-dash`,
+	} {
+		resp, err := ts.Client().Get(ts.URL + "/fhir/r4/$docs?tenant=" + url.QueryEscape(bad))
+		require.NoError(t, err)
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "tenant=%q", bad)
+		assert.NotContains(t, string(body), "<script>alert(1)</script>")
+	}
+
+	resp, err := ts.Client().Get(ts.URL + "/fhir/r4/$docs?tenant=acme-clinic_1")
+	require.NoError(t, err)
+	body, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, readErr)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"))
+	assert.Contains(t, string(body), `const tenant = "acme-clinic_1";`)
+	assert.Contains(t, string(body), `/fhir/r4/acme-clinic_1/openapi.json`)
+
+	respDef, err := ts.Client().Get(ts.URL + "/fhir/r4/$docs")
+	require.NoError(t, err)
+	bodyDef, readErr := io.ReadAll(respDef.Body)
+	_ = respDef.Body.Close()
+	require.NoError(t, readErr)
+	assert.Equal(t, http.StatusOK, respDef.StatusCode)
+	assert.Contains(t, string(bodyDef), `const tenant = "demo";`)
+}
+
+func TestSecurityHardening_BundleGetEntryTenantConfinement(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	respA, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/tenant-a/Patient", nil, map[string]any{
+		"resourceType": "Patient",
+		"name":         []map[string]any{{"family": "FamilyA"}},
+	})
+	require.Equal(t, http.StatusCreated, respA.StatusCode)
+
+	respB, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/tenant-b/Patient", nil, map[string]any{
+		"resourceType": "Patient",
+		"name":         []map[string]any{{"family": "FamilyB"}},
+	})
+	require.Equal(t, http.StatusCreated, respB.StatusCode)
+
+	batch := map[string]any{
+		"resourceType": "Bundle",
+		"type":         "batch",
+		"entry": []map[string]any{
+			{"request": map[string]any{"method": "GET", "url": "Patient"}},
+			{"request": map[string]any{"method": "GET", "url": "fhir/r4/tenant-b/Patient"}},
+			{"request": map[string]any{"method": "GET", "url": "../tenant-b/Patient"}},
+			{"request": map[string]any{"method": "GET", "url": "..%2Ftenant-b%2FPatient"}},
+			{"request": map[string]any{"method": "GET", "url": "https://evil.example/fhir/r4/tenant-a/Patient"}},
+		},
+	}
+
+	respBatch, rawBatch := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/tenant-a", nil, batch)
+	require.Equal(t, http.StatusOK, respBatch.StatusCode)
+
+	var out struct {
+		Entry []struct {
+			Resource json.RawMessage `json:"resource"`
+			Response struct {
+				Status string `json:"status"`
+			} `json:"response"`
+		} `json:"entry"`
+	}
+	require.NoError(t, json.Unmarshal(rawBatch, &out))
+	require.Len(t, out.Entry, 5)
+
+	assert.True(t, strings.HasPrefix(out.Entry[0].Response.Status, "200"), out.Entry[0].Response.Status)
+	assert.Contains(t, string(out.Entry[0].Resource), "FamilyA")
+	assert.NotContains(t, string(out.Entry[0].Resource), "FamilyB")
+
+	assert.True(t, strings.HasPrefix(out.Entry[1].Response.Status, "403"), out.Entry[1].Response.Status)
+	assert.True(t, strings.HasPrefix(out.Entry[2].Response.Status, "400"), out.Entry[2].Response.Status)
+	assert.True(t, strings.HasPrefix(out.Entry[3].Response.Status, "400"), out.Entry[3].Response.Status)
+	assert.True(t, strings.HasPrefix(out.Entry[4].Response.Status, "400"), out.Entry[4].Response.Status)
+}
+
+func TestSecurityHardening_OAuthAuthorizeRedirectURIValidation(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"vbscript:msgbox(1)",
+		"file:///etc/passwd",
+		"https://app.example/cb#frag",
+		"https://good@evil.example/cb",
+		"https:///nohost",
+	} {
+		reqURL := ts.URL + "/oauth2/authorize?response_type=code&client_id=test-app&redirect_uri=" + url.QueryEscape(bad)
+		resp, err := noRedirect.Get(reqURL)
+		require.NoError(t, err, bad)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "bad redirect_uri=%q", bad)
+	}
+
+	for _, good := range []string{
+		"https://app.example/cb",
+		"http://127.0.0.1:8080/cb",
+		"myapp://callback",
+	} {
+		reqURL := ts.URL + "/oauth2/authorize?response_type=code&client_id=test-app&redirect_uri=" + url.QueryEscape(good)
+		resp, err := noRedirect.Get(reqURL)
+		require.NoError(t, err, good)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusFound, resp.StatusCode, "good redirect_uri=%q", good)
+	}
 }

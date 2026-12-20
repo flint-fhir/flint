@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -1564,6 +1566,42 @@ func (r *bundleSubResponseRecorder) Write(b []byte) (int, error) {
 	return r.body.Write(b)
 }
 
+func resolveBundleSubRequestURL(tenant, rawURL, resolvedURL string) (string, int, string) {
+	trimmed := strings.TrimSpace(resolvedURL)
+	if strings.ContainsAny(trimmed, "\r\n\\") {
+		return "", http.StatusBadRequest, fmt.Sprintf("invalid bundle request url %q", rawURL)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" {
+		return "", http.StatusBadRequest, fmt.Sprintf("bundle request url %q must be a relative FHIR path", rawURL)
+	}
+	pathPart, queryPart, hasQuery := strings.Cut(trimmed, "?")
+	for _, p := range []string{pathPart, parsed.Path} {
+		for _, seg := range strings.Split(p, "/") {
+			if seg == ".." {
+				return "", http.StatusBadRequest, fmt.Sprintf("path traversal is not permitted in bundle request url %q", rawURL)
+			}
+		}
+	}
+	cleanPath := path.Clean("/" + pathPart)
+	tenantPrefix := "/fhir/r4/" + tenant
+	var targetPath string
+	if strings.HasPrefix(cleanPath, "/fhir/r4/") || cleanPath == "/fhir/r4" {
+		if cleanPath != tenantPrefix && !strings.HasPrefix(cleanPath, tenantPrefix+"/") {
+			return "", http.StatusForbidden, fmt.Sprintf("cross-tenant bundle request %q is not permitted for tenant %q", rawURL, tenant)
+		}
+		targetPath = cleanPath
+	} else if cleanPath == "/" {
+		targetPath = tenantPrefix
+	} else {
+		targetPath = tenantPrefix + cleanPath
+	}
+	if hasQuery {
+		return targetPath + "?" + queryPart, 0, ""
+	}
+	return targetPath, 0, ""
+}
+
 func (s *Server) executeBundleGetEntry(r *http.Request, tenant string, entryReq *bundleEntryRequest, urnMap map[string]string) (map[string]any, int) {
 	rawURL := ""
 	method := http.MethodGet
@@ -1579,11 +1617,10 @@ func (s *Server) executeBundleGetEntry(r *http.Request, tenant string, entryReq 
 			resolvedURL = strings.ReplaceAll(resolvedURL, urn, ref)
 		}
 	}
-	cleanRel := strings.TrimLeft(resolvedURL, "/")
-	if !strings.HasPrefix(cleanRel, "fhir/r4/") {
-		cleanRel = "fhir/r4/" + tenant + "/" + cleanRel
+	targetURL, errStatus, errMsg := resolveBundleSubRequestURL(tenant, rawURL, resolvedURL)
+	if errStatus != 0 {
+		return bundleErrorResponse(errStatus, errMsg), errStatus
 	}
-	targetURL := "/" + cleanRel
 	subReq, err := http.NewRequestWithContext(r.Context(), method, targetURL, nil)
 	if err != nil {
 		return bundleErrorResponse(http.StatusBadRequest, fmt.Sprintf("invalid %s url %q: %v", method, rawURL, err)), http.StatusBadRequest
