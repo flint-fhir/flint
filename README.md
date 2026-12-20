@@ -323,13 +323,14 @@ CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=dori
 | `FLINT_REQUIRE_TENANT_CLAIM` | `false` | Security | Reject tokens lacking an active tenant or tenant grant (`403 Forbidden`) |
 | `FLINT_DISABLE_UNAUTH_ENDPOINTS` | `false` | Security | Require auth on public `$bulk-publish`, `$uds-plus-*`, and `$health-cards-*` routes |
 | `FLINT_DISALLOW_PRIVATE_WEBHOOKS` | `false` | Security | Block loopback, RFC 1918 private IPs, `localhost`, and `*.internal` targets on outbound Subscription, Bulk `$import`, Da Vinci CRD, and CDS Hooks JKU HTTP requests |
-| `FLINT_ALLOWED_ORIGINS` | `*` *(when empty)* | Security | Comma-separated CORS origin allowlist |
+| `FLINT_ALLOWED_ORIGINS` | `*` *(when empty)* | Security | Comma-separated origin allowlist for CORS and `$subscriptions-ws` WebSocket CSWSH validation |
 | `FLINT_TENANT_HEADER` | `X-Azra-Tenant-Id` | Routing | HTTP header for flat `/fhir/r4/...` tenant routing (`-`/`none` disables) |
 | `FLINT_REQUIRE_TENANT_HEADER` | `false` | Routing | Require configured tenant header on clinical FHIR endpoints (`400`) |
 | `FLINT_LOCK_REFERENTIAL_INTEGRITY` | `false` | Safeguards | Ignore per-request `X-Flint-Referential-Integrity` header overrides |
 | `FLINT_LOCAL_REFERENCES_ONLY` | `false` | Safeguards | Reject external `http(s)://` and unresolved `urn:` references (`422`) |
 | `FLINT_MAX_BUNDLE_BYTES` | `52428800` *(50 MiB)* | Safeguards | Maximum `Bundle` payload size (`413`) |
 | `FLINT_MAX_BUNDLE_ENTRIES` | `0` *(unlimited)* | Safeguards | Maximum entries permitted per `Bundle` (`413`) |
+| `FLINT_MAX_WS_CONNS` | `1024` | Safeguards | Maximum concurrent `$subscriptions-ws` WebSocket connections (`503` when full) |
 | `FLINT_DENIED_RESOURCE_TYPES` | *(empty)* | Safeguards | Comma-separated FHIR resource types blocked with `403 Forbidden` |
 | `FLINT_RATE_LIMIT_RPS` / `FLINT_RATE_LIMIT_BURST` | `0` *(disabled)* | Safeguards | Per-tenant token-bucket rate limit & burst (`429 Retry-After`) |
 | `FLINT_IDEMPOTENCY_TTL` | `24h` | Reliability | TTL for cluster-persisted `Idempotency-Key` / `X-Idempotency-Key` entries |
@@ -341,6 +342,7 @@ CLI flags: `--version`, `--store=postgres|sqlite|doris`, `--analytics-store=dori
 | `FLINT_TX_FAIL_OPEN` | `true` | Terminology | Fail-open (`true`) or fail-closed (`false`) when upstream terminology server is unreachable (also `--tx-fail-open`) |
 | `FLINT_MLLP_ADDR` | *(empty — disabled)* | HL7 v2 MLLP | Optional TCP listen address for HL7 v2.x MLLP v1 (`0x0B...0x1C 0x0D`) ingestion (e.g. `:2575`; also `--mllp-addr`) |
 | `FLINT_MLLP_TENANT` | `default` | HL7 v2 MLLP | Target tenant slug for inbound MLLP TCP messages (also `--mllp-tenant`) |
+| `FLINT_MLLP_MAX_CONNS` | `1024` | HL7 v2 MLLP | Maximum concurrent inbound MLLP TCP connections |
 | `FLINT_AUTOMQ_BROKERS` | *(empty — disabled)* | CDC Add-On | Comma-separated Kafka/AutoMQ brokers for `pkg/cdc` resource event streaming |
 | `FLINT_SCHEMA_REGISTRY_URL` | *(empty)* | CDC Add-On | Optional Schema Registry endpoint for AutoMQ Table Topic registration |
 
