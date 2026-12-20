@@ -1168,6 +1168,11 @@ func (s *Store) Reindex(ctx context.Context, params store.ReindexParams) (*store
 	return out, nil
 }
 
+// RefreshAnalyticsMTMVs is a no-op on SQLite since Doris asynchronous MTMVs are only maintained on Apache Doris.
+func (s *Store) RefreshAnalyticsMTMVs(_ context.Context, _ string, _ []string, _ bool) (*store.RefreshAnalyticsViewsResult, error) {
+	return &store.RefreshAnalyticsViewsResult{}, nil
+}
+
 func cloneSearchIndexes(idx *store.SearchIndexes) *store.SearchIndexes {
 	if idx == nil {
 		return nil

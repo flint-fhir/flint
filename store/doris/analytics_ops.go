@@ -55,17 +55,28 @@ func (s *Store) StreamAnalyticalExport(ctx context.Context, params store.ExportP
 	}
 
 	s.mu.RLock()
+	bucketFilter := make(map[string]bool, len(patFilter)*2)
+	for pid := range patFilter {
+		bucketFilter[pid] = true
+		if patEntry, ok := s.resources[resKey(params.TenantID, "Patient", pid)]; ok && !patEntry.stub.isDeleted && patEntry.stub.recordStatus != "MERGED_OUT" && patEntry.stub.patientID != "" {
+			bucketFilter[patEntry.stub.patientID] = true
+		}
+	}
 	var results []store.SearchResult
 	for _, entry := range s.resources {
 		stub := entry.stub
-		if stub.tenantID != params.TenantID || stub.isDeleted {
+		if stub.tenantID != params.TenantID || stub.isDeleted || stub.recordStatus == "MERGED_OUT" {
 			continue
 		}
 		if len(typeFilter) > 0 && !typeFilter[stub.resType] {
 			continue
 		}
-		if len(patFilter) > 0 && !patFilter[stub.patientID] && !patFilter[stub.fhirPatientRefID] {
-			continue
+		if len(patFilter) > 0 {
+			inCohort := bucketFilter[stub.patientID] ||
+				(patFilter[stub.fhirPatientRefID] && (stub.patientID == "" || stub.patientID == stub.fhirPatientRefID))
+			if !inCohort {
+				continue
+			}
 		}
 		if params.Since != nil && stub.lastUpdated.Before(*params.Since) {
 			continue

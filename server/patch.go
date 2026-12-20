@@ -50,6 +50,13 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("resource type %s not registered", resType))
 		return
 	}
+	if secCtx, ok := auth.FromContext(r.Context()); ok {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 
 	xProvTemplate, err := parseXProvenanceHeader(r)
 	if err != nil {
@@ -282,6 +289,14 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		if secCtx, ok := auth.FromContext(r.Context()); ok {
+			if wbErr := s.enforceWriteBoundary(r.Context(), secCtx, tenant, resType, msg, protoBytes, nil, nil); wbErr != nil {
+				statusCode, issueCode := writeBoundaryOutcome(wbErr)
+				writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+				return
+			}
+		}
+
 		if refErr := s.verifyWriteReferences(r, tenant, resType, resID, msg, protoBytes, idx, nil, nil); refErr != nil {
 			statusCode, issueCode := referenceCheckOutcome(refErr)
 			writeOperationOutcome(w, statusCode, issueCode, refErr.Error())
@@ -336,6 +351,13 @@ func (s *Server) handleConditionalUpdate(w http.ResponseWriter, r *http.Request)
 		writeOperationOutcome(w, http.StatusBadRequest, "not-supported",
 			fmt.Sprintf("resource type %s not registered", resType))
 		return
+	}
+	if secCtx, ok := auth.FromContext(r.Context()); ok {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
 	}
 
 	xProvTemplate, err := parseXProvenanceHeader(r)
@@ -438,6 +460,14 @@ func (s *Server) handleConditionalUpdate(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	bodyID := extractProtoResourceID(msg)
+
+	if hasSecCtx {
+		if wbErr := s.enforceWriteBoundary(r.Context(), secCtx, tenant, resType, msg, nil, nil, nil); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 
 	if refErr := s.verifyWriteReferences(r, tenant, resType, bodyID, msg, nil, nil, nil, nil); refErr != nil {
 		statusCode, issueCode := referenceCheckOutcome(refErr)
@@ -555,6 +585,13 @@ func (s *Server) handleConditionalPatch(w http.ResponseWriter, r *http.Request) 
 		writeOperationOutcome(w, http.StatusBadRequest, "not-supported",
 			fmt.Sprintf("resource type %s not registered", resType))
 		return
+	}
+	if secCtx, ok := auth.FromContext(r.Context()); ok {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
 	}
 	if s.store == nil {
 		writeOperationOutcome(w, http.StatusServiceUnavailable, "exception", "store not configured")

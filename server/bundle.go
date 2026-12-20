@@ -208,6 +208,7 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 	opCascade := make(map[int]bool)
 	txWrites := make(map[string]bool)
 	txDeletes := make(map[string]bool)
+	txPatientsWithAPID := make(map[string]bool)
 
 	for _, i := range order {
 		entry := bundle.Entry[i]
@@ -415,6 +416,18 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 				}
 				responseEntries[i] = bundleErrorResponse(http.StatusForbidden, msg)
 				continue
+			}
+			if method != "DELETE" {
+				if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+					statusCode, issueCode := writeBoundaryOutcome(wbErr)
+					msg := fmt.Sprintf("entry[%d]: %v", i, wbErr)
+					if isTransaction {
+						writeOperationOutcome(w, statusCode, issueCode, msg)
+						return
+					}
+					responseEntries[i] = bundleErrorResponseWithCode(statusCode, issueCode, msg)
+					continue
+				}
 			}
 		}
 
@@ -1000,6 +1013,16 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if isTransaction {
+			if hasSecCtx && s.SecurityPolicy().RequireCanonicalAPID && strings.EqualFold(resType, "Patient") {
+				if !hasCanonicalPatientAPID(msg) {
+					writeOperationOutcome(w, http.StatusUnprocessableEntity, "business-rule",
+						fmt.Sprintf("entry[%d]: %s: Patient resource must carry a non-empty %s identifier", i, errCanonicalAPIDRequired.Error(), CanonicalAPIDSystem))
+					return
+				}
+				if resID != "" {
+					txPatientsWithAPID[resID] = true
+				}
+			}
 			bundleOp := store.BundleOperation{
 				Method:            method,
 				Input:             input,
@@ -1053,6 +1076,13 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Batch mode: execute entry independently
+		if hasSecCtx {
+			if wbErr := s.enforceWriteBoundary(r.Context(), secCtx, tenant, resType, msg, protoBytes, nil, nil); wbErr != nil {
+				statusCode, issueCode := writeBoundaryOutcome(wbErr)
+				responseEntries[i] = bundleErrorResponseWithCode(statusCode, issueCode, fmt.Sprintf("entry[%d]: %v", i, wbErr))
+				continue
+			}
+		}
 		if refErr := s.verifyWriteReferences(r, tenant, resType, resID, msg, protoBytes, idx, nil, nil); refErr != nil {
 			statusCode, issueCode := referenceCheckOutcome(refErr)
 			responseEntries[i] = bundleErrorResponseWithCode(statusCode, issueCode, fmt.Sprintf("entry[%d]: %v", i, refErr))
@@ -1117,6 +1147,47 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 				status = "201 Created"
 			}
 			responseEntries[i] = s.buildBundleWriteEntry(preferReturn, tenant, resType, rec.ResID, rec.ResVersion, rec.LastUpdated, rec.ResourceProto, status)
+		}
+	}
+
+	// Enforce write boundary & canonical APID patient-reference checks for transaction write ops
+	// even if s.store is nil in unit tests, aware of Patients created/updated/deleted in this transaction.
+	if isTransaction && len(ops) > 0 && hasSecCtx && s.SecurityPolicy().RequireCanonicalAPID {
+		for _, op := range ops {
+			if op.Method == "DELETE" {
+				delID := op.Input.ResID
+				if delID == "" && op.ConditionalParams != nil && s.store != nil && strings.EqualFold(op.Input.ResType, "Patient") {
+					condCopy := *op.ConditionalParams
+					condCopy.Count = 2
+					condCopy.Offset = 0
+					if sr, sErr := s.store.Search(r.Context(), condCopy); sErr == nil && sr != nil && sr.Total == 1 && len(sr.Matches) == 1 {
+						delID = sr.Matches[0].ResID
+					}
+				}
+				if delID != "" {
+					txDeletes[op.Input.ResType+"/"+delID] = true
+				}
+				continue
+			}
+			if op.Method == "PUT" && op.ConditionalParams != nil && s.store != nil && strings.EqualFold(op.Input.ResType, "Patient") {
+				condCopy := *op.ConditionalParams
+				condCopy.Count = 2
+				condCopy.Offset = 0
+				if sr, sErr := s.store.Search(r.Context(), condCopy); sErr == nil && sr != nil && sr.Total == 1 && len(sr.Matches) == 1 {
+					txPatientsWithAPID[sr.Matches[0].ResID] = true
+				}
+			}
+		}
+		for idxOp, op := range ops {
+			if op.Method == "DELETE" {
+				continue
+			}
+			if wbErr := s.enforceWriteBoundary(r.Context(), secCtx, tenant, op.Input.ResType, nil, op.Input.ResourceProto, txPatientsWithAPID, txDeletes); wbErr != nil {
+				origIdx := opEntryIdx[idxOp]
+				statusCode, issueCode := writeBoundaryOutcome(wbErr)
+				writeOperationOutcome(w, statusCode, issueCode, fmt.Sprintf("entry[%d]: %v", origIdx, wbErr))
+				return
+			}
 		}
 	}
 

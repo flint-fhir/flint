@@ -151,6 +151,9 @@ type Store interface {
 	ConsumeClusterState(ctx context.Context, namespace, key string) (*ClusterStateRecord, bool, error)
 	DeleteClusterState(ctx context.Context, namespace, key string) (bool, error)
 	ListClusterStates(ctx context.Context, namespace, tenantID string) ([]ClusterStateRecord, error)
+
+	// Analytical Materialized Views (MTMVs)
+	RefreshAnalyticsMTMVs(ctx context.Context, tenantID string, views []string, force bool) (*RefreshAnalyticsViewsResult, error)
 }
 
 // ObservationStatsParams specifies query criteria for columnar-accelerated Observation/$stats.
@@ -210,6 +213,75 @@ type DBPoolStats struct {
 // connection pool statistics for Prometheus /metrics scraping.
 type DBStatsProvider interface {
 	DBStats() (DBPoolStats, bool)
+}
+
+// PatientReassignParams specifies parameters for an atomic patient compartment
+// merge (empty OriginSourceRecordIDs) or selective unmerge (non-empty OriginSourceRecordIDs).
+type PatientReassignParams struct {
+	TenantID              string
+	FromPatientID         string
+	ToPatientID           string
+	OriginSourceRecordIDs []string
+	PublicationGeneration int64
+}
+
+// PatientReassignResult summarizes the resources and rows reassigned by PatientReassigner.
+type PatientReassignResult struct {
+	MovedResources int64
+	MovedRows      int64
+}
+
+// PatientReassigner is an optional capability interface implemented by stores that
+// support lossless patient compartment reassignment across canonical urn:azra:apid buckets.
+type PatientReassigner interface {
+	ReassignPatientRecords(ctx context.Context, params PatientReassignParams) (PatientReassignResult, error)
+}
+
+// RefreshAnalyticsViewsResult summarizes the analytical materialized views refreshed by RefreshAnalyticsMTMVs.
+type RefreshAnalyticsViewsResult struct {
+	RefreshedViews   []string
+	SkippedDebounced bool
+}
+
+// AnalyticsMTMVDAGOrder defines the strict allowlist of Apache Doris asynchronous
+// materialized views (MTMVs) in topological DAG dependency order.
+var AnalyticsMTMVDAGOrder = []string{
+	"mv_fhir_enriched_conditions",
+	"mv_fhir_enriched_observations",
+	"mv_fhir_patient_clinical_summary",
+}
+
+// ResolveAnalyticsMTMVs validates requested view names against the strict MTMV allowlist
+// and returns the deduplicated target views ordered by DAG dependency.
+// When views is empty, all allowlisted MTMVs are returned in DAG order.
+func ResolveAnalyticsMTMVs(views []string) ([]string, error) {
+	if len(views) == 0 {
+		out := make([]string, len(AnalyticsMTMVDAGOrder))
+		copy(out, AnalyticsMTMVDAGOrder)
+		return out, nil
+	}
+
+	allowed := make(map[string]struct{}, len(AnalyticsMTMVDAGOrder))
+	for _, v := range AnalyticsMTMVDAGOrder {
+		allowed[v] = struct{}{}
+	}
+
+	requested := make(map[string]bool, len(views))
+	for _, raw := range views {
+		trimmed := strings.TrimSpace(raw)
+		if _, ok := allowed[trimmed]; !ok {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidAnalyticsView, raw)
+		}
+		requested[trimmed] = true
+	}
+
+	out := make([]string, 0, len(requested))
+	for _, v := range AnalyticsMTMVDAGOrder {
+		if requested[v] {
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 // IsNil safely reports whether a Store or AnalyticalStore interface is nil or wraps a typed-nil pointer.

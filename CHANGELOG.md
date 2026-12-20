@@ -39,6 +39,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, `server/terminology_tx.go`, `server/openapi.go` (extracted `server/openapi_catalog.go` and `server/docs_ui.go`), `server/ig_public_health_pacio.go` (split into `ig_public_health.go`, `ig_pacio.go`, `ig_davinci_carin_fast.go`, and `ig_oncology_research.go`), `server/ig_exchange_directory.go` (extracted `ig_member_match_adt.go`, `ig_plannet_sdoh_consent.go`, and `ig_carin_ecr_vrdr.go`), `server/ig_public_health_waves45_50.go` (extracted `ig_davinci_fast_waves46_50.go` and `ig_specialty_waves45_47.go`), `server/ig_clinical_cards_crd.go` (extracted `ig_claims_risk_schedule.go`, `ig_crd_adverse_careplan.go`, and `ig_immds_gfe_risk.go`), `server/ig_specialty_clinical.go` (extracted `ig_ihe_fast_formulary.go` and `ig_pacio_nhsn_activity.go`), `server/ig_davinci_claims.go` (extracted `ig_convert_list_charge.go` and `ig_eligibility_cdex_library.go`), `server/inferno_v070_ops.go` (extracted `inferno_uds_plus.go` and `inferno_pathology_ccrr.go`), `server/ig_cms0057_udap_waves51_54.go` (extracted `ig_waves51_52_ops.go`), `server/subscription.go` (extracted `subscription_match.go` and `subscription_delivery.go`), `store/doris/store.go`, `store/sqlite/store.go` (each extracted into `search.go`, `analytics_ops.go`, `auth_state.go`, and `load.go`), `store/doris/direct_sql.go` (extracted `direct_sql_search.go`, `direct_sql_analytics.go`, and `direct_sql_state.go`), and `store/postgres/search.go` (extracted `search_predicates.go`, `search_filter.go`, and `search_operations.go`) into focused domain files.
 - Expanded zero-exclusion `golangci-lint` enforcement to 18 linters (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errorlint`, `fatcontext`, `govet`, `ineffassign`, `makezero`, `mirror`, `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
 
+## [0.11.0] - 2026-12-10
+
+### Added
+
+- **Lightweight `fhirkit` R4 Submodule & Delimited Proto3 Bulk Import ([#236](https://github.com/flint-fhir/flint/pull/236)) (`fhirkit/`, `server/`)**:
+  - Extracted the zero-storage FHIR R4 JSON/XML/Proto3 codec and validation primitives into the standalone `fhirkit` Go submodule (`fhirkit/v0.1.0`) and added delimited Proto3 `$import` bulk ingestion support.
+- **Zitadel JWT-Bearer `TenantTokenSource` & Strict APID Write Boundary ([#237](https://github.com/flint-fhir/flint/pull/237)) (`pkg/mpi/`, `server/`, `cmd/flintd/`)**:
+  - Added stdlib OAuth2 JWT-bearer `TenantTokenSource` (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, RS256 client assertion, per-tenant cache + singleflight deduplication) for outbound `Patient/$match` S2S authentication.
+  - Added fail-closed `FLINT_REQUIRE_CANONICAL_APID`, `FLINT_TRUSTED_INGESTION_ROLES`, and `FLINT_AZRA_OWNED_WRITABLE_TYPES` write-boundary enforcement to guarantee canonical `urn:azra:apid` colocation integrity.
+- **Apache Doris Read-Path Scaling ([#238](https://github.com/flint-fhir/flint/pull/238)) (`store/doris/`)**:
+  - Pushed SQL `COUNT(*)` + `ORDER BY ... LIMIT ? OFFSET ?` pre-hydration pagination in `searchSQL` (including instant `_summary=count` and out-of-range offset short-circuiting).
+  - Added `HASH(patient_id)` bucket pruning (`patient_id = ?` / `patient_id IN (?, ?)`) for single-patient searches and `Patient` compartments, plus lossless superset SQL pre-filters for `Patient.birth_date`, `Observation.effective_start`/`effective_end`, and unitless `Observation.value_quantity`.
+  - Parallelized `Patient/$everything` across all 24 patient-scoped tables via bounded `errgroup` (`SetLimit(8)`) with bucket pruning.
+
+### Fixed
+
+- **CI & Conformance Hardening ([#232](https://github.com/flint-fhir/flint/pull/232))**:
+  - Hardened WebSocket frame parsing for fuzzing and stabilized the Strict HL7 Java Validator + TLS conformance workflow.
+
+### Changed
+
+- Synchronized runtime, container, OCI Helm chart (`deploy/helm/flint/Chart.yaml`), installer, analytics (`analytics/pyproject.toml` & `analytics/uv.lock`), Touchstone `TestScript`s, `CapabilityStatement.software.version`, documentation, and public website version reporting to `0.11.0`.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added

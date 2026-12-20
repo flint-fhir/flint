@@ -14,3 +14,4 @@ inputs:
   - directory: .
     paths:
       - proto/flint/mpi/v1/patient_matcher.proto
+      - proto/flint/mpi/v1/patient_reassignment.proto

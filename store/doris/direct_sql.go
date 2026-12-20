@@ -62,7 +62,7 @@ func (s *Store) readResourceVersionSQL(ctx context.Context, tenantID, resType, r
 		return nil, err
 	}
 	query := fmt.Sprintf(
-		`SELECT is_deleted, last_updated FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version = ? LIMIT 1`,
+		`SELECT is_deleted, last_updated FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version = ? AND record_status != 'MERGED_OUT' LIMIT 1`,
 		histTbl,
 	)
 	rows, err := s.queryDorisSQL(ctx, query, tenantID, resType, resID, version)
@@ -237,7 +237,7 @@ func (s *Store) listHistoryWithParamsSQL(ctx context.Context, params store.Histo
 	if err != nil {
 		return nil, 0, err
 	}
-	conds := []string{"tenant_id = ?"}
+	conds := []string{"tenant_id = ?", "record_status != 'MERGED_OUT'"}
 	args := []any{params.TenantID}
 	if params.ResType != "" {
 		conds = append(conds, "res_type = ?")

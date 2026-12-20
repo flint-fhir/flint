@@ -502,23 +502,35 @@ func (s *Store) PatientEverything(ctx context.Context, params store.PatientEvery
 			ResourceProto: patRec.ResourceProto,
 		})
 	}
+	bucketPatID := params.PatientID
+	fhirPatID := params.PatientID
 	s.mu.RLock()
 	compKeys := map[string]bool{
 		resKey(params.TenantID, "Patient", params.PatientID): true,
 	}
 	refTargets := make(map[string]bool)
-	if patEntry, ok := s.resources[resKey(params.TenantID, "Patient", params.PatientID)]; ok && patEntry.indexes != nil {
-		for _, ref := range patEntry.indexes.References {
-			if ref.TargetType != "" && ref.TargetID != "" {
-				refTargets[resKey(params.TenantID, ref.TargetType, ref.TargetID)] = true
+	if patEntry, ok := s.resources[resKey(params.TenantID, "Patient", params.PatientID)]; ok {
+		if patEntry.stub.patientID != "" {
+			bucketPatID = patEntry.stub.patientID
+		}
+		if patEntry.stub.resID != "" {
+			fhirPatID = patEntry.stub.resID
+		}
+		if patEntry.indexes != nil {
+			for _, ref := range patEntry.indexes.References {
+				if ref.TargetType != "" && ref.TargetID != "" {
+					refTargets[resKey(params.TenantID, ref.TargetType, ref.TargetID)] = true
+				}
 			}
 		}
 	}
 	for key, entry := range s.resources {
-		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || entry.stub.resType == "Patient" {
+		if entry.stub.tenantID != params.TenantID || entry.stub.isDeleted || entry.stub.recordStatus == "MERGED_OUT" || entry.stub.resType == "Patient" {
 			continue
 		}
-		if entry.stub.patientID == params.PatientID || entry.stub.fhirPatientRefID == params.PatientID {
+		inComp := entry.stub.patientID == bucketPatID ||
+			(entry.stub.fhirPatientRefID == fhirPatID && (entry.stub.patientID == "" || entry.stub.patientID == fhirPatID))
+		if inComp {
 			compKeys[key] = true
 			if entry.indexes != nil {
 				for _, ref := range entry.indexes.References {
@@ -715,11 +727,23 @@ func (s *Store) BelongsToPatientCompartment(ctx context.Context, tenantID, resTy
 	key := resKey(tenantID, resType, resID)
 	s.mu.RLock()
 	entry, ok := s.resources[key]
-	s.mu.RUnlock()
-	if !ok {
+	if !ok || entry.stub.isDeleted || entry.stub.recordStatus == "MERGED_OUT" {
+		s.mu.RUnlock()
 		return false, nil
 	}
-	return entry.stub.patientID == patientID || entry.stub.fhirPatientRefID == patientID, nil
+	if entry.stub.patientID == patientID {
+		s.mu.RUnlock()
+		return true, nil
+	}
+	if patEntry, pOK := s.resources[resKey(tenantID, "Patient", patientID)]; pOK && !patEntry.stub.isDeleted && patEntry.stub.recordStatus != "MERGED_OUT" && patEntry.stub.patientID != "" {
+		if entry.stub.patientID == patEntry.stub.patientID {
+			s.mu.RUnlock()
+			return true, nil
+		}
+	}
+	inComp := entry.stub.fhirPatientRefID == patientID && (entry.stub.patientID == "" || entry.stub.patientID == patientID)
+	s.mu.RUnlock()
+	return inComp, nil
 }
 
 // SearchPatientMatchCandidates returns candidate Patient resources for $match and $member-match.

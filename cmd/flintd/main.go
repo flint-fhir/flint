@@ -270,6 +270,14 @@ func configurePatientMatcher(srv *server.Server, cliOpts cliOptions, logger *slo
 	if err != nil {
 		return nil, err
 	}
+	tokenSource, err := buildPatientMatcherTokenSource(getenv)
+	if err != nil {
+		return nil, err
+	}
+	tenantOrgMap, err := parseOptionalTenantOrgMap(getenv("FLINT_PATIENT_MATCHER_TENANT_ORG_MAP"))
+	if err != nil {
+		return nil, err
+	}
 	endpoint := firstNonEmpty(cliOpts.matcherEndpoint, getenv("FLINT_PATIENT_MATCHER_ENDPOINT"))
 	if mode == mpi.ModeBuiltin {
 		if endpoint == "" {
@@ -296,6 +304,8 @@ func configurePatientMatcher(srv *server.Server, cliOpts cliOptions, logger *slo
 		Endpoint:     endpoint,
 		Timeout:      timeout,
 		AuthHeader:   authHeader,
+		TokenSource:  tokenSource,
+		TenantOrgMap: tenantOrgMap,
 		FailOpen:     failOpen,
 		InsecureGRPC: insecureGRPC,
 	})
@@ -304,7 +314,12 @@ func configurePatientMatcher(srv *server.Server, cliOpts cliOptions, logger *slo
 	}
 	srv.SetPatientMatcher(server.NewRemotePatientMatcherAdapter(srv, rm, server.NewBuiltinPatientMatcher(srv)))
 	if logger != nil {
-		logger.Info("External Patient/$match delegation configured", "mode", string(mode), "endpoint", endpoint, "fail_open", failOpen)
+		logger.Info("External Patient/$match delegation configured",
+			"mode", string(mode),
+			"endpoint", endpoint,
+			"fail_open", failOpen,
+			"token_source", tokenSource != nil,
+		)
 	}
 	return func() { _ = rm.Close() }, nil
 }
@@ -323,6 +338,58 @@ func configureExportArtifactStore(srv *server.Server, cliOpts cliOptions, logger
 		logger.Info("Streaming Bulk $export file artifact store enabled", "dir", dir)
 	}
 	return nil
+}
+
+func buildPatientMatcherTokenSource(getenv func(string) string) (mpi.TenantTokenSource, error) {
+	issuer := firstNonEmpty(getenv("FLINT_PATIENT_MATCHER_TOKEN_ISSUER"), getenv("PLATFORM_TENANT_TOKEN_ISSUER"))
+	audience := firstNonEmpty(getenv("FLINT_PATIENT_MATCHER_TOKEN_AUDIENCE"), getenv("PLATFORM_TENANT_TOKEN_AUDIENCE"))
+	keyJSON := firstNonEmpty(getenv("FLINT_PATIENT_MATCHER_TOKEN_KEY"), getenv("PLATFORM_TENANT_TOKEN_KEY"))
+	if issuer == "" && audience == "" && keyJSON == "" {
+		return nil, nil
+	}
+	var missing []string
+	if issuer == "" {
+		missing = append(missing, "PLATFORM_TENANT_TOKEN_ISSUER / FLINT_PATIENT_MATCHER_TOKEN_ISSUER")
+	}
+	if audience == "" {
+		missing = append(missing, "PLATFORM_TENANT_TOKEN_AUDIENCE / FLINT_PATIENT_MATCHER_TOKEN_AUDIENCE")
+	}
+	if keyJSON == "" {
+		missing = append(missing, "PLATFORM_TENANT_TOKEN_KEY / FLINT_PATIENT_MATCHER_TOKEN_KEY")
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("incomplete patient matcher token configuration: missing %s", strings.Join(missing, ", "))
+	}
+	ts, err := mpi.NewZitadelTokenSource(mpi.ZitadelTokenSourceConfig{
+		Issuer:   issuer,
+		Audience: audience,
+		KeyJSON:  keyJSON,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init patient matcher token source: %w", err)
+	}
+	return ts, nil
+}
+
+func parseOptionalTenantOrgMap(raw string) (map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return nil, fmt.Errorf("invalid FLINT_PATIENT_MATCHER_TENANT_ORG_MAP: %w", err)
+	}
+	out := make(map[string]string, len(parsed))
+	for k, v := range parsed {
+		tk := strings.TrimSpace(k)
+		tv := strings.TrimSpace(v)
+		if tk == "" || tv == "" {
+			return nil, fmt.Errorf("invalid FLINT_PATIENT_MATCHER_TENANT_ORG_MAP: entries must have non-empty key and org_id")
+		}
+		out[tk] = tv
+	}
+	return out, nil
 }
 
 func configureTerminologyClient(srv *server.Server, cliOpts cliOptions, logger *slog.Logger, getenv func(string) string) error {
@@ -644,6 +711,10 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 	if maxWSConns < 0 {
 		return fmt.Errorf("invalid FLINT_MAX_WS_CONNS %d: must be >= 0", maxWSConns)
 	}
+	requireCanonicalAPID, err := parseOptionalBool(getenv("FLINT_REQUIRE_CANONICAL_APID"), "FLINT_REQUIRE_CANONICAL_APID")
+	if err != nil {
+		return err
+	}
 
 	policy := server.SecurityPolicy{
 		RequireAuth:                     requireAuth,
@@ -660,6 +731,9 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 		RateLimitPerSecond:              rateRPS,
 		RateLimitBurst:                  rateBurst,
 		IdempotencyTTL:                  idemTTL,
+		RequireCanonicalAPID:            requireCanonicalAPID,
+		TrustedIngestionRoles:           splitCommaTrimmed(getenv("FLINT_TRUSTED_INGESTION_ROLES")),
+		AzraOwnedWritableTypes:          splitCommaTrimmed(getenv("FLINT_AZRA_OWNED_WRITABLE_TYPES")),
 	}
 	srv.SetSecurityPolicy(policy)
 	if disallowPrivateWebhooks {
@@ -671,7 +745,7 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 	if err := srv.ValidateSecurityPolicy(); err != nil {
 		return err
 	}
-	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0 || disallowPrivateWebhooks || maxWSConns > 0) {
+	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0 || disallowPrivateWebhooks || maxWSConns > 0 || policy.RequireCanonicalAPID) {
 		logger.Info("Security policy hardened",
 			"require_auth", policy.RequireAuth,
 			"require_tenant_claim", policy.RequireTenantClaim,
@@ -680,6 +754,7 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 			"rate_limit_rps", policy.RateLimitPerSecond,
 			"disallow_private_webhooks", disallowPrivateWebhooks,
 			"max_ws_conns", srv.MaxWebSocketConns(),
+			"require_canonical_apid", policy.RequireCanonicalAPID,
 		)
 	}
 	return nil

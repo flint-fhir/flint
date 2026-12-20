@@ -470,9 +470,17 @@ func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expecte
 		return "", "", fmt.Errorf("unsupported resourceType %q", resType)
 	}
 
+	if secCtx == nil {
+		if sc, ok := auth.FromContext(ctx); ok {
+			secCtx = sc
+		}
+	}
 	if secCtx != nil {
 		if !auth.Allows(secCtx, resType, auth.ActionCreate) && !auth.Allows(secCtx, resType, auth.ActionUpdate) {
 			return "", "", fmt.Errorf("insufficient SMART scope to import %s", resType)
+		}
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			return "", "", wbErr
 		}
 	}
 
@@ -513,6 +521,10 @@ func (s *Server) importSingleNDJSONResource(ctx context.Context, tenant, expecte
 		return "", "", fmt.Errorf("marshal %s proto: %w", resType, err)
 	}
 
+	if wbErr := s.enforceWriteBoundary(ctx, secCtx, tenant, resType, msg, protoBytes, nil, nil); wbErr != nil {
+		return "", "", wbErr
+	}
+
 	if err := s.persistImportedProtoResource(ctx, tenant, resType, resID, protoBytes); err != nil {
 		return "", "", err
 	}
@@ -528,9 +540,17 @@ func (s *Server) importSingleProtoResource(ctx context.Context, tenant, resType 
 	if !ok {
 		return "", "", fmt.Errorf("unsupported resourceType %q", resType)
 	}
+	if secCtx == nil {
+		if sc, ok := auth.FromContext(ctx); ok {
+			secCtx = sc
+		}
+	}
 	if secCtx != nil {
 		if !auth.Allows(secCtx, resType, auth.ActionCreate) && !auth.Allows(secCtx, resType, auth.ActionUpdate) {
 			return "", "", fmt.Errorf("insufficient SMART scope to import %s", resType)
+		}
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			return "", "", wbErr
 		}
 	}
 
@@ -571,6 +591,10 @@ func (s *Server) importSingleProtoResource(ctx context.Context, tenant, resType 
 		if err != nil {
 			return "", "", fmt.Errorf("marshal %s proto: %w", resType, err)
 		}
+	}
+
+	if wbErr := s.enforceWriteBoundary(ctx, secCtx, tenant, resType, msg, protoBytes, nil, nil); wbErr != nil {
+		return "", "", wbErr
 	}
 
 	if err := s.persistImportedProtoResource(ctx, tenant, resType, resID, protoBytes); err != nil {

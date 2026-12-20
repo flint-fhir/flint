@@ -467,6 +467,13 @@ func (t *tracingStore) ListClusterStates(ctx context.Context, namespace, tenantI
 	return recs, err
 }
 
+func (t *tracingStore) RefreshAnalyticsMTMVs(ctx context.Context, tenantID string, views []string, force bool) (*RefreshAnalyticsViewsResult, error) {
+	ctx, sp := t.startOp(ctx, "RefreshAnalyticsMTMVs", tenantID, "")
+	res, err := t.inner.RefreshAnalyticsMTMVs(ctx, tenantID, views, force)
+	finishStoreSpan(sp, err)
+	return res, err
+}
+
 func (a *tracingAnalyticalStore) BackendName() string {
 	return a.analytical.BackendName()
 }

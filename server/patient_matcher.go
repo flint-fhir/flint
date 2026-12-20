@@ -164,8 +164,9 @@ func (a *RemotePatientMatcherAdapter) MatchPatients(ctx context.Context, req Pat
 		}
 	}
 
+	matcherTenantID := resolveMatcherTenantID(ctx, req.TenantID)
 	pbReq := &mpiv1.MatchPatientsRequest{
-		TenantId:            req.TenantID,
+		TenantId:            matcherTenantID,
 		PatientProto:        patientProto,
 		OnlyCertainMatches:  req.OnlyCertainMatches,
 		Count:               int32(req.Count),
@@ -228,6 +229,35 @@ func (a *RemotePatientMatcherAdapter) encodeTemplatePatientProto(pat map[string]
 		return nil, err
 	}
 	return proto.Marshal(dyn)
+}
+
+func resolveMatcherTenantID(ctx context.Context, fallbackTenantID string) string {
+	if rc, ok := tenantRouteFromContext(ctx); ok && rc.rawTenant != "" && rc.rawTenant != rc.canonicalTenant {
+		return rc.rawTenant
+	}
+	if secCtx, ok := auth.FromContext(ctx); ok && secCtx != nil {
+		claims := secCtx.GetClaims()
+		if v := strings.TrimSpace(claims["active_tenant"]); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(claims[auth.ZitadelClaimOrgID]); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(claims["urn:zitadel:iam:user:resourceowner:id"]); v != "" {
+			grants := secCtx.GetTenantGrants()
+			if len(grants) == 0 || grants[v] != nil {
+				return v
+			}
+		}
+		if grants := secCtx.GetTenantGrants(); len(grants) == 1 {
+			for k := range grants {
+				if trimmed := strings.TrimSpace(k); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return fallbackTenantID
 }
 
 func (s *Server) effectivePatientMatcher() PatientMatcher {

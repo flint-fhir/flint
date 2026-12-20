@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"hash/fnv"
 	"sort"
 	"strings"
@@ -12,8 +13,9 @@ import (
 
 // Compile-time interface assertions.
 var (
-	_ Store           = (*HybridStore)(nil)
-	_ AnalyticalStore = (*HybridStore)(nil)
+	_ Store             = (*HybridStore)(nil)
+	_ AnalyticalStore   = (*HybridStore)(nil)
+	_ PatientReassigner = (*HybridStore)(nil)
 )
 
 // HybridStore combines a transactional OLTP primary Store (e.g. *postgres.Store) with a
@@ -923,4 +925,50 @@ func (h *HybridStore) EvaluateCohortCounts(ctx context.Context, tenantID string,
 		return h.analytical.EvaluateCohortCounts(ctx, tenantID, resourceTypes)
 	}
 	return map[string]int{}, nil
+}
+
+// ReassignPatientRecords delegates patient compartment merge/unmerge to the primary
+// store and/or analytical replica when they implement PatientReassigner.
+func (h *HybridStore) ReassignPatientRecords(ctx context.Context, params PatientReassignParams) (PatientReassignResult, error) {
+	if h == nil {
+		return PatientReassignResult{}, fmt.Errorf("%w: hybrid store is nil", ErrNotImplemented)
+	}
+	pReassigner, pOK := h.primary.(PatientReassigner)
+	if IsNil(pReassigner) {
+		pOK = false
+	}
+	rReassigner, rOK := h.replica.(PatientReassigner)
+	if IsNil(rReassigner) {
+		rOK = false
+	}
+	if !pOK && !rOK {
+		return PatientReassignResult{}, fmt.Errorf("%w: neither primary nor replica store implements PatientReassigner", ErrNotImplemented)
+	}
+	if pOK {
+		res, err := pReassigner.ReassignPatientRecords(ctx, params)
+		if err != nil {
+			return res, err
+		}
+		if rOK {
+			repRes, rErr := rReassigner.ReassignPatientRecords(ctx, params)
+			h.recordWriteReplication(rErr, uint64(max(repRes.MovedRows, 0)))
+		}
+		return res, nil
+	}
+	return rReassigner.ReassignPatientRecords(ctx, params)
+}
+
+// RefreshAnalyticsMTMVs delegates analytical materialized view refreshes to the
+// analytical replica (or primary if replica is nil). Non-Doris stores return an empty no-op.
+func (h *HybridStore) RefreshAnalyticsMTMVs(ctx context.Context, tenantID string, views []string, force bool) (*RefreshAnalyticsViewsResult, error) {
+	if h == nil {
+		return &RefreshAnalyticsViewsResult{}, nil
+	}
+	if !IsNil(h.replica) {
+		return h.replica.RefreshAnalyticsMTMVs(ctx, tenantID, views, force)
+	}
+	if !IsNil(h.primary) {
+		return h.primary.RefreshAnalyticsMTMVs(ctx, tenantID, views, force)
+	}
+	return &RefreshAnalyticsViewsResult{}, nil
 }

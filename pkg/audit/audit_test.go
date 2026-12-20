@@ -159,6 +159,15 @@ func TestClassifyHTTPInteraction(t *testing.T) {
 			wantSubtype: "batch",
 			wantType:    "Bundle",
 		},
+		{
+			name:        "POST refresh-analytics-views",
+			method:      http.MethodPost,
+			parts:       []string{"fhir", "r4", "tenant-a", "$refresh-analytics-views"},
+			status:      http.StatusOK,
+			wantAction:  audit.ActionExecute,
+			wantSubtype: "refresh-analytics-views",
+			wantType:    "System",
+		},
 	}
 
 	for _, tc := range tests {
