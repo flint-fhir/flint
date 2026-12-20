@@ -30,6 +30,8 @@ import (
 	"github.com/flint-fhir/flint/store"
 )
 
+const maxStoredImportJobs = 1000
+
 type importJob struct {
 	ID              string
 	Tenant          string
@@ -217,6 +219,19 @@ func (s *Server) finalizeBulkImportResponse(w http.ResponseWriter, r *http.Reque
 			s.importMu.Lock()
 			if s.importJobs == nil {
 				s.importJobs = make(map[string]*importJob)
+			}
+			if len(s.importJobs) >= maxStoredImportJobs {
+				var oldestID string
+				var oldestTime time.Time
+				for id, j := range s.importJobs {
+					if oldestID == "" || j.TransactionTime.Before(oldestTime) {
+						oldestID = id
+						oldestTime = j.TransactionTime
+					}
+				}
+				if oldestID != "" {
+					delete(s.importJobs, oldestID)
+				}
 			}
 			s.importJobs[jobID] = job
 			s.importMu.Unlock()

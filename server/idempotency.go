@@ -20,6 +20,7 @@ const (
 	idempotencyStateInProgress = "in_progress"
 	idempotencyStateCompleted  = "completed"
 	defaultIdempotencyLeaseTTL = 60 * time.Second
+	maxIdemMemEntries          = 10000
 )
 
 type idempotencyStoredRecord struct {
@@ -273,8 +274,34 @@ func (s *Server) claimIdempotencyLease(ctx context.Context, tenant, keyHash, req
 			return 0, &rec, false, nil
 		}
 	}
+	if _, exists := s.idemMem.entries[memKey]; !exists && len(s.idemMem.entries) >= maxIdemMemEntries {
+		s.evictIdemMemLocked(now)
+	}
 	s.idemMem.entries[memKey] = raw
 	return 1, nil, true, nil
+}
+
+func (s *Server) evictIdemMemLocked(now time.Time) {
+	var oldestKey string
+	var oldestTime time.Time
+	for k, raw := range s.idemMem.entries {
+		var rec idempotencyStoredRecord
+		if uErr := json.Unmarshal(raw, &rec); uErr != nil {
+			delete(s.idemMem.entries, k)
+			continue
+		}
+		if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+			delete(s.idemMem.entries, k)
+			continue
+		}
+		if oldestKey == "" || rec.CreatedAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = rec.CreatedAt
+		}
+	}
+	if len(s.idemMem.entries) >= maxIdemMemEntries && oldestKey != "" {
+		delete(s.idemMem.entries, oldestKey)
+	}
 }
 
 func (s *Server) completeIdempotencyRecord(ctx context.Context, tenant, keyHash string, claimVersion int64, rec idempotencyStoredRecord) error {
@@ -304,7 +331,11 @@ func (s *Server) completeIdempotencyRecord(ctx context.Context, tenant, keyHash 
 	if s.idemMem.entries == nil {
 		s.idemMem.entries = make(map[string][]byte)
 	}
-	s.idemMem.entries[ns+"|"+keyHash] = raw
+	memKey := ns + "|" + keyHash
+	if _, exists := s.idemMem.entries[memKey]; !exists && len(s.idemMem.entries) >= maxIdemMemEntries {
+		s.evictIdemMemLocked(time.Now().UTC())
+	}
+	s.idemMem.entries[memKey] = raw
 	s.idemMem.mu.Unlock()
 	return nil
 }

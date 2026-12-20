@@ -20,6 +20,7 @@ const (
 	MLLPCarriageReturn byte = 0x0D // <CR> carriage return
 
 	DefaultMaxFrameSize = MaxMessageBytes
+	DefaultMaxMLLPConns = 1024
 )
 
 var (
@@ -96,6 +97,7 @@ type MLLPHandlerFunc func(ctx context.Context, rawMessage []byte) ([]byte, error
 type MLLPConfig struct {
 	Addr         string
 	MaxFrameSize int
+	MaxConns     int
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
 	Logger       *slog.Logger
@@ -119,6 +121,9 @@ type MLLPServer struct {
 func NewMLLPServer(cfg MLLPConfig) *MLLPServer {
 	if cfg.MaxFrameSize <= 0 {
 		cfg.MaxFrameSize = DefaultMaxFrameSize
+	}
+	if cfg.MaxConns <= 0 {
+		cfg.MaxConns = DefaultMaxMLLPConns
 	}
 	if cfg.ReadTimeout <= 0 {
 		cfg.ReadTimeout = 30 * time.Second
@@ -187,6 +192,13 @@ func (s *MLLPServer) Addr() string {
 	return s.bindAddr
 }
 
+// ActiveConns returns the current number of tracked open MLLP connections.
+func (s *MLLPServer) ActiveConns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
+}
+
 func (s *MLLPServer) acceptLoop(ln net.Listener) error {
 	for {
 		conn, err := ln.Accept()
@@ -202,10 +214,18 @@ func (s *MLLPServer) acceptLoop(ln net.Listener) error {
 			_ = conn.Close()
 			return nil
 		}
+		if s.cfg.MaxConns > 0 && len(s.conns) >= s.cfg.MaxConns {
+			s.mu.Unlock()
+			_ = conn.Close()
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Warn("MLLP max concurrent connections reached; rejecting connection", "max_conns", s.cfg.MaxConns)
+			}
+			continue
+		}
 		s.conns[conn] = struct{}{}
+		s.wg.Add(1)
 		s.mu.Unlock()
 
-		s.wg.Add(1)
 		go func(c net.Conn) {
 			defer s.wg.Done()
 			defer func() {
