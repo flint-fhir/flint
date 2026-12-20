@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -34,7 +36,10 @@ const (
 	CodeUnauthorized   = -32001
 	CodeForbidden      = -32003
 
-	MaxStdioLineBytes = 16 << 20
+	MaxStdioLineBytes   = 16 << 20
+	MaxBatchSize        = 100
+	maxInMemorySessions = 10000
+	inMemorySessionTTL  = 24 * time.Hour
 )
 
 var (
@@ -170,7 +175,7 @@ type Server struct {
 	sessionStore SessionStore
 
 	mu       sync.RWMutex
-	sessions map[string]bool
+	sessions map[string]time.Time
 }
 
 // NewServer creates a new MCP Server backed by backend.
@@ -185,7 +190,7 @@ func NewServer(name, version string, backend ClinicalBackend) *Server {
 		name:     name,
 		version:  version,
 		backend:  backend,
-		sessions: make(map[string]bool),
+		sessions: make(map[string]time.Time),
 	}
 }
 
@@ -203,6 +208,24 @@ func (s *Server) getSessionStore() SessionStore {
 	return st
 }
 
+func (s *Server) evictSessionsLocked(now time.Time) {
+	var oldestID string
+	var oldestTime time.Time
+	for id, ts := range s.sessions {
+		if now.Sub(ts) > inMemorySessionTTL {
+			delete(s.sessions, id)
+			continue
+		}
+		if oldestID == "" || ts.Before(oldestTime) {
+			oldestID = id
+			oldestTime = ts
+		}
+	}
+	if len(s.sessions) >= maxInMemorySessions && oldestID != "" {
+		delete(s.sessions, oldestID)
+	}
+}
+
 func (s *Server) newSessionID(ctx context.Context) string {
 	var buf [16]byte
 	_, _ = rand.Read(buf[:])
@@ -211,8 +234,12 @@ func (s *Server) newSessionID(ctx context.Context) string {
 		_ = st.SaveSession(ctx, id)
 		return id
 	}
+	now := time.Now().UTC()
 	s.mu.Lock()
-	s.sessions[id] = true
+	if len(s.sessions) >= maxInMemorySessions {
+		s.evictSessionsLocked(now)
+	}
+	s.sessions[id] = now
 	s.mu.Unlock()
 	return id
 }
@@ -223,9 +250,20 @@ func (s *Server) hasSession(ctx context.Context, id string) bool {
 		return err == nil && ok
 	}
 	s.mu.RLock()
-	ok := s.sessions[id]
+	ts, ok := s.sessions[id]
 	s.mu.RUnlock()
-	return ok
+	if !ok {
+		return false
+	}
+	if time.Since(ts) > inMemorySessionTTL {
+		s.mu.Lock()
+		if curTS, stillThere := s.sessions[id]; stillThere && time.Since(curTS) > inMemorySessionTTL {
+			delete(s.sessions, id)
+		}
+		s.mu.Unlock()
+		return false
+	}
+	return true
 }
 
 func (s *Server) deleteSession(ctx context.Context, id string) bool {
@@ -234,7 +272,7 @@ func (s *Server) deleteSession(ctx context.Context, id string) bool {
 		return err == nil && ok
 	}
 	s.mu.Lock()
-	existed := s.sessions[id]
+	_, existed := s.sessions[id]
 	delete(s.sessions, id)
 	s.mu.Unlock()
 	return existed
@@ -461,6 +499,14 @@ func (s *Server) HandlePayload(ctx context.Context, tenant string, body []byte) 
 				JSONRPC: JSONRPCVersion,
 				ID:      nullID(),
 				Error:   &RPCError{Code: CodeInvalidRequest, Message: "empty JSON-RPC batch array"},
+			})
+			return resp, false, "", nil
+		}
+		if len(batch) > MaxBatchSize {
+			resp, _ := json.Marshal(RPCResponse{
+				JSONRPC: JSONRPCVersion,
+				ID:      nullID(),
+				Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("JSON-RPC batch size %d exceeds maximum of %d requests", len(batch), MaxBatchSize)},
 			})
 			return resp, false, "", nil
 		}
@@ -700,7 +746,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request, tenant string
 			w.Header().Set("Connection", "keep-alive")
 			w.Header().Set("Mcp-Session-Id", sid)
 			w.WriteHeader(http.StatusOK)
-			_, _ = fmt.Fprintf(w, "event: endpoint\ndata: /fhir/r4/%s/$mcp\n\n", tenant)
+			_, _ = fmt.Fprintf(w, "event: endpoint\ndata: /fhir/r4/%s/$mcp\n\n", url.PathEscape(tenant))
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
@@ -732,9 +778,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request, tenant string
 			}
 		}
 
-		body, err := io.ReadAll(io.LimitReader(r.Body, MaxStdioLineBytes))
+		body, err := io.ReadAll(io.LimitReader(r.Body, MaxStdioLineBytes+1))
 		if err != nil {
 			http.Error(w, `{"error":"failed to read request body"}`, http.StatusBadRequest)
+			return
+		}
+		if len(body) > MaxStdioLineBytes {
+			http.Error(w, `{"error":"request body exceeds maximum size"}`, http.StatusRequestEntityTooLarge)
 			return
 		}
 		respJSON, isNotif, newSID, err := s.HandlePayload(r.Context(), tenant, body)
