@@ -130,11 +130,19 @@ spec:
             - name: sqlite-data
               mountPath: /var/lib/flint
             {{- end }}
+            {{- if and .Values.store.exportArtifactDir (not (hasPrefix "/tmp" .Values.store.exportArtifactDir)) (not (and (or (eq .Values.store.backend "sqlite") (eq .Values.store.analyticsBackend "sqlite")) (eq .Values.store.exportArtifactDir "/var/lib/flint"))) }}
+            - name: export-artifacts
+              mountPath: {{ .Values.store.exportArtifactDir }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
         {{- if or (eq .Values.store.backend "sqlite") (eq .Values.store.analyticsBackend "sqlite") }}
         - name: sqlite-data
+          emptyDir: {}
+        {{- end }}
+        {{- if and .Values.store.exportArtifactDir (not (hasPrefix "/tmp" .Values.store.exportArtifactDir)) (not (and (or (eq .Values.store.backend "sqlite") (eq .Values.store.analyticsBackend "sqlite")) (eq .Values.store.exportArtifactDir "/var/lib/flint"))) }}
+        - name: export-artifacts
           emptyDir: {}
         {{- end }}
       {{- with .Values.nodeSelector }}

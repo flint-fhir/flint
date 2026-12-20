@@ -219,3 +219,11 @@ seedJob:
   suite: "uscore"
   backoffLimit: 3
   ttlSecondsAfterFinished: 600
+  activeDeadlineSeconds: 300
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi

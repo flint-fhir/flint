@@ -112,6 +112,7 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 		"--set", "securityPolicy.disallowPrivateWebhooks=true",
 		"--set", "securityPolicy.maxWSConns=256",
 		"--set", "store.pgMaxOpenConns=40",
+		"--set", "store.exportArtifactDir=/var/lib/flint/exports",
 	}
 	runHelm(t, append([]string{"lint", "--strict", dir}, haArgs...)...)
 	haOut := runHelm(t, append([]string{"template", "flint-ha", dir}, haArgs...)...)
@@ -121,6 +122,8 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 	require.NotEmpty(t, haDep)
 	assert.NotContains(t, haDep, "replicas:", "Deployment must omit static replicas when HPA is enabled")
 	assert.Contains(t, haDep, "name: FLINT_OTLP_HEADERS")
+	assert.Contains(t, haDep, "name: export-artifacts")
+	assert.Contains(t, haDep, "mountPath: /var/lib/flint/exports")
 
 	haCM := findManifest(haDocs, "ConfigMap", "flint-ha")
 	require.NotEmpty(t, haCM)
@@ -143,6 +146,8 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 	seedJob := findManifest(haDocs, "Job", "flint-ha-seed")
 	require.NotEmpty(t, seedJob)
 	assert.Contains(t, seedJob, "/usr/local/bin/seed")
+	assert.Contains(t, seedJob, "activeDeadlineSeconds: 300")
+	assert.Contains(t, seedJob, "memory: 256Mi")
 
 	// 4. External Secret + SQLite profile: chart omits managed Secret and mounts sqlite-data volume
 	extArgs := []string{

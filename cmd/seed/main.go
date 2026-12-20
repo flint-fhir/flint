@@ -16,10 +16,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 )
+
+const maxSeedResponseBytes = 16 << 20
 
 // Config configures the Flint clinical cohort seeder.
 type Config struct {
@@ -131,7 +134,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("build cohort bundle: %w", err)
 	}
 
-	endpoint := fmt.Sprintf("%s/fhir/r4/%s", baseURL, tenant)
+	endpoint := fmt.Sprintf("%s/fhir/r4/%s", baseURL, url.PathEscape(tenant))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bundleBytes))
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
@@ -147,9 +150,12 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxSeedResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
+	}
+	if len(respBody) > maxSeedResponseBytes {
+		return fmt.Errorf("POST %s response exceeds %d byte limit", endpoint, maxSeedResponseBytes)
 	}
 
 	if resp.StatusCode != http.StatusOK {

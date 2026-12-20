@@ -14,6 +14,9 @@ metadata:
 spec:
   backoffLimit: {{ .Values.seedJob.backoffLimit }}
   ttlSecondsAfterFinished: {{ .Values.seedJob.ttlSecondsAfterFinished }}
+  {{- if .Values.seedJob.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ .Values.seedJob.activeDeadlineSeconds }}
+  {{- end }}
   template:
     metadata:
       labels:
@@ -49,6 +52,10 @@ spec:
             - {{ .Values.seedJob.tenant | quote }}
             - -suite
             - {{ .Values.seedJob.suite | quote }}
+          {{- with .Values.seedJob.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
