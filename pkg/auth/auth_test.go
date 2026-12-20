@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -782,4 +783,128 @@ func TestParseScopesAndConstraints_FailClosed(t *testing.T) {
 	vals, constrained := auth.ScopeQueryConstraints(sc, "Observation", auth.ActionRead)
 	assert.True(t, constrained)
 	assert.Equal(t, "vital-signs", vals.Get("category"))
+}
+
+func TestOIDCValidator_NonBlockingRefreshAndFailureCooldown(t *testing.T) {
+	ctx := context.Background()
+	audience := "flint-api"
+
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	rsaJWK := auth.JWK{
+		Kty: "RSA",
+		Use: "sig",
+		Alg: "RS256",
+		Kid: "rsa-key-1",
+		N:   base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+		E:   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
+	}
+
+	var blockNext atomic.Bool
+	var failNext atomic.Bool
+	var fetchCount atomic.Int32
+	fetchStarted := make(chan struct{}, 1)
+	releaseFetch := make(chan struct{})
+
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetchCount.Add(1)
+		if blockNext.CompareAndSwap(true, false) {
+			select {
+			case fetchStarted <- struct{}{}:
+			default:
+			}
+			<-releaseFetch
+		}
+		if failNext.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(auth.JWKSet{Keys: []auth.JWK{rsaJWK}})
+	}))
+	defer idp.Close()
+
+	validator, err := auth.NewOIDCValidator(auth.OIDCConfig{
+		Issuer:             idp.URL,
+		Audience:           audience,
+		JWKSURL:            idp.URL + "/keys",
+		HTTPClient:         idp.Client(),
+		CacheTTL:           10 * time.Minute,
+		MinRefreshInterval: 500 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	signTok := func(kid string) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid})
+		payload, _ := json.Marshal(map[string]any{
+			"iss":   idp.URL,
+			"sub":   "user-1",
+			"aud":   audience,
+			"exp":   time.Now().Add(time.Hour).Unix(),
+			"iat":   time.Now().Unix(),
+			"scope": "user/Patient.rs",
+		})
+		unsigned := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(payload)
+		digest := sha256.Sum256([]byte(unsigned))
+		sig, sErr := rsa.SignPKCS1v15(rand.Reader, rsaPriv, crypto.SHA256, digest[:])
+		require.NoError(t, sErr)
+		return unsigned + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	t.Run("valid tokens validate without blocking during slow unknown-kid refresh", func(t *testing.T) {
+		_, err := validator.ValidateToken(ctx, signTok("rsa-key-1"))
+		require.NoError(t, err)
+		require.Equal(t, int32(1), fetchCount.Load())
+
+		time.Sleep(550 * time.Millisecond)
+		blockNext.Store(true)
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, vErr := validator.ValidateToken(ctx, signTok("unknown-kid-blocking"))
+			errCh <- vErr
+		}()
+
+		select {
+		case <-fetchStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for blocked JWKS refresh to start")
+		}
+
+		fastCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		secCtx, err := validator.ValidateToken(fastCtx, signTok("rsa-key-1"))
+		require.NoError(t, err)
+		assert.Equal(t, "user-1", secCtx.GetSubject())
+
+		close(releaseFetch)
+		select {
+		case vErr := <-errCh:
+			require.ErrorIs(t, vErr, auth.ErrKeyNotFound)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for unknown-kid validation to finish")
+		}
+	})
+
+	t.Run("failed JWKS refresh respects MinRefreshInterval cooldown", func(t *testing.T) {
+		time.Sleep(550 * time.Millisecond)
+		blockNext.Store(false)
+		failNext.Store(true)
+
+		before := fetchCount.Load()
+		for i := range 5 {
+			_, err := validator.ValidateToken(ctx, signTok("missing-kid-"+string(rune('0'+i))))
+			require.ErrorIs(t, err, auth.ErrKeyNotFound)
+		}
+		assert.Equal(t, before+1, fetchCount.Load())
+	})
+}
+
+func TestParseJWT_RejectsOversizedToken(t *testing.T) {
+	_, err := auth.ParseJWT("")
+	require.ErrorIs(t, err, auth.ErrInvalidToken)
+
+	oversized := "e30." + strings.Repeat("a", 70*1024) + ".sig"
+	_, err = auth.ParseJWT(oversized)
+	require.ErrorIs(t, err, auth.ErrInvalidToken)
 }

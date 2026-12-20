@@ -92,8 +92,13 @@ type ParsedToken struct {
 	SignedData   []byte // header + "." + payload
 }
 
+const maxJWTBytes = 64 * 1024
+
 // ParseJWT decomposes and unmarshals an untrusted JWT.
 func ParseJWT(raw string) (*ParsedToken, error) {
+	if len(raw) == 0 || len(raw) > maxJWTBytes {
+		return nil, ErrInvalidToken
+	}
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
 		return nil, ErrInvalidToken

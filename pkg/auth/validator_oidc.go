@@ -40,6 +40,7 @@ type OIDCValidator struct {
 	cachedJWKS  *JWKSet
 	cacheExp    time.Time
 	lastRefresh time.Time
+	refreshMu   sync.Mutex // serializes outbound JWKS fetches without holding mu
 }
 
 // DefaultSigningAlgorithms lists the asymmetric JWS algorithms accepted when none are specified.
@@ -134,24 +135,11 @@ func (v *OIDCValidator) validateJWT(ctx context.Context, bearerToken string) (*P
 		return nil, nil, fmt.Errorf("failed to retrieve JWKS: %w", err)
 	}
 
-	// 4. Locate signing key (with rate-limited rotation refresh on cache miss)
+	// 4. Locate signing key (with non-blocking, rate-limited rotation refresh on cache miss)
 	key, err := jwks.FindKey(token.Header.Kid)
 	if err != nil {
 		if v.cfg.StaticJWKS == nil {
-			v.mu.Lock()
-			if v.cachedJWKS != nil {
-				key, err = v.cachedJWKS.FindKey(token.Header.Kid)
-			}
-			if err != nil && (v.minRefreshInterval == 0 || time.Since(v.lastRefresh) >= v.minRefreshInterval) {
-				if refreshed, refErr := v.fetchJWKS(ctx); refErr == nil {
-					now := time.Now()
-					v.cachedJWKS = refreshed
-					v.cacheExp = now.Add(v.cfg.CacheTTL)
-					v.lastRefresh = now
-					key, err = refreshed.FindKey(token.Header.Kid)
-				}
-			}
-			v.mu.Unlock()
+			key, err = v.refreshKeyOnMiss(ctx, token.Header.Kid)
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("find signing key %q: %w", token.Header.Kid, err)
@@ -225,6 +213,46 @@ func (v *OIDCValidator) validateJWT(ctx context.Context, bearerToken string) (*P
 	}, nil
 }
 
+func (v *OIDCValidator) refreshKeyOnMiss(ctx context.Context, kid string) (*JWK, error) {
+	v.refreshMu.Lock()
+	defer v.refreshMu.Unlock()
+
+	// Re-check cached JWKS in case a concurrent refresh already populated kid.
+	v.mu.RLock()
+	cached := v.cachedJWKS
+	lastRefresh := v.lastRefresh
+	v.mu.RUnlock()
+
+	var key *JWK
+	var err error
+	if cached != nil {
+		if key, err = cached.FindKey(kid); err == nil {
+			return key, nil
+		}
+	} else {
+		err = ErrKeyNotFound
+	}
+
+	if v.minRefreshInterval > 0 && !lastRefresh.IsZero() && time.Since(lastRefresh) < v.minRefreshInterval {
+		return nil, err
+	}
+
+	refreshed, refErr := v.fetchJWKS(ctx)
+	now := time.Now()
+	v.mu.Lock()
+	v.lastRefresh = now
+	if refErr == nil {
+		v.cachedJWKS = refreshed
+		v.cacheExp = now.Add(v.cfg.CacheTTL)
+	}
+	v.mu.Unlock()
+
+	if refErr != nil {
+		return nil, err
+	}
+	return refreshed.FindKey(kid)
+}
+
 func (v *OIDCValidator) getJWKS(ctx context.Context) (*JWKSet, error) {
 	v.mu.RLock()
 	if v.cachedJWKS != nil && time.Now().Before(v.cacheExp) {
@@ -238,23 +266,32 @@ func (v *OIDCValidator) getJWKS(ctx context.Context) (*JWKSet, error) {
 		return v.cfg.StaticJWKS, nil
 	}
 
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.refreshMu.Lock()
+	defer v.refreshMu.Unlock()
 
-	// Double-check under write lock
+	// Double-check under refreshMu with a brief read lock.
+	v.mu.RLock()
 	if v.cachedJWKS != nil && time.Now().Before(v.cacheExp) {
-		return v.cachedJWKS, nil
+		set := v.cachedJWKS
+		v.mu.RUnlock()
+		return set, nil
 	}
+	v.mu.RUnlock()
 
 	set, err := v.fetchJWKS(ctx)
+	now := time.Now()
 	if err != nil {
+		v.mu.Lock()
+		v.lastRefresh = now
+		v.mu.Unlock()
 		return nil, err
 	}
 
-	now := time.Now()
+	v.mu.Lock()
 	v.cachedJWKS = set
 	v.cacheExp = now.Add(v.cfg.CacheTTL)
 	v.lastRefresh = now
+	v.mu.Unlock()
 	return set, nil
 }
 

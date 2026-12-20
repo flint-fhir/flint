@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added stored-XSS defenses (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: attachment` for active web media types) and CR/LF header sanitization on raw `Binary` read/vread responses.
 - Bounded all 28 remaining unbounded `io.ReadAll(r.Body)` IG handler reads with `io.LimitReader(r.Body, 4<<20)` (plus a static regression test) and added global `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` response headers via `securityHeadersMiddleware`.
 - Unified SSRF-safe outbound HTTP dialing (`newSafeOutboundHTTPClient` with dial-time IP validation and redirect validation) across Subscriptions, Bulk `$import` (closing redirect & DNS-rebinding SSRF), Da Vinci CRD `fhirServer` fetches (with endpoint validation and path/query escaping), and CDS Hooks JKU fetches.
+- Decoupled `OIDCValidator` JWKS network refresh (`refreshMu`) from cache read/write locking (`mu`) so slow unknown-`kid` fetches never stall valid token verification across OIDC, Zitadel, and TrustDoc validators, enforced `MinRefreshInterval` cooldown on failed refreshes, and capped `auth.ParseJWT` input size at `64 KiB`.
 
 ### Changed
 
