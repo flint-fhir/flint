@@ -637,6 +637,13 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 	if err != nil {
 		return err
 	}
+	maxWSConns, err := parseOptionalInt(getenv("FLINT_MAX_WS_CONNS"), "FLINT_MAX_WS_CONNS")
+	if err != nil {
+		return err
+	}
+	if maxWSConns < 0 {
+		return fmt.Errorf("invalid FLINT_MAX_WS_CONNS %d: must be >= 0", maxWSConns)
+	}
 
 	policy := server.SecurityPolicy{
 		RequireAuth:                     requireAuth,
@@ -658,10 +665,13 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 	if disallowPrivateWebhooks {
 		srv.SetDisallowPrivateWebhooks(true)
 	}
+	if maxWSConns > 0 {
+		srv.SetMaxWebSocketConns(maxWSConns)
+	}
 	if err := srv.ValidateSecurityPolicy(); err != nil {
 		return err
 	}
-	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0 || disallowPrivateWebhooks) {
+	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0 || disallowPrivateWebhooks || maxWSConns > 0) {
 		logger.Info("Security policy hardened",
 			"require_auth", policy.RequireAuth,
 			"require_tenant_claim", policy.RequireTenantClaim,
@@ -669,6 +679,7 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 			"lock_referential_integrity", policy.LockReferentialIntegrity,
 			"rate_limit_rps", policy.RateLimitPerSecond,
 			"disallow_private_webhooks", disallowPrivateWebhooks,
+			"max_ws_conns", srv.MaxWebSocketConns(),
 		)
 	}
 	return nil
@@ -1361,17 +1372,21 @@ func runWithContext(
 		return err
 	}
 
+	shutdownTimeout, err := parseShutdownTimeout(getenv)
+	if err != nil {
+		return err
+	}
+
 	mllpSrv, err := startMLLPServerIfConfigured(srv, cliOpts, logger, getenv)
 	if err != nil {
 		return err
 	}
 	if mllpSrv != nil {
-		defer func() { _ = mllpSrv.Close() }()
-	}
-
-	shutdownTimeout, err := parseShutdownTimeout(getenv)
-	if err != nil {
-		return err
+		defer func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			defer cancel()
+			_ = mllpSrv.Shutdown(shutCtx)
+		}()
 	}
 
 	addr := getenv("FLINT_ADDR")
@@ -1489,12 +1504,19 @@ func startMLLPServerIfConfigured(srv *server.Server, cliOpts cliOptions, logger 
 		return nil, nil
 	}
 	mllpTenant := firstNonEmpty(cliOpts.mllpTenant, getenv("FLINT_MLLP_TENANT"), "default")
-	mllpSrv := srv.NewMLLPServer(mllpAddr, mllpTenant)
+	maxConns, err := parseOptionalInt(getenv("FLINT_MLLP_MAX_CONNS"), "FLINT_MLLP_MAX_CONNS")
+	if err != nil {
+		return nil, err
+	}
+	if maxConns < 0 {
+		return nil, fmt.Errorf("invalid FLINT_MLLP_MAX_CONNS %d: must be >= 0", maxConns)
+	}
+	mllpSrv := srv.NewMLLPServerWithConfig(mllpAddr, mllpTenant, hl7v2.MLLPConfig{MaxConns: maxConns})
 	if err := mllpSrv.Start(); err != nil {
 		return nil, fmt.Errorf("start hl7v2 mllp listener on %q: %w", mllpAddr, err)
 	}
 	if logger != nil {
-		logger.Info("HL7 v2 MLLP TCP ingestion listener started", "addr", mllpSrv.Addr(), "tenant", mllpTenant)
+		logger.Info("HL7 v2 MLLP TCP ingestion listener started", "addr", mllpSrv.Addr(), "tenant", mllpTenant, "max_conns", mllpSrv.MaxConns())
 	}
 	return mllpSrv, nil
 }

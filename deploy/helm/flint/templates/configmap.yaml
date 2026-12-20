@@ -113,6 +113,9 @@ data:
   {{- if .Values.securityPolicy.maxBundleEntries }}
   FLINT_MAX_BUNDLE_ENTRIES: {{ .Values.securityPolicy.maxBundleEntries | quote }}
   {{- end }}
+  {{- if .Values.securityPolicy.maxWSConns }}
+  FLINT_MAX_WS_CONNS: {{ .Values.securityPolicy.maxWSConns | quote }}
+  {{- end }}
   {{- if .Values.terminology.serverURL }}
   FLINT_TX_SERVER_URL: {{ .Values.terminology.serverURL | quote }}
   FLINT_TX_TIMEOUT: {{ .Values.terminology.timeout | quote }}

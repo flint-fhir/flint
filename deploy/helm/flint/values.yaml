@@ -113,6 +113,7 @@ securityPolicy:
   rateLimitBurst: ""
   maxBundleBytes: ""
   maxBundleEntries: ""
+  maxWSConns: ""
 
 terminology:
   serverURL: ""

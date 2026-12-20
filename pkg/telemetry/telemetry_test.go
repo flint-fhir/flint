@@ -252,3 +252,36 @@ func TestProperty_W3CTraceParentRoundTrip(t *testing.T) {
 		}
 	}, hegel.WithTestCases(100))
 }
+
+func TestTracer_BoundedCollectorDrainAndPostShutdownEnd(t *testing.T) {
+	largeBody := bytes.Repeat([]byte("x"), 256*1024)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(largeBody)
+	}))
+	defer collector.Close()
+
+	tr, err := telemetry.NewTracer(telemetry.Config{
+		Endpoint:      collector.URL,
+		Protocol:      "http/protobuf",
+		ServiceName:   "flint-drain-test",
+		FlushInterval: 50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	_, exportedSpan := tr.Start(context.Background(), "exported-before-shutdown", telemetry.SpanKindInternal)
+	_, lateSpan := tr.Start(context.Background(), "ended-after-shutdown", telemetry.SpanKindInternal)
+	require.NotNil(t, exportedSpan)
+	require.NotNil(t, lateSpan)
+	exportedSpan.End()
+
+	require.NoError(t, tr.Shutdown(context.Background()))
+	assert.Equal(t, uint64(0), tr.ExportErrors())
+	assert.Equal(t, uint64(1), tr.ExportedSpans())
+
+	// Ending a span after Shutdown must be a safe no-op and must not increment exported/dropped counts.
+	lateSpan.End()
+	assert.Equal(t, uint64(1), tr.ExportedSpans())
+	assert.Equal(t, uint64(0), tr.DroppedSpans())
+}

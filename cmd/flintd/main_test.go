@@ -707,9 +707,15 @@ func TestMLLPListenerFlagsAndLiveRoundTrip(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:0", opts.mllpAddr)
 	assert.Equal(t, "mllp-test", opts.mllpTenant)
 
-	mllpSrv, err := startMLLPServerIfConfigured(srv, opts, logger, func(string) string { return "" })
+	mllpSrv, err := startMLLPServerIfConfigured(srv, opts, logger, func(k string) string {
+		if k == "FLINT_MLLP_MAX_CONNS" {
+			return "16"
+		}
+		return ""
+	})
 	require.NoError(t, err)
 	require.NotNil(t, mllpSrv)
+	assert.Equal(t, 16, mllpSrv.MaxConns())
 	defer func() { _ = mllpSrv.Close() }()
 
 	conn, err := net.Dial("tcp", mllpSrv.Addr())
@@ -745,6 +751,22 @@ func TestMLLPListenerFlagsAndLiveRoundTrip(t *testing.T) {
 		func(string, http.Handler) error { return nil },
 	)
 	require.NoError(t, err)
+
+	// Invalid FLINT_MLLP_MAX_CONNS returns an error
+	_, err = startMLLPServerIfConfigured(server.New(nil, logger), cliOptions{mllpAddr: "127.0.0.1:0"}, logger, func(k string) string {
+		if k == "FLINT_MLLP_MAX_CONNS" {
+			return "abc"
+		}
+		return ""
+	})
+	require.ErrorContains(t, err, "FLINT_MLLP_MAX_CONNS")
+	_, err = startMLLPServerIfConfigured(server.New(nil, logger), cliOptions{mllpAddr: "127.0.0.1:0"}, logger, func(k string) string {
+		if k == "FLINT_MLLP_MAX_CONNS" {
+			return "-5"
+		}
+		return ""
+	})
+	require.ErrorContains(t, err, "FLINT_MLLP_MAX_CONNS")
 
 	// Invalid bind address returns an error from both helper and run(...)
 	_, err = startMLLPServerIfConfigured(server.New(nil, logger), cliOptions{}, logger, func(k string) string {
@@ -823,11 +845,13 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 		"FLINT_RATE_LIMIT_RPS":             "25",
 		"FLINT_RATE_LIMIT_BURST":           "50",
 		"FLINT_IDEMPOTENCY_TTL":            "12h",
+		"FLINT_MAX_WS_CONNS":               "64",
 	}
 	getenv := func(k string) string { return env[k] }
 	require.NoError(t, configureAuth(srv, logger, getenv))
 	require.NoError(t, configureSecurityPolicy(srv, logger, getenv))
 	assert.True(t, srv.HasTokenValidator())
+	assert.Equal(t, 64, srv.MaxWebSocketConns())
 
 	pol := srv.SecurityPolicy()
 	assert.True(t, pol.RequireAuth)
@@ -859,6 +883,18 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 		}
 		return ""
 	}), "FLINT_IDEMPOTENCY_TTL")
+	require.ErrorContains(t, configureSecurityPolicy(badSrv, logger, func(k string) string {
+		if k == "FLINT_MAX_WS_CONNS" {
+			return "not-an-int"
+		}
+		return ""
+	}), "FLINT_MAX_WS_CONNS")
+	require.ErrorContains(t, configureSecurityPolicy(badSrv, logger, func(k string) string {
+		if k == "FLINT_MAX_WS_CONNS" {
+			return "-1"
+		}
+		return ""
+	}), "FLINT_MAX_WS_CONNS")
 }
 
 func TestOpenDorisStoreProductionConfigurationAndErrors(t *testing.T) {

@@ -550,6 +550,19 @@ func (s *Server) SetMaxWebSocketConns(n int) {
 	s.subWSHub.mu.Unlock()
 }
 
+// MaxWebSocketConns returns the configured maximum concurrent WebSocket Subscription connections.
+func (s *Server) MaxWebSocketConns() int {
+	if s.subWSHub == nil {
+		return defaultMaxWSConns
+	}
+	s.subWSHub.mu.RLock()
+	defer s.subWSHub.mu.RUnlock()
+	if s.subWSHub.maxConns <= 0 {
+		return defaultMaxWSConns
+	}
+	return s.subWSHub.maxConns
+}
+
 // SubscriptionHeartbeatInterval returns the configured default WebSocket Subscription heartbeat interval.
 func (s *Server) SubscriptionHeartbeatInterval() time.Duration {
 	if s.subWSHub == nil {

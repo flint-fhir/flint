@@ -199,6 +199,11 @@ func (s *MLLPServer) ActiveConns() int {
 	return len(s.conns)
 }
 
+// MaxConns returns the configured maximum concurrent MLLP connections.
+func (s *MLLPServer) MaxConns() int {
+	return s.cfg.MaxConns
+}
+
 func (s *MLLPServer) acceptLoop(ln net.Listener) error {
 	for {
 		conn, err := ln.Accept()

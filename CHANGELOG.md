@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Durable `HybridStore` replication retry outbox (`ClusterStateRecord`-backed, coalesced per resource, `ReplayReplicationOutbox`, `PendingOutboxCount`, `StartOutboxReplayWorker`), wired into `Server.StartHybridOutboxWorker`, `FLINT_HYBRID_OUTBOX_INTERVAL`, Prometheus metrics (`flint_hybrid_outbox_pending`, `flint_hybrid_outbox_replayed_total`), and `$sync-analytics` (`outboxReplayed`, `outboxPending`).
 - `store.ErrNotFound` sentinel error across storage backends, decoupling `server/` from `database/sql`.
 - Wired `FLINT_DISALLOW_PRIVATE_WEBHOOKS` and `FLINT_SMART_REQUIRE_PKCE` across `flintd` and the Helm chart, and made `Server.disallowPrivateWebhooks` race-free (`atomic.Bool`) with a `DisallowPrivateWebhooks()` getter.
+- Wired `FLINT_MAX_WS_CONNS` (also exposed in Helm as `securityPolicy.maxWSConns`) and `FLINT_MLLP_MAX_CONNS` in `flintd`, and added `(*Server).NewMLLPServerWithConfig`, `(*Server).MaxWebSocketConns`, and `(*hl7v2.MLLPServer).MaxConns`.
 
 ### Fixed
 
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Capped concurrent HL7 v2 `MLLPServer` TCP connections (`MaxConns`, default `1024`), fixed a `Shutdown`/`acceptLoop` `WaitGroup.Add` race, and added bounded eviction caps to the in-memory idempotency cache (`10,000`) and storeless async `$import` jobs (`1,000`).
 - Hardened `pkg/mcp` with JSON-RPC batch size capping (`MaxBatchSize = 100`), `413 Request Entity Too Large` oversize HTTP body handling, bounded TTL in-memory sessions (`10,000` / `24h`), and SSE `tenant` escaping, and bounded `pkg/shlink` in-memory link storage (`10,000`).
 - Hardened `$subscriptions-ws` WebSocket handling with CSWSH `Origin` validation against `SecurityPolicy.AllowedOrigins`, `SetMaxWebSocketConns` concurrent connection capping (default `1024`, returning `503`), bounded `maxWSBindTokens` (`10,000`), and race-free `getTokenValidator()` reads.
+- Bounded OTLP collector response draining in `pkg/telemetry` to `64 KiB`, guarded `enqueue` against post-shutdown span submissions, and drained `MLLPServer.Shutdown` gracefully within `FLINT_SHUTDOWN_TIMEOUT` in `flintd`.
 
 ### Changed
 
