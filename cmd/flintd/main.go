@@ -773,40 +773,7 @@ func parseShutdownTimeout(getenv func(string) string) (time.Duration, error) {
 }
 
 func parsePostgresPoolConfig(getenv func(string) string) (postgres.PoolConfig, error) {
-	maxOpen, err := parseOptionalInt(getenv("FLINT_PG_MAX_OPEN_CONNS"), "FLINT_PG_MAX_OPEN_CONNS")
-	if err != nil {
-		return postgres.PoolConfig{}, err
-	}
-	if maxOpen < 0 {
-		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_OPEN_CONNS %d: must be >= 0", maxOpen)
-	}
-	maxIdle, err := parseOptionalInt(getenv("FLINT_PG_MAX_IDLE_CONNS"), "FLINT_PG_MAX_IDLE_CONNS")
-	if err != nil {
-		return postgres.PoolConfig{}, err
-	}
-	if maxIdle < 0 {
-		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_IDLE_CONNS %d: must be >= 0", maxIdle)
-	}
-	maxLifetime, err := parseOptionalDuration(getenv("FLINT_PG_CONN_MAX_LIFETIME"), "FLINT_PG_CONN_MAX_LIFETIME")
-	if err != nil {
-		return postgres.PoolConfig{}, err
-	}
-	if maxLifetime < 0 {
-		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_LIFETIME %v: must be >= 0", maxLifetime)
-	}
-	maxIdleTime, err := parseOptionalDuration(getenv("FLINT_PG_CONN_MAX_IDLE_TIME"), "FLINT_PG_CONN_MAX_IDLE_TIME")
-	if err != nil {
-		return postgres.PoolConfig{}, err
-	}
-	if maxIdleTime < 0 {
-		return postgres.PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_IDLE_TIME %v: must be >= 0", maxIdleTime)
-	}
-	return postgres.PoolConfig{
-		MaxOpenConns:    maxOpen,
-		MaxIdleConns:    maxIdle,
-		ConnMaxLifetime: maxLifetime,
-		ConnMaxIdleTime: maxIdleTime,
-	}, nil
+	return postgres.ParsePoolConfigFromEnv(getenv)
 }
 
 func openDorisStore(getenv func(string) string, openDB func(driverName, dsn string) (*sql.DB, error)) (*doris.Store, func(), error) {

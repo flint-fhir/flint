@@ -2,6 +2,9 @@ package postgres
 
 import (
 	"database/sql"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,6 +26,56 @@ type PoolConfig struct {
 	MaxIdleConns    int
 	ConnMaxLifetime time.Duration
 	ConnMaxIdleTime time.Duration
+}
+
+// ParsePoolConfigFromEnv reads optional FLINT_PG_* connection pool settings from getenv.
+// Empty or unset variables leave the corresponding field zero so ConfigurePool applies defaults.
+func ParsePoolConfigFromEnv(getenv func(string) string) (PoolConfig, error) {
+	if getenv == nil {
+		return PoolConfig{}, nil
+	}
+	var cfg PoolConfig
+	if raw := strings.TrimSpace(getenv("FLINT_PG_MAX_OPEN_CONNS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_OPEN_CONNS %q: %w", raw, err)
+		}
+		if n < 0 {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_OPEN_CONNS %d: must be >= 0", n)
+		}
+		cfg.MaxOpenConns = n
+	}
+	if raw := strings.TrimSpace(getenv("FLINT_PG_MAX_IDLE_CONNS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_IDLE_CONNS %q: %w", raw, err)
+		}
+		if n < 0 {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_MAX_IDLE_CONNS %d: must be >= 0", n)
+		}
+		cfg.MaxIdleConns = n
+	}
+	if raw := strings.TrimSpace(getenv("FLINT_PG_CONN_MAX_LIFETIME")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_LIFETIME %q: %w", raw, err)
+		}
+		if d < 0 {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_LIFETIME %v: must be >= 0", d)
+		}
+		cfg.ConnMaxLifetime = d
+	}
+	if raw := strings.TrimSpace(getenv("FLINT_PG_CONN_MAX_IDLE_TIME")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_IDLE_TIME %q: %w", raw, err)
+		}
+		if d < 0 {
+			return PoolConfig{}, fmt.Errorf("invalid FLINT_PG_CONN_MAX_IDLE_TIME %v: must be >= 0", d)
+		}
+		cfg.ConnMaxIdleTime = d
+	}
+	return cfg, nil
 }
 
 // ConfigurePool applies production connection pool limits to a PostgreSQL *sql.DB handle.

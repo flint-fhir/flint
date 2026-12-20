@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardened `$subscriptions-ws` WebSocket handling with CSWSH `Origin` validation against `SecurityPolicy.AllowedOrigins`, `SetMaxWebSocketConns` concurrent connection capping (default `1024`, returning `503`), bounded `maxWSBindTokens` (`10,000`), and race-free `getTokenValidator()` reads.
 - Bounded OTLP collector response draining in `pkg/telemetry` to `64 KiB`, guarded `enqueue` against post-shutdown span submissions, and drained `MLLPServer.Shutdown` gracefully within `FLINT_SHUTDOWN_TIMEOUT` in `flintd`.
 - Decoupled `automq.Producer` Schema Registry network locking (`registerMu`) from cached reads (`schemaMu`), URL-escaped subject names, and fixed zero-ID error formatting; enforced explicit `4 MiB` ConnectRPC response limits and CR/LF `AuthHeader` rejection in `pkg/mpi`; configured PostgreSQL connection pooling and Doris `st.Close()` cleanup in `cmd/flint-mcp`.
+- Unified PostgreSQL pool env parsing via `postgres.ParsePoolConfigFromEnv` across `cmd/flintd`, `cmd/worker`, and `cmd/flint-mcp`, and propagated `FLINT_TENANT_ISOLATION` and `FLINT_PG_*` settings into the Helm `worker` Deployment so API and worker pods stay aligned.
 
 ### Changed
 

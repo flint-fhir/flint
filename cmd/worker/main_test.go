@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,12 +68,22 @@ func TestLoadWorkerConfigAndHelpers(t *testing.T) {
 		"SCHEMA_REGISTRY_URL":         "http://registry:8081",
 		"FLINT_TENANT_ROLE_SWITCH":    "true",
 		"FLINT_TENANT_AUTO_PROVISION": "false",
+		"FLINT_PG_MAX_OPEN_CONNS":     "40",
+		"FLINT_PG_MAX_IDLE_CONNS":     "12",
+		"FLINT_PG_CONN_MAX_LIFETIME":  "10m",
+		"FLINT_PG_CONN_MAX_IDLE_TIME": "90s",
 	}
 	cfg, err := loadWorkerConfig([]string{"-tenant-isolation", "shared"}, func(k string) string { return env[k] })
 	require.NoError(t, err)
 	assert.Equal(t, postgres.TenantIsolationShared, cfg.IsolationMode)
 	assert.True(t, cfg.RoleSwitch)
 	assert.False(t, cfg.AutoProvision)
+	assert.Equal(t, postgres.PoolConfig{
+		MaxOpenConns:    40,
+		MaxIdleConns:    12,
+		ConnMaxLifetime: 10 * time.Minute,
+		ConnMaxIdleTime: 90 * time.Second,
+	}, cfg.PGPool)
 	assert.Equal(t, "temporal.internal:7233", cfg.TemporalAddr)
 	assert.Equal(t, "default", cfg.TemporalNamespace)
 	assert.Equal(t, "postgres://custom/flint", cfg.PostgresDSN)
@@ -96,6 +107,14 @@ func TestLoadWorkerConfigAndHelpers(t *testing.T) {
 
 	_, err = loadWorkerConfig([]string{"-tenant-isolation", "bogus"}, func(string) string { return "" })
 	require.ErrorContains(t, err, "invalid tenant isolation mode")
+
+	_, err = loadWorkerConfig(nil, func(k string) string {
+		if k == "FLINT_PG_MAX_OPEN_CONNS" {
+			return "bad"
+		}
+		return ""
+	})
+	require.ErrorContains(t, err, "FLINT_PG_MAX_OPEN_CONNS")
 
 	_, err = loadWorkerConfig([]string{"-bad-flag"}, func(string) string { return "" })
 	require.Error(t, err)

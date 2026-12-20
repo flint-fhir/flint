@@ -53,3 +53,51 @@ func TestConfigurePool(t *testing.T) {
 		assert.Equal(t, 5, db.Stats().MaxOpenConnections)
 	})
 }
+
+func TestParsePoolConfigFromEnv(t *testing.T) {
+	cfg, err := ParsePoolConfigFromEnv(nil)
+	require.NoError(t, err)
+	assert.Equal(t, PoolConfig{}, cfg)
+
+	cfg, err = ParsePoolConfigFromEnv(func(string) string { return "" })
+	require.NoError(t, err)
+	assert.Equal(t, PoolConfig{}, cfg)
+
+	env := map[string]string{
+		"FLINT_PG_MAX_OPEN_CONNS":     "40",
+		"FLINT_PG_MAX_IDLE_CONNS":     "12",
+		"FLINT_PG_CONN_MAX_LIFETIME":  "10m",
+		"FLINT_PG_CONN_MAX_IDLE_TIME": "90s",
+	}
+	cfg, err = ParsePoolConfigFromEnv(func(k string) string { return env[k] })
+	require.NoError(t, err)
+	assert.Equal(t, PoolConfig{
+		MaxOpenConns:    40,
+		MaxIdleConns:    12,
+		ConnMaxLifetime: 10 * time.Minute,
+		ConnMaxIdleTime: 90 * time.Second,
+	}, cfg)
+
+	badCases := []struct {
+		key string
+		val string
+	}{
+		{"FLINT_PG_MAX_OPEN_CONNS", "abc"},
+		{"FLINT_PG_MAX_OPEN_CONNS", "-1"},
+		{"FLINT_PG_MAX_IDLE_CONNS", "abc"},
+		{"FLINT_PG_MAX_IDLE_CONNS", "-2"},
+		{"FLINT_PG_CONN_MAX_LIFETIME", "not-dur"},
+		{"FLINT_PG_CONN_MAX_LIFETIME", "-5s"},
+		{"FLINT_PG_CONN_MAX_IDLE_TIME", "not-dur"},
+		{"FLINT_PG_CONN_MAX_IDLE_TIME", "-1m"},
+	}
+	for _, tc := range badCases {
+		_, err := ParsePoolConfigFromEnv(func(k string) string {
+			if k == tc.key {
+				return tc.val
+			}
+			return ""
+		})
+		require.ErrorContains(t, err, tc.key)
+	}
+}

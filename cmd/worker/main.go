@@ -32,6 +32,7 @@ type workerConfig struct {
 	TemporalAddr      string
 	TemporalNamespace string
 	PostgresDSN       string
+	PGPool            postgres.PoolConfig
 	Brokers           []string
 	TopicPrefix       string
 	SchemaRegistryURL string
@@ -76,6 +77,10 @@ func loadWorkerConfig(args []string, getenv func(string) string) (workerConfig, 
 	if err != nil {
 		return workerConfig{}, fmt.Errorf("invalid tenant isolation mode: %w", err)
 	}
+	pgPool, err := postgres.ParsePoolConfigFromEnv(getenv)
+	if err != nil {
+		return workerConfig{}, err
+	}
 
 	rawBrokers := firstEnvOrDefaultWith(getenv, []string{"FLINT_AUTOMQ_BROKERS", "AUTOMQ_BROKERS"}, "")
 	var brokers []string
@@ -96,6 +101,7 @@ func loadWorkerConfig(args []string, getenv func(string) string) (workerConfig, 
 		TemporalAddr:      firstEnvOrDefaultWith(getenv, []string{"FLINT_TEMPORAL_ADDR", "TEMPORAL_ADDRESS", "TEMPORAL_HOST_PORT"}, "localhost:7233"),
 		TemporalNamespace: firstEnvOrDefaultWith(getenv, []string{"FLINT_TEMPORAL_NAMESPACE", "TEMPORAL_NAMESPACE"}, "default"),
 		PostgresDSN:       firstEnvOrDefaultWith(getenv, []string{"FLINT_POSTGRES_DSN"}, "postgres://flint:flint@localhost:5432/flint?sslmode=disable"),
+		PGPool:            pgPool,
 		Brokers:           brokers,
 		TopicPrefix:       firstEnvOrDefaultWith(getenv, []string{"FLINT_AUTOMQ_TOPIC_PREFIX", "AUTOMQ_TOPIC_PREFIX"}, "fhir."),
 		SchemaRegistryURL: firstEnvOrDefaultWith(getenv, []string{"FLINT_SCHEMA_REGISTRY_URL", "SCHEMA_REGISTRY_URL"}, ""),
@@ -138,7 +144,7 @@ func runWorker(
 		return fmt.Errorf("postgres open: %w", err)
 	}
 	defer db.Close()
-	postgres.ConfigurePool(db, postgres.PoolConfig{})
+	postgres.ConfigurePool(db, cfg.PGPool)
 	if err := db.Ping(); err != nil {
 		return fmt.Errorf("postgres ping: %w", err)
 	}

@@ -111,6 +111,7 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 		"--set", "auth.requirePKCE=true",
 		"--set", "securityPolicy.disallowPrivateWebhooks=true",
 		"--set", "securityPolicy.maxWSConns=256",
+		"--set", "store.pgMaxOpenConns=40",
 	}
 	runHelm(t, append([]string{"lint", "--strict", dir}, haArgs...)...)
 	haOut := runHelm(t, append([]string{"template", "flint-ha", dir}, haArgs...)...)
@@ -134,7 +135,11 @@ func TestHelmChart_LintPackageAndTemplateProfiles(t *testing.T) {
 	assert.NotEmpty(t, findManifest(haDocs, "HorizontalPodAutoscaler", "flint-ha"))
 	assert.NotEmpty(t, findManifest(haDocs, "Ingress", "flint-ha"))
 	assert.NotEmpty(t, findManifest(haDocs, "ServiceMonitor", "flint-ha"))
-	assert.NotEmpty(t, findManifest(haDocs, "Deployment", "flint-ha-worker"))
+	workerDep := findManifest(haDocs, "Deployment", "flint-ha-worker")
+	require.NotEmpty(t, workerDep)
+	assert.Contains(t, workerDep, "name: FLINT_TENANT_ISOLATION")
+	assert.Contains(t, workerDep, "name: FLINT_PG_MAX_OPEN_CONNS")
+	assert.Contains(t, workerDep, `value: "40"`)
 	seedJob := findManifest(haDocs, "Job", "flint-ha-seed")
 	require.NotEmpty(t, seedJob)
 	assert.Contains(t, seedJob, "/usr/local/bin/seed")
