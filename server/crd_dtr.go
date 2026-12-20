@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -167,7 +168,7 @@ func extractCRDCoverageRefAndStatus(req map[string]any) (covRef string, covStatu
 	return "Coverage/cov-crd-1", "active", false
 }
 
-func collectCRDTargetResources(ctx context.Context, hook, fhirServer, accessToken, patientID string, req, ctxMap map[string]any) []map[string]any {
+func (s *Server) collectCRDTargetResources(ctx context.Context, hook, fhirServer, accessToken, patientID string, req, ctxMap map[string]any) []map[string]any {
 	var targets []map[string]any
 	switch hook {
 	case "appointment-book":
@@ -237,21 +238,28 @@ func collectCRDTargetResources(ctx context.Context, hook, fhirServer, accessToke
 				}
 			}
 			if found == nil && fhirServer != "" {
-				fetchURL := strings.TrimRight(fhirServer, "/") + "/" + wantRT + "/" + wantID
-				if freq, ferr := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil); ferr == nil {
-					freq.Header.Set("Accept", "application/fhir+json")
-					if accessToken != "" {
-						freq.Header.Set("Authorization", "Bearer "+accessToken)
-					}
-					cli := &http.Client{Timeout: 2 * time.Second}
-					if fresp, rerr := cli.Do(freq); rerr == nil {
-						if fresp.StatusCode == http.StatusOK {
-							var fetched map[string]any
-							if json.NewDecoder(io.LimitReader(fresp.Body, 1<<20)).Decode(&fetched) == nil && fetched["resourceType"] == wantRT {
-								found = fetched
+				safeRT := strings.TrimSpace(wantRT)
+				safeID := strings.TrimSpace(wantID)
+				if safeRT != "" && safeID != "" && !strings.Contains(safeRT, "..") && !strings.Contains(safeID, "..") {
+					fetchURL := strings.TrimRight(fhirServer, "/") + "/" + url.PathEscape(safeRT) + "/" + url.PathEscape(safeID)
+					if ValidateSubscriptionEndpoint(fetchURL, s.disallowPrivateWebhooks) == nil {
+						if freq, ferr := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil); ferr == nil {
+							freq.Header.Set("Accept", "application/fhir+json")
+							if accessToken != "" {
+								freq.Header.Set("Authorization", "Bearer "+accessToken)
 							}
+							cli, closeTransport := s.newSafeOutboundHTTPClient(2*time.Second, 0)
+							if fresp, rerr := cli.Do(freq); rerr == nil {
+								if fresp.StatusCode == http.StatusOK {
+									var fetched map[string]any
+									if json.NewDecoder(io.LimitReader(fresp.Body, 1<<20)).Decode(&fetched) == nil && fetched["resourceType"] == wantRT {
+										found = fetched
+									}
+								}
+								_ = fresp.Body.Close()
+							}
+							closeTransport()
 						}
-						_ = fresp.Body.Close()
 					}
 				}
 			}
@@ -332,16 +340,19 @@ func (s *Server) handleCRDServiceInvoke(w http.ResponseWriter, r *http.Request, 
 		scenario = "technical"
 	} else if !hasPrefetchCov && fhirServer != "" && accessToken != "" {
 		// Probe EHR FHIR server for Coverage if prefetch was omitted; 5xx triggers indeterminate technical response
-		probeURL := strings.TrimRight(fhirServer, "/") + "/Coverage?patient=" + rawPatientID
-		probeReq, pErr := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
-		if pErr == nil {
-			probeReq.Header.Set("Authorization", "Bearer "+accessToken)
-			cli := &http.Client{Timeout: 2 * time.Second}
-			if resp, rErr := cli.Do(probeReq); rErr == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode >= 500 {
-					scenario = "technical"
+		probeURL := strings.TrimRight(fhirServer, "/") + "/Coverage?patient=" + url.QueryEscape(rawPatientID)
+		if ValidateSubscriptionEndpoint(probeURL, s.disallowPrivateWebhooks) == nil {
+			probeReq, pErr := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
+			if pErr == nil {
+				probeReq.Header.Set("Authorization", "Bearer "+accessToken)
+				cli, closeTransport := s.newSafeOutboundHTTPClient(2*time.Second, 0)
+				if resp, rErr := cli.Do(probeReq); rErr == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode >= 500 {
+						scenario = "technical"
+					}
 				}
+				closeTransport()
 			}
 		}
 	}
@@ -554,7 +565,7 @@ func (s *Server) handleCRDServiceInvoke(w http.ResponseWriter, r *http.Request, 
 
 	systemActions := make([]map[string]any, 0, 2)
 	if wantCoverageInfo {
-		targets := collectCRDTargetResources(r.Context(), hook, fhirServer, accessToken, rawPatientID, req, ctxMap)
+		targets := s.collectCRDTargetResources(r.Context(), hook, fhirServer, accessToken, rawPatientID, req, ctxMap)
 		for _, target := range targets {
 			cloned := deepCloneFHIRMap(target)
 			if cloned == nil {

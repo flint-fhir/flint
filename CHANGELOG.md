@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardened `/$docs` against reflected XSS (strict tenant slug validation, context-aware HTML/URL/JS escaping, `X-Content-Type-Options: nosniff`), confined Bundle `GET`/`HEAD` sub-requests to the active tenant with path-traversal and absolute-URL rejection, and hardened OAuth2 `redirect_uri` validation against unsafe schemes, fragments, userinfo, and missing hosts.
 - Added stored-XSS defenses (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: attachment` for active web media types) and CR/LF header sanitization on raw `Binary` read/vread responses.
 - Bounded all 28 remaining unbounded `io.ReadAll(r.Body)` IG handler reads with `io.LimitReader(r.Body, 4<<20)` (plus a static regression test) and added global `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` response headers via `securityHeadersMiddleware`.
+- Unified SSRF-safe outbound HTTP dialing (`newSafeOutboundHTTPClient` with dial-time IP validation and redirect validation) across Subscriptions, Bulk `$import` (closing redirect & DNS-rebinding SSRF), Da Vinci CRD `fhirServer` fetches (with endpoint validation and path/query escaping), and CDS Hooks JKU fetches.
 
 ### Changed
 

@@ -419,7 +419,8 @@ func (s *Server) resolveImportInputURL(ctx context.Context, rawURL string) (stri
 		return "", fmt.Errorf("build request for $import input.url %q: %w", rawURL, err)
 	}
 	req.Header.Set("Accept", "application/fhir+ndjson, application/x-ndjson, application/json")
-	client := &http.Client{Timeout: 15 * time.Second}
+	client, closeTransport := s.newSafeOutboundHTTPClient(15*time.Second, 3)
+	defer closeTransport()
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch $import input.url %q: %w", rawURL, err)

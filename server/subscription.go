@@ -540,6 +540,51 @@ func validateWebhookIP(addr netip.Addr, disallowPrivate bool) error {
 	return nil
 }
 
+// newSafeOutboundHTTPClient builds an *http.Client that enforces SSRF IP
+// validation on every resolved dial target (preventing DNS rebinding to link-local,
+// cloud metadata, unspecified, multicast, or private/loopback ranges when
+// disallowPrivateWebhooks is enabled) and validates or disables HTTP redirects.
+// Callers should invoke the returned cleanup function to close idle connections.
+func (s *Server) newSafeOutboundHTTPClient(timeout time.Duration, maxRedirects int) (*http.Client, func()) {
+	disallowPrivate := s.disallowPrivateWebhooks
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(dialCtx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if err := validateWebhookIP(ip, disallowPrivate); err != nil {
+					return nil, err
+				}
+			}
+			if len(ips) > 0 {
+				return dialer.DialContext(dialCtx, network, net.JoinHostPort(ips[0].String(), port))
+			}
+			return dialer.DialContext(dialCtx, network, addr)
+		},
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if maxRedirects <= 0 {
+				return http.ErrUseLastResponse
+			}
+			if len(via) > maxRedirects {
+				return fmt.Errorf("outbound request exceeded maximum %d redirects", maxRedirects)
+			}
+			return ValidateSubscriptionEndpoint(req.URL.String(), disallowPrivate)
+		},
+	}
+	return client, transport.CloseIdleConnections
+}
+
 func (s *Server) validateSubscriptionResourceJSON(resType string, rawJSON []byte) error {
 	if resType != "Subscription" || len(rawJSON) == 0 {
 		return nil
@@ -1910,37 +1955,8 @@ func (s *Server) deliverRestHookWithStatus(ctx context.Context, tenant, subID, e
 		return false
 	}
 
-	disallowPrivate := s.disallowPrivateWebhooks
-	dialer := &net.Dialer{Timeout: 2 * time.Second}
-	transport := &http.Transport{
-		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(dialCtx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			for _, ip := range ips {
-				if err := validateWebhookIP(ip, disallowPrivate); err != nil {
-					return nil, err
-				}
-			}
-			if len(ips) > 0 {
-				return dialer.DialContext(dialCtx, network, net.JoinHostPort(ips[0].String(), port))
-			}
-			return dialer.DialContext(dialCtx, network, addr)
-		},
-	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   3 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	defer transport.CloseIdleConnections()
+	client, closeTransport := s.newSafeOutboundHTTPClient(3*time.Second, 0)
+	defer closeTransport()
 
 	const maxAttempts = 2
 	var lastErr error

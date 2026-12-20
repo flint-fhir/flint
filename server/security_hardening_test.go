@@ -1328,3 +1328,77 @@ func TestSecurityHardening_NoUnboundedRequestBodyReads(t *testing.T) {
 	}
 	assert.Empty(t, offenders)
 }
+
+func TestSecurityHardening_BulkImportSSRFRedirectAndPrivateBlocked(t *testing.T) {
+	srv, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	var ndjsonHits atomic.Int32
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect-meta":
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		case "/ndjson":
+			ndjsonHits.Add(1)
+			w.Header().Set("Content-Type", "application/fhir+ndjson")
+			_, _ = w.Write([]byte(`{"resourceType":"Patient","id":"ssrf-pat-1"}` + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(redirSrv.Close)
+
+	makeImportBody := func(targetURL string) map[string]any {
+		return map[string]any{
+			"resourceType": "Parameters",
+			"parameter": []map[string]any{
+				{"name": "inputFormat", "valueString": "application/fhir+ndjson"},
+				{
+					"name": "input",
+					"part": []map[string]any{
+						{"name": "type", "valueString": "Patient"},
+						{"name": "url", "valueUrl": targetURL},
+					},
+				},
+			},
+		}
+	}
+
+	// 1. Redirect to link-local metadata IP is always blocked by SSRF policy.
+	respRedir, rawRedir := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/t1/$import", nil, makeImportBody(redirSrv.URL+"/redirect-meta"))
+	assert.GreaterOrEqual(t, respRedir.StatusCode, 400)
+	assert.Contains(t, string(rawRedir), "SSRF")
+
+	// 2. When disallowPrivateWebhooks is enabled, loopback/private URLs are rejected without dialing.
+	srv.SetDisallowPrivateWebhooks(true)
+	respPriv, rawPriv := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/t1/$import", nil, makeImportBody(redirSrv.URL+"/ndjson"))
+	assert.GreaterOrEqual(t, respPriv.StatusCode, 400)
+	assert.Contains(t, string(rawPriv), "SSRF")
+	assert.Equal(t, int32(0), ndjsonHits.Load())
+}
+
+func TestSecurityHardening_CRDFhirServerSSRFBlocked(t *testing.T) {
+	srv, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+	srv.SetDisallowPrivateWebhooks(true)
+
+	var ehrHits atomic.Int32
+	ehrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ehrHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ehrSrv.Close)
+
+	body := map[string]any{
+		"hook":              "order-dispatch",
+		"hookInstance":      "inst-ssrf-1",
+		"fhirServer":        ehrSrv.URL,
+		"fhirAuthorization": map[string]any{"access_token": "tok"},
+		"context": map[string]any{
+			"patientId": "pat-1",
+			"order":     "ServiceRequest/sr-1",
+		},
+	}
+
+	resp, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/cds-services/crd-order-dispatch", nil, body)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, int32(0), ehrHits.Load())
+}
