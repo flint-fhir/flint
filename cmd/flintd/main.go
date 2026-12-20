@@ -718,9 +718,10 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 
 	if dorisDSN := strings.TrimSpace(getenv("FLINT_DORIS_DSN")); dorisDSN != "" {
 		normalizedDSN, err := doris.NormalizeDSN(dorisDSN, doris.DSNOptions{
-			DefaultDatabase: dbName,
-			GroupCommit:     groupCommit,
-			RequireNonRoot:  requireNonRoot,
+			DefaultDatabase:              dbName,
+			GroupCommit:                  groupCommit,
+			RequireNonRoot:               requireNonRoot,
+			EnableUniqueKeyPartialUpdate: true,
 		})
 		if err != nil {
 			return nil, nil, err
