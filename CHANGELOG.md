@@ -20,10 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unwrapped wrapped `HybridStore` instances via `s.hybridStore()` in `$sync-analytics` and replayed pending outbox deletes before tenant backfill.
 - Checked `rows.Err()` and closed SQL cursors immediately across PostgreSQL, SQLite, and Apache Doris store queries, and fixed `exitAfterDefer` resource cleanups in `cmd/certify` and `cmd/e2e`.
 - Hardened `/$docs` against reflected XSS (strict tenant slug validation, context-aware HTML/URL/JS escaping, `X-Content-Type-Options: nosniff`), confined Bundle `GET`/`HEAD` sub-requests to the active tenant with path-traversal and absolute-URL rejection, and hardened OAuth2 `redirect_uri` validation against unsafe schemes, fragments, userinfo, and missing hosts.
+- Added stored-XSS defenses (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: attachment` for active web media types) and CR/LF header sanitization on raw `Binary` read/vread responses.
 
 ### Changed
 
-- Split monolithic `server/plandef.go`, `server/server.go`, and `server/sqlonfhir.go` into focused domain files.
+- Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, and `server/terminology_tx.go` into focused domain files.
 - Expanded zero-exclusion `golangci-lint` enforcement to 18 linters (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errorlint`, `fatcontext`, `govet`, `ineffassign`, `makezero`, `mirror`, `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
 
 ## [0.10.0] - 2026-12-08

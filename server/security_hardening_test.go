@@ -1227,3 +1227,60 @@ func TestSecurityHardening_OAuthAuthorizeRedirectURIValidation(t *testing.T) {
 		assert.Equal(t, http.StatusFound, resp.StatusCode, "good redirect_uri=%q", good)
 	}
 }
+
+func TestSecurityHardening_BinaryRawResponseXSSDefense(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	putHTMLResp, _ := doHardeningReq(t, http.MethodPut, ts.URL+"/fhir/r4/t1/Binary/bin-html", nil, map[string]any{
+		"resourceType": "Binary",
+		"id":           "bin-html",
+		"contentType":  "text/html",
+		"data":         base64.StdEncoding.EncodeToString([]byte("<script>alert(1)</script>")),
+	})
+	require.Equal(t, http.StatusCreated, putHTMLResp.StatusCode)
+
+	putPlainResp, _ := doHardeningReq(t, http.MethodPut, ts.URL+"/fhir/r4/t1/Binary/bin-plain", nil, map[string]any{
+		"resourceType":    "Binary",
+		"id":              "bin-plain",
+		"contentType":     "text/plain",
+		"data":            base64.StdEncoding.EncodeToString([]byte("hello clinical note")),
+		"securityContext": map[string]any{"reference": "DocumentReference/doc-1"},
+	})
+	require.Equal(t, http.StatusCreated, putPlainResp.StatusCode)
+
+	for _, path := range []string{
+		"/fhir/r4/t1/Binary/bin-html",
+		"/fhir/r4/t1/Binary/bin-html/_history/1",
+	} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		require.NoError(t, err)
+		req.Header.Set("Accept", "text/html")
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, path)
+		assert.Equal(t, "text/html", resp.Header.Get("Content-Type"), path)
+		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"), path)
+		assert.Equal(t, "default-src 'none'; sandbox", resp.Header.Get("Content-Security-Policy"), path)
+		assert.Equal(t, "attachment", resp.Header.Get("Content-Disposition"), path)
+	}
+
+	plainReq, err := http.NewRequest(http.MethodGet, ts.URL+"/fhir/r4/t1/Binary/bin-plain", nil)
+	require.NoError(t, err)
+	plainReq.Header.Set("Accept", "text/plain")
+	plainResp, err := ts.Client().Do(plainReq)
+	require.NoError(t, err)
+	plainBody, readErr := io.ReadAll(plainResp.Body)
+	_ = plainResp.Body.Close()
+	require.NoError(t, readErr)
+
+	assert.Equal(t, http.StatusOK, plainResp.StatusCode)
+	assert.Equal(t, "text/plain", plainResp.Header.Get("Content-Type"))
+	assert.Equal(t, "DocumentReference/doc-1", plainResp.Header.Get("X-Security-Context"))
+	assert.Equal(t, "hello clinical note", string(plainBody))
+	assert.Equal(t, "nosniff", plainResp.Header.Get("X-Content-Type-Options"))
+	assert.Equal(t, "default-src 'none'; sandbox", plainResp.Header.Get("Content-Security-Policy"))
+	assert.Empty(t, plainResp.Header.Get("Content-Disposition"))
+}

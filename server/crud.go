@@ -115,40 +115,8 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonBytes = b
 	} else {
-		if strings.EqualFold(resType, "Binary") {
-			formatParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("_format")))
-			acceptHdr := strings.ToLower(strings.TrimSpace(r.Header.Get("Accept")))
-			wantsFHIRWrapper := strings.Contains(formatParam, "fhir") || strings.Contains(formatParam, "json") || formatParam == "xml" ||
-				strings.Contains(acceptHdr, "application/fhir+json") || strings.Contains(acceptHdr, "application/json") || strings.Contains(acceptHdr, "application/fhir+xml")
-			if !wantsFHIRWrapper && (formatParam != "" || acceptHdr != "") {
-				if binMap, mErr := s.protoToFHIRMapWithMeta(resType, rec.ResourceProto, rec.ResVersion, rec.LastUpdated); mErr == nil {
-					ct, _ := binMap["contentType"].(string)
-					dataB64, _ := binMap["data"].(string)
-					ctTrim := strings.TrimSpace(ct)
-					ctLower := strings.ToLower(ctTrim)
-					if ctTrim != "" && dataB64 != "" &&
-						(formatParam == ctLower || strings.Contains(acceptHdr, ctLower) || acceptHdr == "*/*") {
-						if rawBytes, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(dataB64)); decErr == nil {
-							if secRefMap, ok := binMap["securityContext"].(map[string]any); ok {
-								if secRef, _ := secRefMap["reference"].(string); strings.TrimSpace(secRef) != "" {
-									w.Header().Set("X-Security-Context", strings.TrimSpace(secRef))
-								}
-							}
-							w.Header().Set("Content-Type", ctTrim)
-							w.Header().Set("ETag", store.FormatETag(rec.ResVersion))
-							w.Header().Set("Last-Modified", rec.LastUpdated.UTC().Format(http.TimeFormat))
-							if checkConditionalReadNotModified(w, r, rec.ResVersion, rec.LastUpdated) {
-								return
-							}
-							w.WriteHeader(http.StatusOK)
-							if r.Method != http.MethodHead {
-								w.Write(rawBytes)
-							}
-							return
-						}
-					}
-				}
-			}
+		if s.tryWriteRawBinary(w, r, resType, rec) {
+			return
 		}
 		jsonBytes, err = s.protoToJSONWithMeta(resType, rec.ResourceProto, rec.ResVersion, rec.LastUpdated)
 		if err != nil {
@@ -169,8 +137,73 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/fhir+json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
-		w.Write(jsonBytes)
+		_, _ = w.Write(jsonBytes)
 	}
+}
+
+func isActiveWebMediaType(mediaType string) bool {
+	base, _, _ := strings.Cut(mediaType, ";")
+	switch strings.ToLower(strings.TrimSpace(base)) {
+	case "text/html", "application/xhtml+xml", "image/svg+xml":
+		return true
+	default:
+		return false
+	}
+}
+
+// tryWriteRawBinary serves raw decoded Binary bytes when the caller negotiates
+// the Binary's native contentType (instead of a FHIR JSON/XML wrapper), applying
+// stored-XSS defenses (nosniff, sandbox CSP, and attachment disposition for active web types).
+func (s *Server) tryWriteRawBinary(w http.ResponseWriter, r *http.Request, resType string, rec *store.ResourceRecord) bool {
+	if !strings.EqualFold(resType, "Binary") {
+		return false
+	}
+	formatParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("_format")))
+	acceptHdr := strings.ToLower(strings.TrimSpace(r.Header.Get("Accept")))
+	wantsFHIRWrapper := strings.Contains(formatParam, "fhir") || strings.Contains(formatParam, "json") || formatParam == "xml" ||
+		strings.Contains(acceptHdr, "application/fhir+json") || strings.Contains(acceptHdr, "application/json") || strings.Contains(acceptHdr, "application/fhir+xml")
+	if wantsFHIRWrapper || (formatParam == "" && acceptHdr == "") {
+		return false
+	}
+	binMap, mErr := s.protoToFHIRMapWithMeta(resType, rec.ResourceProto, rec.ResVersion, rec.LastUpdated)
+	if mErr != nil {
+		return false
+	}
+	ct, _ := binMap["contentType"].(string)
+	dataB64, _ := binMap["data"].(string)
+	ctTrim := strings.TrimSpace(ct)
+	ctLower := strings.ToLower(ctTrim)
+	if ctTrim == "" || dataB64 == "" || strings.ContainsAny(ctTrim, "\r\n") {
+		return false
+	}
+	if formatParam != ctLower && !strings.Contains(acceptHdr, ctLower) && acceptHdr != "*/*" {
+		return false
+	}
+	rawBytes, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(dataB64))
+	if decErr != nil {
+		return false
+	}
+	if secRefMap, ok := binMap["securityContext"].(map[string]any); ok {
+		if secRef, _ := secRefMap["reference"].(string); strings.TrimSpace(secRef) != "" && !strings.ContainsAny(secRef, "\r\n") {
+			w.Header().Set("X-Security-Context", strings.TrimSpace(secRef))
+		}
+	}
+	w.Header().Set("Content-Type", ctTrim)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if isActiveWebMediaType(ctTrim) {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
+	w.Header().Set("ETag", store.FormatETag(rec.ResVersion))
+	w.Header().Set("Last-Modified", rec.LastUpdated.UTC().Format(http.TimeFormat))
+	if checkConditionalReadNotModified(w, r, rec.ResVersion, rec.LastUpdated) {
+		return true
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(rawBytes)
+	}
+	return true
 }
 
 // checkConditionalReadNotModified evaluates FHIR R4 §3.1.0.1.1 Conditional Read headers
@@ -329,40 +362,8 @@ func (s *Server) handleVRead(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonBytes = b
 	} else {
-		if strings.EqualFold(resType, "Binary") {
-			formatParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("_format")))
-			acceptHdr := strings.ToLower(strings.TrimSpace(r.Header.Get("Accept")))
-			wantsFHIRWrapper := strings.Contains(formatParam, "fhir") || strings.Contains(formatParam, "json") || formatParam == "xml" ||
-				strings.Contains(acceptHdr, "application/fhir+json") || strings.Contains(acceptHdr, "application/json") || strings.Contains(acceptHdr, "application/fhir+xml")
-			if !wantsFHIRWrapper && (formatParam != "" || acceptHdr != "") {
-				if binMap, mErr := s.protoToFHIRMapWithMeta(resType, rec.ResourceProto, rec.ResVersion, rec.LastUpdated); mErr == nil {
-					ct, _ := binMap["contentType"].(string)
-					dataB64, _ := binMap["data"].(string)
-					ctTrim := strings.TrimSpace(ct)
-					ctLower := strings.ToLower(ctTrim)
-					if ctTrim != "" && dataB64 != "" &&
-						(formatParam == ctLower || strings.Contains(acceptHdr, ctLower) || acceptHdr == "*/*") {
-						if rawBytes, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(dataB64)); decErr == nil {
-							if secRefMap, ok := binMap["securityContext"].(map[string]any); ok {
-								if secRef, _ := secRefMap["reference"].(string); strings.TrimSpace(secRef) != "" {
-									w.Header().Set("X-Security-Context", strings.TrimSpace(secRef))
-								}
-							}
-							w.Header().Set("Content-Type", ctTrim)
-							w.Header().Set("ETag", store.FormatETag(rec.ResVersion))
-							w.Header().Set("Last-Modified", rec.LastUpdated.UTC().Format(http.TimeFormat))
-							if checkConditionalReadNotModified(w, r, rec.ResVersion, rec.LastUpdated) {
-								return
-							}
-							w.WriteHeader(http.StatusOK)
-							if r.Method != http.MethodHead {
-								w.Write(rawBytes)
-							}
-							return
-						}
-					}
-				}
-			}
+		if s.tryWriteRawBinary(w, r, resType, rec) {
+			return
 		}
 		jsonBytes, err = s.protoToJSONWithMeta(resType, rec.ResourceProto, rec.ResVersion, rec.LastUpdated)
 		if err != nil {
@@ -383,7 +384,7 @@ func (s *Server) handleVRead(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/fhir+json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
-		w.Write(jsonBytes)
+		_, _ = w.Write(jsonBytes)
 	}
 }
 
