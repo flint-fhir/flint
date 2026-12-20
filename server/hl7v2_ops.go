@@ -375,14 +375,22 @@ func (s *Server) IngestHL7v2MLLP(ctx context.Context, tenant string, rawMsg []by
 // NewMLLPServer constructs a TCP MLLP v1 server bound to addr that routes every
 // incoming HL7 v2 message into tenant via IngestHL7v2MLLP.
 func (s *Server) NewMLLPServer(addr, tenant string) *hl7v2.MLLPServer {
+	return s.NewMLLPServerWithConfig(addr, tenant, hl7v2.MLLPConfig{})
+}
+
+// NewMLLPServerWithConfig constructs a TCP MLLP v1 server bound to addr using
+// caller-supplied MLLPConfig limits (MaxConns, MaxFrameSize, ReadTimeout, WriteTimeout)
+// that routes every incoming HL7 v2 message into tenant via IngestHL7v2MLLP.
+func (s *Server) NewMLLPServerWithConfig(addr, tenant string, cfg hl7v2.MLLPConfig) *hl7v2.MLLPServer {
 	if strings.TrimSpace(tenant) == "" {
 		tenant = "default"
 	}
-	return hl7v2.NewMLLPServer(hl7v2.MLLPConfig{
-		Addr:   addr,
-		Logger: s.logger,
-		Handler: func(ctx context.Context, raw []byte) ([]byte, error) {
-			return s.IngestHL7v2MLLP(ctx, tenant, raw)
-		},
-	})
+	cfg.Addr = addr
+	if cfg.Logger == nil {
+		cfg.Logger = s.logger
+	}
+	cfg.Handler = func(ctx context.Context, raw []byte) ([]byte, error) {
+		return s.IngestHL7v2MLLP(ctx, tenant, raw)
+	}
+	return hl7v2.NewMLLPServer(cfg)
 }

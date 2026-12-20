@@ -322,7 +322,7 @@ func (t *Tracer) Shutdown(ctx context.Context) error {
 }
 
 func (t *Tracer) enqueue(sd SpanData) {
-	if t == nil || !t.enabled {
+	if t == nil || !t.enabled || t.closed.Load() {
 		return
 	}
 	select {
@@ -420,7 +420,7 @@ func (t *Tracer) exportBatch(ctx context.Context, spans []SpanData) error {
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("otlp collector returned HTTP %d", resp.StatusCode)

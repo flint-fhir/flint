@@ -39,6 +39,24 @@ spec:
               value: {{ .Values.worker.temporalHostPort | quote }}
             - name: TEMPORAL_NAMESPACE
               value: {{ .Values.worker.temporalNamespace | quote }}
+            - name: FLINT_TENANT_ISOLATION
+              value: {{ .Values.store.tenantIsolation | quote }}
+            {{- if .Values.store.pgMaxOpenConns }}
+            - name: FLINT_PG_MAX_OPEN_CONNS
+              value: {{ .Values.store.pgMaxOpenConns | quote }}
+            {{- end }}
+            {{- if .Values.store.pgMaxIdleConns }}
+            - name: FLINT_PG_MAX_IDLE_CONNS
+              value: {{ .Values.store.pgMaxIdleConns | quote }}
+            {{- end }}
+            {{- if .Values.store.pgConnMaxLifetime }}
+            - name: FLINT_PG_CONN_MAX_LIFETIME
+              value: {{ .Values.store.pgConnMaxLifetime | quote }}
+            {{- end }}
+            {{- if .Values.store.pgConnMaxIdleTime }}
+            - name: FLINT_PG_CONN_MAX_IDLE_TIME
+              value: {{ .Values.store.pgConnMaxIdleTime | quote }}
+            {{- end }}
             - name: FLINT_POSTGRES_DSN
               valueFrom:
                 secretKeyRef:

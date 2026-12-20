@@ -17,15 +17,18 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -43,6 +46,12 @@ import (
 	"github.com/flint-fhir/flint/store/doris"
 	"github.com/flint-fhir/flint/store/postgres"
 	"github.com/flint-fhir/flint/store/sqlite"
+)
+
+const (
+	defaultHTTPReadHeaderTimeout = 15 * time.Second
+	defaultHTTPIdleTimeout       = 120 * time.Second
+	defaultShutdownTimeout       = 15 * time.Second
 )
 
 var (
@@ -98,11 +107,15 @@ type cliOptions struct {
 	matcherAuthHeader    string
 	matcherFailOpen      string
 	matcherInsecureGRPC  string
+	exportArtifactDir    string
 }
 
 func main() {
 	logger := slog.New(telemetry.WrapSlogHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	err := run(
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	err := runWithContext(
+		ctx,
 		os.Args[1:],
 		os.Getenv,
 		os.Stdout,
@@ -153,6 +166,7 @@ func parseCLIOptions(args []string, errOut io.Writer) (cliOptions, error) {
 	fs.StringVar(&opts.matcherAuthHeader, "patient-matcher-auth-header", "", "Optional auth header for external Patient/$match calls (e.g. 'Bearer <token>')")
 	fs.StringVar(&opts.matcherFailOpen, "patient-matcher-fail-open", "", "Fail-open ('true') vs fail-closed ('false', default) when external Patient/$match is unavailable")
 	fs.StringVar(&opts.matcherInsecureGRPC, "patient-matcher-insecure-grpc", "", "Allow plaintext gRPC transport ('true'/'false') for external Patient/$match")
+	fs.StringVar(&opts.exportArtifactDir, "export-artifact-dir", "", "Directory for streaming Bulk Data $export output artifacts (env: FLINT_EXPORT_ARTIFACT_DIR)")
 	if err := fs.Parse(args); err != nil {
 		return cliOptions{}, err
 	}
@@ -308,6 +322,22 @@ func configurePatientMatcher(srv *server.Server, cliOpts cliOptions, logger *slo
 		)
 	}
 	return func() { _ = rm.Close() }, nil
+}
+
+func configureExportArtifactStore(srv *server.Server, cliOpts cliOptions, logger *slog.Logger, getenv func(string) string) error {
+	dir := firstNonEmpty(cliOpts.exportArtifactDir, getenv("FLINT_EXPORT_ARTIFACT_DIR"))
+	if dir == "" {
+		return nil
+	}
+	as, err := server.NewFileExportArtifactStore(dir)
+	if err != nil {
+		return fmt.Errorf("init export artifact store: %w", err)
+	}
+	srv.SetExportArtifactStore(as)
+	if logger != nil {
+		logger.Info("Streaming Bulk $export file artifact store enabled", "dir", dir)
+	}
+	return nil
 }
 
 func buildPatientMatcherTokenSource(getenv func(string) string) (mpi.TenantTokenSource, error) {
@@ -513,6 +543,13 @@ func configureAuth(srv *server.Server, logger *slog.Logger, getenv func(string) 
 	if strings.EqualFold(strings.TrimSpace(getenv("FLINT_SMART_REQUIRE_CLIENT_JWK")), "true") {
 		srv.SetRequireRegisteredClientJWK(true)
 	}
+	requirePKCE, err := parseOptionalBool(getenv("FLINT_SMART_REQUIRE_PKCE"), "FLINT_SMART_REQUIRE_PKCE")
+	if err != nil {
+		return err
+	}
+	if requirePKCE {
+		srv.SetRequirePKCE(true)
+	}
 
 	roleToScopes, err := auth.ParseRoleToScopesMap(getenv("FLINT_OIDC_ROLE_TO_SCOPES"))
 	if err != nil {
@@ -663,6 +700,17 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 	if err != nil {
 		return err
 	}
+	disallowPrivateWebhooks, err := parseOptionalBool(getenv("FLINT_DISALLOW_PRIVATE_WEBHOOKS"), "FLINT_DISALLOW_PRIVATE_WEBHOOKS")
+	if err != nil {
+		return err
+	}
+	maxWSConns, err := parseOptionalInt(getenv("FLINT_MAX_WS_CONNS"), "FLINT_MAX_WS_CONNS")
+	if err != nil {
+		return err
+	}
+	if maxWSConns < 0 {
+		return fmt.Errorf("invalid FLINT_MAX_WS_CONNS %d: must be >= 0", maxWSConns)
+	}
 	requireCanonicalAPID, err := parseOptionalBool(getenv("FLINT_REQUIRE_CANONICAL_APID"), "FLINT_REQUIRE_CANONICAL_APID")
 	if err != nil {
 		return err
@@ -688,16 +736,24 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 		AzraOwnedWritableTypes:          splitCommaTrimmed(getenv("FLINT_AZRA_OWNED_WRITABLE_TYPES")),
 	}
 	srv.SetSecurityPolicy(policy)
+	if disallowPrivateWebhooks {
+		srv.SetDisallowPrivateWebhooks(true)
+	}
+	if maxWSConns > 0 {
+		srv.SetMaxWebSocketConns(maxWSConns)
+	}
 	if err := srv.ValidateSecurityPolicy(); err != nil {
 		return err
 	}
-	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0 || policy.RequireCanonicalAPID) {
+	if logger != nil && (policy.RequireAuth || policy.EnforceLocalReferencesOnly || policy.LockReferentialIntegrity || policy.RateLimitPerSecond > 0 || disallowPrivateWebhooks || maxWSConns > 0 || policy.RequireCanonicalAPID) {
 		logger.Info("Security policy hardened",
 			"require_auth", policy.RequireAuth,
 			"require_tenant_claim", policy.RequireTenantClaim,
 			"local_references_only", policy.EnforceLocalReferencesOnly,
 			"lock_referential_integrity", policy.LockReferentialIntegrity,
 			"rate_limit_rps", policy.RateLimitPerSecond,
+			"disallow_private_webhooks", disallowPrivateWebhooks,
+			"max_ws_conns", srv.MaxWebSocketConns(),
 			"require_canonical_apid", policy.RequireCanonicalAPID,
 		)
 	}
@@ -775,6 +831,24 @@ func parseOptionalDuration(raw, name string) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid %s %q: %w", name, raw, err)
 	}
 	return v, nil
+}
+
+func parseShutdownTimeout(getenv func(string) string) (time.Duration, error) {
+	d, err := parseOptionalDuration(getenv("FLINT_SHUTDOWN_TIMEOUT"), "FLINT_SHUTDOWN_TIMEOUT")
+	if err != nil {
+		return 0, err
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("invalid FLINT_SHUTDOWN_TIMEOUT %v: must be >= 0", d)
+	}
+	if d == 0 {
+		return defaultShutdownTimeout, nil
+	}
+	return d, nil
+}
+
+func parsePostgresPoolConfig(getenv func(string) string) (postgres.PoolConfig, error) {
+	return postgres.ParsePoolConfigFromEnv(getenv)
 }
 
 func openDorisStore(getenv func(string) string, openDB func(driverName, dsn string) (*sql.DB, error)) (*doris.Store, func(), error) {
@@ -1001,11 +1075,17 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 	}
 
 	if lockPGDSN := strings.TrimSpace(getenv("FLINT_DORIS_LOCK_POSTGRES_DSN")); lockPGDSN != "" {
+		pgPoolCfg, err := parsePostgresPoolConfig(getenv)
+		if err != nil {
+			closeDBs()
+			return nil, nil, err
+		}
 		lockDB, err = openDB("postgres", lockPGDSN)
 		if err != nil {
 			closeDBs()
 			return nil, nil, fmt.Errorf("open doris lock postgres db: %w", err)
 		}
+		postgres.ConfigurePool(lockDB, pgPoolCfg)
 		if err := lockDB.Ping(); err != nil {
 			closeDBs()
 			return nil, nil, fmt.Errorf("ping doris lock postgres db: %w", err)
@@ -1074,6 +1154,25 @@ func openSQLiteStore(cliDSN string, getenv func(string) string, openDB func(driv
 	return ss, sqliteDB, nil
 }
 
+func parseHybridOutboxInterval(getenv func(string) string) (time.Duration, error) {
+	raw := strings.TrimSpace(getenv("FLINT_HYBRID_OUTBOX_INTERVAL"))
+	if raw == "" {
+		return 5 * time.Second, nil
+	}
+	switch strings.ToLower(raw) {
+	case "0", "off", "false", "disabled":
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid FLINT_HYBRID_OUTBOX_INTERVAL %q: must be a non-negative duration (e.g. 5s) or 0/off to disable", raw)
+	}
+	if d == 0 {
+		return 0, nil
+	}
+	return d, nil
+}
+
 func run(
 	args []string,
 	getenv func(string) string,
@@ -1082,6 +1181,21 @@ func run(
 	openDB func(driverName, dsn string) (*sql.DB, error),
 	serve func(addr string, handler http.Handler) error,
 ) error {
+	return runWithContext(context.Background(), args, getenv, out, logger, openDB, serve)
+}
+
+func runWithContext(
+	ctx context.Context,
+	args []string,
+	getenv func(string) string,
+	out io.Writer,
+	logger *slog.Logger,
+	openDB func(driverName, dsn string) (*sql.DB, error),
+	serve func(addr string, handler http.Handler) error,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cliOpts, err := parseCLIOptions(args, out)
 	if err != nil {
 		return err
@@ -1116,6 +1230,11 @@ func run(
 	refIntegrityMode, err := server.ParseReferentialIntegrityMode(rawRefIntegrity)
 	if err != nil {
 		return fmt.Errorf("invalid referential integrity mode: %w", err)
+	}
+
+	hybridOutboxInterval, err := parseHybridOutboxInterval(getenv)
+	if err != nil {
+		return err
 	}
 
 	var primaryStore store.Store
@@ -1163,11 +1282,17 @@ func run(
 			dsn = "postgres://flint:flint@localhost:5432/flint?sslmode=disable"
 		}
 
+		pgPoolCfg, err := parsePostgresPoolConfig(getenv)
+		if err != nil {
+			return err
+		}
+
 		db, err := openDB("postgres", dsn)
 		if err != nil {
 			return fmt.Errorf("open db: %w", err)
 		}
 		defer db.Close()
+		postgres.ConfigurePool(db, pgPoolCfg)
 
 		if err := db.Ping(); err != nil {
 			return fmt.Errorf("ping db: %w", err)
@@ -1214,6 +1339,11 @@ func run(
 	srv.SetReferentialIntegrity(refIntegrityMode)
 	if analyticalStore != nil {
 		srv.SetAnalyticalStore(analyticalStore)
+		if hybridOutboxInterval > 0 {
+			stopOutbox := srv.StartHybridOutboxWorker(hybridOutboxInterval)
+			defer stopOutbox()
+			logger.Info("Hybrid replication outbox replay worker enabled", "interval", hybridOutboxInterval.String())
+		}
 	}
 	if err := configureTelemetry(srv, cliOpts, logger, getenv); err != nil {
 		return err
@@ -1243,6 +1373,9 @@ func run(
 	}
 
 	if err := configureTerminologyClient(srv, cliOpts, logger, getenv); err != nil {
+		return err
+	}
+	if err := configureExportArtifactStore(srv, cliOpts, logger, getenv); err != nil {
 		return err
 	}
 	if cleanupMatcher, err := configurePatientMatcher(srv, cliOpts, logger, getenv); err != nil {
@@ -1281,12 +1414,21 @@ func run(
 		return err
 	}
 
+	shutdownTimeout, err := parseShutdownTimeout(getenv)
+	if err != nil {
+		return err
+	}
+
 	mllpSrv, err := startMLLPServerIfConfigured(srv, cliOpts, logger, getenv)
 	if err != nil {
 		return err
 	}
 	if mllpSrv != nil {
-		defer func() { _ = mllpSrv.Close() }()
+		defer func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			defer cancel()
+			_ = mllpSrv.Shutdown(shutCtx)
+		}()
 	}
 
 	addr := getenv("FLINT_ADDR")
@@ -1294,16 +1436,29 @@ func run(
 		addr = ":8080"
 	}
 
+	isDefaultServe := serve == nil || reflect.ValueOf(serve).Pointer() == reflect.ValueOf(http.ListenAndServe).Pointer()
 	if tlsCertFile != "" {
 		logger.Info("starting flint with TLS", "addr", addr, "min_version", "1.2")
-		if serve == nil || reflect.ValueOf(serve).Pointer() == reflect.ValueOf(http.ListenAndServe).Pointer() {
-			if err := serveTLSFunc(addr, tlsCertFile, tlsKeyFile, srv.Handler()); err != nil {
+		if isDefaultServe {
+			if reflect.ValueOf(serveTLSFunc).Pointer() != reflect.ValueOf(listenAndServeTLS).Pointer() {
+				if err := serveTLSFunc(addr, tlsCertFile, tlsKeyFile, srv.Handler()); err != nil {
+					return fmt.Errorf("tls server: %w", err)
+				}
+				return nil
+			}
+			if err := serveHTTPWithGracefulShutdown(ctx, newTLSServer(addr, srv.Handler()), tlsCertFile, tlsKeyFile, shutdownTimeout, logger); err != nil {
 				return fmt.Errorf("tls server: %w", err)
 			}
 			return nil
 		}
 	} else {
 		logger.Info("starting flint", "addr", addr)
+		if isDefaultServe {
+			if err := serveHTTPWithGracefulShutdown(ctx, newHTTPServer(addr, srv.Handler()), "", "", shutdownTimeout, logger); err != nil {
+				return fmt.Errorf("server: %w", err)
+			}
+			return nil
+		}
 	}
 	if err := serve(addr, srv.Handler()); err != nil {
 		return fmt.Errorf("server: %w", err)
@@ -1326,15 +1481,59 @@ func resolveTLSConfig(cliOpts cliOptions, getenv func(string) string) (string, s
 	return certFile, keyFile, nil
 }
 
-func newTLSServer(addr string, handler http.Handler) *http.Server {
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
-		ReadHeaderTimeout: 15 * time.Second,
-		TLSConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-		},
+		ReadHeaderTimeout: defaultHTTPReadHeaderTimeout,
+		IdleTimeout:       defaultHTTPIdleTimeout,
 	}
+}
+
+func newTLSServer(addr string, handler http.Handler) *http.Server {
+	srv := newHTTPServer(addr, handler)
+	srv.TLSConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+	return srv
+}
+
+func serveWithGracefulShutdown(ctx context.Context, httpSrv *http.Server, serveFn func() error, shutdownTimeout time.Duration, logger *slog.Logger) error {
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = defaultShutdownTimeout
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- serveFn()
+	}()
+	select {
+	case err := <-errCh:
+		if err == nil || errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		if logger != nil {
+			logger.Info("received shutdown signal, draining in-flight HTTP requests", "timeout", shutdownTimeout.String())
+		}
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		shutErr := httpSrv.Shutdown(shutCtx)
+		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && shutErr == nil {
+			return serveErr
+		}
+		return shutErr
+	}
+}
+
+func serveHTTPWithGracefulShutdown(ctx context.Context, httpSrv *http.Server, tlsCertFile, tlsKeyFile string, shutdownTimeout time.Duration, logger *slog.Logger) error {
+	serveFn := httpSrv.ListenAndServe
+	if tlsCertFile != "" {
+		serveFn = func() error {
+			return httpSrv.ListenAndServeTLS(tlsCertFile, tlsKeyFile)
+		}
+	}
+	return serveWithGracefulShutdown(ctx, httpSrv, serveFn, shutdownTimeout, logger)
 }
 
 func listenAndServeTLS(addr, certFile, keyFile string, handler http.Handler) error {
@@ -1347,12 +1546,19 @@ func startMLLPServerIfConfigured(srv *server.Server, cliOpts cliOptions, logger 
 		return nil, nil
 	}
 	mllpTenant := firstNonEmpty(cliOpts.mllpTenant, getenv("FLINT_MLLP_TENANT"), "default")
-	mllpSrv := srv.NewMLLPServer(mllpAddr, mllpTenant)
+	maxConns, err := parseOptionalInt(getenv("FLINT_MLLP_MAX_CONNS"), "FLINT_MLLP_MAX_CONNS")
+	if err != nil {
+		return nil, err
+	}
+	if maxConns < 0 {
+		return nil, fmt.Errorf("invalid FLINT_MLLP_MAX_CONNS %d: must be >= 0", maxConns)
+	}
+	mllpSrv := srv.NewMLLPServerWithConfig(mllpAddr, mllpTenant, hl7v2.MLLPConfig{MaxConns: maxConns})
 	if err := mllpSrv.Start(); err != nil {
 		return nil, fmt.Errorf("start hl7v2 mllp listener on %q: %w", mllpAddr, err)
 	}
 	if logger != nil {
-		logger.Info("HL7 v2 MLLP TCP ingestion listener started", "addr", mllpSrv.Addr(), "tenant", mllpTenant)
+		logger.Info("HL7 v2 MLLP TCP ingestion listener started", "addr", mllpSrv.Addr(), "tenant", mllpTenant, "max_conns", mllpSrv.MaxConns())
 	}
 	return mllpSrv, nil
 }

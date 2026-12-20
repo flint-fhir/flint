@@ -16,6 +16,8 @@ const MaxSearchCount = 1000
 
 // Storage error sentinels shared across all operational backends (PostgreSQL, SQLite, Apache Doris).
 var (
+	// ErrNotFound is returned when a requested resource, version, audit event, export job, or cluster secret does not exist.
+	ErrNotFound = errors.New("resource not found")
 	// ErrVersionConflict is returned when an optimistic concurrency check (If-Match / ExpectedVersion) fails.
 	ErrVersionConflict = errors.New("version conflict")
 	// ErrResourceDeleted is returned when reading a resource or version that has been soft-deleted.

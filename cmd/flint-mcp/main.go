@@ -151,10 +151,15 @@ func initStoreBackend(
 		if err != nil {
 			return nil, nil, err
 		}
+		pgPoolCfg, err := postgres.ParsePoolConfigFromEnv(getenv)
+		if err != nil {
+			return nil, nil, err
+		}
 		db, err := openDB("postgres", pgDSN)
 		if err != nil {
 			return nil, nil, fmt.Errorf("open postgres: %w", err)
 		}
+		postgres.ConfigurePool(db, pgPoolCfg)
 		if err := db.PingContext(ctx); err != nil {
 			_ = db.Close()
 			return nil, nil, fmt.Errorf("ping postgres: %w", err)
@@ -234,6 +239,7 @@ func initStoreBackend(
 			doris.WithSessionGroupCommitConfigured(sessionGroupConfigured),
 		)
 		cleanup := func() {
+			_ = st.Close()
 			if db != nil {
 				_ = db.Close()
 			}

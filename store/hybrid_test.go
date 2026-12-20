@@ -2,6 +2,9 @@ package store_test
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,4 +350,154 @@ func TestHybridStore_ReplicationAndAnalyticalPushdown(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), hybReassignRes.MovedResources)
 	assert.GreaterOrEqual(t, hybReassignRes.MovedRows, int64(1))
+}
+
+type countingReplicaStore struct {
+	store.Store
+	mu             sync.Mutex
+	failNextWrite  bool
+	writeCalls     atomic.Int32
+	writeBatchCall atomic.Int32
+	lastBatchSize  int
+	opsOrder       []string
+}
+
+func (c *countingReplicaStore) WriteResourceWithMeta(ctx context.Context, input store.ResourceInput) (*store.ResourceRecord, error) {
+	c.writeCalls.Add(1)
+	c.mu.Lock()
+	shouldFail := c.failNextWrite
+	c.failNextWrite = false
+	c.opsOrder = append(c.opsOrder, "write:"+input.ResID)
+	c.mu.Unlock()
+	if shouldFail {
+		return nil, errors.New("transient replica failure")
+	}
+	return c.Store.WriteResourceWithMeta(ctx, input)
+}
+
+func (c *countingReplicaStore) WriteBatch(ctx context.Context, inputs []store.ResourceInput) error {
+	c.writeBatchCall.Add(1)
+	c.mu.Lock()
+	c.lastBatchSize = len(inputs)
+	c.opsOrder = append(c.opsOrder, "batch:"+inputs[0].ResID)
+	c.mu.Unlock()
+	return c.Store.WriteBatch(ctx, inputs)
+}
+
+func (c *countingReplicaStore) DeleteResourceWithMeta(ctx context.Context, tenantID, resType, resID string) (*store.ResourceRecord, error) {
+	c.mu.Lock()
+	c.opsOrder = append(c.opsOrder, "delete:"+resID)
+	c.mu.Unlock()
+	return c.Store.DeleteResourceWithMeta(ctx, tenantID, resType, resID)
+}
+
+func TestHybridStore_TransientFailureDoesNotPoisonVersionAndBundlesBatch(t *testing.T) {
+	ctx := context.Background()
+	primary := sqlite.New(nil, sqlite.WithDSN(":memory:"))
+	rawReplica := sqlite.New(nil, sqlite.WithDSN(":memory:"))
+	replica := &countingReplicaStore{Store: rawReplica}
+	hyb := store.NewHybridStore(primary, replica)
+
+	patBytes := buildHybridPatientProto(t, "retry-p1", "RetryFamily")
+
+	// First write fails on replica; second attempt with same or newer version must not be skipped.
+	replica.mu.Lock()
+	replica.failNextWrite = true
+	replica.mu.Unlock()
+
+	rec1, err := hyb.WriteResourceWithMeta(ctx, store.ResourceInput{
+		TenantID:      "t-retry",
+		ResType:       "Patient",
+		ResID:         "retry-p1",
+		ResourceProto: patBytes,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, rec1.ResVersion)
+	assert.Equal(t, uint64(1), hyb.ReplicationErrors())
+
+	_, err = rawReplica.ReadResourceWithMeta(ctx, "t-retry", "Patient", "retry-p1")
+	require.Error(t, err)
+
+	// Re-syncing backfills the failed resource cleanly.
+	synced, err := hyb.SyncTenant(ctx, "t-retry")
+	require.NoError(t, err)
+	assert.Equal(t, 1, synced)
+	got, err := rawReplica.ReadResourceWithMeta(ctx, "t-retry", "Patient", "retry-p1")
+	require.NoError(t, err)
+	assert.Equal(t, patBytes, got.ResourceProto)
+
+	// Bundle with 3 distinct creates batches into a single WriteBatch call with 0 single writes.
+	replica.writeCalls.Store(0)
+	replica.writeBatchCall.Store(0)
+	replica.mu.Lock()
+	replica.opsOrder = nil
+	replica.mu.Unlock()
+
+	var ops []store.BundleOperation
+	for _, id := range []string{"bat-p1", "bat-p2", "bat-p3"} {
+		ops = append(ops, store.BundleOperation{
+			OpType: store.BundleOpWrite,
+			Method: "POST",
+			Input: store.ResourceInput{
+				TenantID:      "t-bat",
+				ResType:       "Patient",
+				ResID:         id,
+				ResourceProto: buildHybridPatientProto(t, id, "BatchFam"),
+			},
+		})
+	}
+	res, err := hyb.ExecuteTransactionBundle(ctx, ops)
+	require.NoError(t, err)
+	require.Len(t, res, 3)
+	assert.Equal(t, int32(1), replica.writeBatchCall.Load())
+	assert.Equal(t, int32(0), replica.writeCalls.Load())
+	replica.mu.Lock()
+	assert.Equal(t, 3, replica.lastBatchSize)
+	replica.mu.Unlock()
+
+	for _, id := range []string{"bat-p1", "bat-p2", "bat-p3"} {
+		_, rErr := rawReplica.ReadResourceWithMeta(ctx, "t-bat", "Patient", id)
+		require.NoError(t, rErr)
+	}
+
+	// Bundle with [POST A, DELETE B, POST C] flushes batch before delete to preserve causal order.
+	replica.mu.Lock()
+	replica.opsOrder = nil
+	replica.mu.Unlock()
+
+	_, err = hyb.ExecuteTransactionBundle(ctx, []store.BundleOperation{
+		{
+			OpType: store.BundleOpWrite,
+			Method: "POST",
+			Input: store.ResourceInput{
+				TenantID:      "t-bat",
+				ResType:       "Patient",
+				ResID:         "ord-a",
+				ResourceProto: buildHybridPatientProto(t, "ord-a", "OrdA"),
+			},
+		},
+		{
+			OpType: store.BundleOpDelete,
+			Method: "DELETE",
+			Input: store.ResourceInput{
+				TenantID: "t-bat",
+				ResType:  "Patient",
+				ResID:    "bat-p2",
+			},
+		},
+		{
+			OpType: store.BundleOpWrite,
+			Method: "POST",
+			Input: store.ResourceInput{
+				TenantID:      "t-bat",
+				ResType:       "Patient",
+				ResID:         "ord-c",
+				ResourceProto: buildHybridPatientProto(t, "ord-c", "OrdC"),
+			},
+		},
+	})
+	require.NoError(t, err)
+	replica.mu.Lock()
+	assert.Equal(t, []string{"batch:ord-a", "delete:bat-p2", "batch:ord-c"}, replica.opsOrder)
+	replica.mu.Unlock()
 }

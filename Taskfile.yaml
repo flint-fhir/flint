@@ -18,7 +18,7 @@ tasks:
       - docker compose --profile seed up -d --build
       - echo "🔥 Flint FHIR R4 Server running on http://localhost:8080"
       - echo "  Interactive SMART v2 Sandbox ($docs) → http://localhost:8080/fhir/r4/demo/$docs"
-      - echo "  140-Check Conformance ($certify)     → http://localhost:8080/fhir/r4/demo/$certify"
+      - echo "  144-Check Conformance ($certify)     → http://localhost:8080/fhir/r4/demo/$certify"
 
   compose-down:
     desc: Stop standalone Docker Compose stack
@@ -49,6 +49,9 @@ tasks:
           --from-file=002_resource_history.sql=store/postgres/migrations/002_resource_history.sql
           --from-file=003_audit_event.sql=store/postgres/migrations/003_audit_event.sql
           --from-file=004_oauth_and_export_jobs.sql=store/postgres/migrations/004_oauth_and_export_jobs.sql
+          --from-file=005_tenant_schema_isolation.sql=store/postgres/migrations/005_tenant_schema_isolation.sql
+          --from-file=006_stateless_clustering.sql=store/postgres/migrations/006_stateless_clustering.sql
+          --from-file=007_search_index_tuning.sql=store/postgres/migrations/007_search_index_tuning.sql
           --dry-run=client -o yaml | kubectl apply -f -
       - kubectl apply -f deploy/k8s/postgres.yaml
       - echo "Waiting for Postgres..."
@@ -79,7 +82,7 @@ tasks:
       - go run ./cmd/seed {{.CLI_ARGS}}
 
   certify:
-    desc: Run automated 138-check FHIR R4, US Core v6.1.0 & v7.0.0, ONC (g)(10), SQL-on-FHIR v2, National IG, and TestScript conformance certification suite
+    desc: Run automated 144-check FHIR R4, US Core v6.1.0 & v7.0.0, ONC (g)(10), SQL-on-FHIR v2, National IG, and TestScript conformance certification suite
     cmds:
       - go run ./cmd/certify {{.CLI_ARGS}}
 
@@ -110,7 +113,7 @@ tasks:
       - task: deploy-flintd
       - echo "🔥 Flint FHIR R4 k3d Cluster Ready!"
       - echo "  Interactive SMART v2 Sandbox ($docs) → http://localhost:8080/fhir/r4/demo/$docs"
-      - echo "  140-Check Conformance ($certify)     → http://localhost:8080/fhir/r4/demo/$certify"
+      - echo "  144-Check Conformance ($certify)     → http://localhost:8080/fhir/r4/demo/$certify"
       - echo "  Patient IPS Summary ($summary)       → http://localhost:8080/fhir/r4/demo/Patient/example-patient-1/$summary"
       - echo "  US Core Clinical Notes ($docref)     → http://localhost:8080/fhir/r4/demo/DocumentReference/$docref?patient=example-patient-1"
 
@@ -190,6 +193,9 @@ tasks:
       - psql "{{.PG_DSN}}" -f store/postgres/migrations/002_resource_history.sql
       - psql "{{.PG_DSN}}" -f store/postgres/migrations/003_audit_event.sql
       - psql "{{.PG_DSN}}" -f store/postgres/migrations/004_oauth_and_export_jobs.sql
+      - psql "{{.PG_DSN}}" -f store/postgres/migrations/005_tenant_schema_isolation.sql
+      - psql "{{.PG_DSN}}" -f store/postgres/migrations/006_stateless_clustering.sql
+      - psql "{{.PG_DSN}}" -f store/postgres/migrations/007_search_index_tuning.sql
 
   # ─── Optional Add-Ons (Streaming CDC, Temporal Ingestion Worker, Clinical Lakehouse) ───
 

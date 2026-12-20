@@ -45,7 +45,6 @@ func main() {
 		os.Exit(2)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
 
 	code := runCertifyCLI(
 		ctx,
@@ -54,6 +53,7 @@ func main() {
 		os.Stdout,
 		os.Stderr,
 	)
+	cancel()
 	if code != 0 {
 		os.Exit(code)
 	}
@@ -106,6 +106,7 @@ func runCertifyCLI(
 			_, _ = fmt.Fprintf(stderr, "certify failed: open postgres: %v\n", err)
 			return 1
 		}
+		postgres.ConfigurePool(db, postgres.PoolConfig{})
 		if err := db.PingContext(ctx); err != nil {
 			db.Close()
 			_, _ = fmt.Fprintf(stderr, "certify failed: ping postgres (%s): %v\n", opts.DSN, err)
@@ -126,6 +127,7 @@ func runCertifyCLI(
 		targetURL = ts.URL
 		cleanup = func() {
 			ts.Close()
+			_ = srv.Close()
 			_ = postgres.PurgeTenant(context.Background(), db, opts.Tenant)
 			db.Close()
 		}

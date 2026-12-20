@@ -1276,7 +1276,7 @@ func (s *Server) expandSingleTerminologyTokenValue(ctx context.Context, tenant, 
 						}
 					}
 					for _, c := range concepts {
-						matched := false
+						var matched bool
 						if modifier == "below" {
 							matched = codeIsAncestorOrEqual(code, c.Code, parentsByCode, true)
 						} else {

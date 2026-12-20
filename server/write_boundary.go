@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -166,7 +165,7 @@ func (s *Server) verifyReferencedPatientAPID(
 		return fmt.Errorf("%w: cannot verify Patient/%s canonical APID without active store", errCanonicalAPIDRequired, patientID)
 	}
 	rec, err := s.store.ReadResourceWithMeta(ctx, tenant, "Patient", patientID)
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrResourceDeleted) || rec == nil || rec.IsDeleted {
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrResourceDeleted) || rec == nil || rec.IsDeleted {
 		return fmt.Errorf("%w: %s references non-existent Patient/%s", errCanonicalAPIDRequired, resType, patientID)
 	}
 	if err != nil {

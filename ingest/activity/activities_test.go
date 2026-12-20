@@ -20,8 +20,24 @@ import (
 
 	"github.com/flint-fhir/flint/automq"
 	"github.com/flint-fhir/flint/ingest/activity"
+	"github.com/flint-fhir/flint/store"
 	"github.com/flint-fhir/flint/store/postgres"
 )
+
+type stubBatchStore struct {
+	written [][]store.ResourceInput
+	err     error
+}
+
+func (s *stubBatchStore) WriteBatch(_ context.Context, inputs []store.ResourceInput) error {
+	if s.err != nil {
+		return s.err
+	}
+	cp := make([]store.ResourceInput, len(inputs))
+	copy(cp, inputs)
+	s.written = append(s.written, cp)
+	return nil
+}
 
 type failingPublisher struct{}
 
@@ -227,4 +243,106 @@ func TestActivities_SliceBoundsAndNilStoreValidation(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "mismatched automq input lengths")
+}
+
+func TestWritePostgresBatch_OfflineStubStore(t *testing.T) {
+	pat := &patpb.Patient{
+		Id:     &dtpb.Id{Value: "off-pat-1"},
+		Active: &dtpb.Boolean{Value: true},
+		Name: []*dtpb.HumanName{
+			{Family: &dtpb.String{Value: "Curie"}, Given: []*dtpb.String{{Value: "Marie"}}},
+		},
+	}
+	patBytes, err := proto.Marshal(pat)
+	require.NoError(t, err)
+
+	cond := &condpb.Condition{
+		Id: &dtpb.Id{Value: "off-cond-1"},
+		Code: &dtpb.CodeableConcept{
+			Coding: []*dtpb.Coding{
+				{
+					System: &dtpb.Uri{Value: "http://snomed.info/sct"},
+					Code:   &dtpb.Code{Value: "44054006"},
+				},
+			},
+		},
+	}
+	condBytes, err := proto.Marshal(cond)
+	require.NoError(t, err)
+
+	stub := &stubBatchStore{}
+	activities := &activity.Activities{
+		Store: stub,
+		// Omit Logger and IndexExtractors to verify defaults offline.
+	}
+	err = activities.WritePostgresBatch(context.Background(), activity.WritePostgresBatchInput{
+		TenantID:       "t-offline",
+		BundleID:       "bnd-offline-1",
+		ResourceProtos: [][]byte{patBytes, condBytes},
+		ResourceTypes:  []string{"Patient", "Condition"},
+		ResourceIDs:    []string{"off-pat-1", "off-cond-1"},
+	})
+	require.NoError(t, err)
+	require.Len(t, stub.written, 1)
+	require.Len(t, stub.written[0], 2)
+
+	patIn := stub.written[0][0]
+	assert.Equal(t, "t-offline", patIn.TenantID)
+	assert.Equal(t, "bnd-offline-1", patIn.IdempotencyKey)
+	require.NotNil(t, patIn.SearchIndexes)
+	hasFamilyCurie := false
+	for _, s := range patIn.SearchIndexes.Strings {
+		if s.SpName == "family" && s.SpValue == "curie" {
+			hasFamilyCurie = true
+		}
+	}
+	assert.True(t, hasFamilyCurie, "expected extracted family=curie string index")
+
+	condIn := stub.written[0][1]
+	require.NotNil(t, condIn.SearchIndexes)
+	hasCode := false
+	for _, tok := range condIn.SearchIndexes.Tokens {
+		if tok.SpName == "code" && tok.SpValue == "44054006" {
+			hasCode = true
+		}
+	}
+	assert.True(t, hasCode, "expected extracted code=44054006 token index")
+
+	// Custom extractor failure still writes resource without indexes.
+	customActs := &activity.Activities{
+		Store: stub,
+		IndexExtractors: map[string]activity.IndexExtractorFunc{
+			"Patient": func(_, _ string, _ []byte) (*store.SearchIndexes, error) {
+				return nil, errors.New("synthetic extractor failure")
+			},
+		},
+	}
+	err = customActs.WritePostgresBatch(context.Background(), activity.WritePostgresBatchInput{
+		TenantID:       "t-offline",
+		BundleID:       "bnd-offline-2",
+		ResourceProtos: [][]byte{patBytes},
+		ResourceTypes:  []string{"Patient"},
+		ResourceIDs:    []string{"off-pat-fallback"},
+	})
+	require.NoError(t, err)
+	require.Len(t, stub.written, 2)
+	assert.Nil(t, stub.written[1][0].SearchIndexes)
+
+	// Store WriteBatch error is wrapped and returned.
+	errActs := &activity.Activities{
+		Store: &stubBatchStore{err: errors.New("disk full")},
+	}
+	err = errActs.WritePostgresBatch(context.Background(), activity.WritePostgresBatchInput{
+		TenantID:       "t-offline",
+		BundleID:       "bnd-offline-3",
+		ResourceProtos: [][]byte{patBytes},
+		ResourceTypes:  []string{"Patient"},
+		ResourceIDs:    []string{"off-pat-err"},
+	})
+	require.ErrorContains(t, err, "postgres batch write")
+
+	// Empty batch with nil store succeeds cleanly.
+	require.NoError(t, (&activity.Activities{}).WritePostgresBatch(context.Background(), activity.WritePostgresBatchInput{
+		TenantID: "t-offline",
+	}))
 }

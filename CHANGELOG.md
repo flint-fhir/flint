@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Graceful HTTP/MLLP shutdown (`FLINT_SHUTDOWN_TIMEOUT`), explicit PostgreSQL connection pool controls (`FLINT_PG_MAX_OPEN_CONNS`, `FLINT_PG_MAX_IDLE_CONNS`, `FLINT_PG_CONN_MAX_LIFETIME`, `FLINT_PG_CONN_MAX_IDLE_TIME`), and Helm chart configuration for shutdown, pool limits, export artifacts, and hybrid outbox replay.
+- Pluggable streaming Bulk Data `$export` artifact storage (`server.ExportArtifactStore` + atomic `FileExportArtifactStore`, `--export-artifact-dir` / `FLINT_EXPORT_ARTIFACT_DIR`).
+- Durable `HybridStore` replication retry outbox (`ClusterStateRecord`-backed, coalesced per resource, `ReplayReplicationOutbox`, `PendingOutboxCount`, `StartOutboxReplayWorker`), wired into `Server.StartHybridOutboxWorker`, `FLINT_HYBRID_OUTBOX_INTERVAL`, Prometheus metrics (`flint_hybrid_outbox_pending`, `flint_hybrid_outbox_replayed_total`), and `$sync-analytics` (`outboxReplayed`, `outboxPending`).
+- `store.ErrNotFound` sentinel error across storage backends, decoupling `server/` from `database/sql`.
+- Wired `FLINT_DISALLOW_PRIVATE_WEBHOOKS` and `FLINT_SMART_REQUIRE_PKCE` across `flintd` and the Helm chart, and made `Server.disallowPrivateWebhooks` race-free (`atomic.Bool`) with a `DisallowPrivateWebhooks()` getter.
+- Wired `FLINT_MAX_WS_CONNS` (also exposed in Helm as `securityPolicy.maxWSConns`) and `FLINT_MLLP_MAX_CONNS` in `flintd`, and added `(*Server).NewMLLPServerWithConfig`, `(*Server).MaxWebSocketConns`, and `(*hl7v2.MLLPServer).MaxConns`.
+
+### Fixed
+
+- Fail-closed SMART v2 scope enforcement, distributed cluster-state `Idempotency-Key` persistence, and per-resource striped locking with monotonic version ordering in `HybridStore`.
+- Unwrapped wrapped `HybridStore` instances via `s.hybridStore()` in `$sync-analytics` and replayed pending outbox deletes before tenant backfill.
+- Checked `rows.Err()` and closed SQL cursors immediately across PostgreSQL, SQLite, and Apache Doris store queries, and fixed `exitAfterDefer` resource cleanups in `cmd/certify` and `cmd/e2e`.
+- Hardened `/$docs` against reflected XSS (strict tenant slug validation, context-aware HTML/URL/JS escaping, `X-Content-Type-Options: nosniff`), confined Bundle `GET`/`HEAD` sub-requests to the active tenant with path-traversal and absolute-URL rejection, and hardened OAuth2 `redirect_uri` validation against unsafe schemes, fragments, userinfo, and missing hosts.
+- Added stored-XSS defenses (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: attachment` for active web media types) and CR/LF header sanitization on raw `Binary` read/vread responses.
+- Bounded all 28 remaining unbounded `io.ReadAll(r.Body)` IG handler reads with `io.LimitReader(r.Body, 4<<20)` (plus a static regression test) and added global `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` response headers via `securityHeadersMiddleware`.
+- Unified SSRF-safe outbound HTTP dialing (`newSafeOutboundHTTPClient` with dial-time IP validation and redirect validation) across Subscriptions, Bulk `$import` (closing redirect & DNS-rebinding SSRF), Da Vinci CRD `fhirServer` fetches (with endpoint validation and path/query escaping), and CDS Hooks JKU fetches.
+- Decoupled `OIDCValidator` JWKS network refresh (`refreshMu`) from cache read/write locking (`mu`) so slow unknown-`kid` fetches never stall valid token verification across OIDC, Zitadel, and TrustDoc validators, enforced `MinRefreshInterval` cooldown on failed refreshes, and capped `auth.ParseJWT` input size at `64 KiB`.
+- Capped concurrent HL7 v2 `MLLPServer` TCP connections (`MaxConns`, default `1024`), fixed a `Shutdown`/`acceptLoop` `WaitGroup.Add` race, and added bounded eviction caps to the in-memory idempotency cache (`10,000`) and storeless async `$import` jobs (`1,000`).
+- Hardened `pkg/mcp` with JSON-RPC batch size capping (`MaxBatchSize = 100`), `413 Request Entity Too Large` oversize HTTP body handling, bounded TTL in-memory sessions (`10,000` / `24h`), and SSE `tenant` escaping, and bounded `pkg/shlink` in-memory link storage (`10,000`).
+- Hardened `$subscriptions-ws` WebSocket handling with CSWSH `Origin` validation against `SecurityPolicy.AllowedOrigins`, `SetMaxWebSocketConns` concurrent connection capping (default `1024`, returning `503`), bounded `maxWSBindTokens` (`10,000`), and race-free `getTokenValidator()` reads.
+- Bounded OTLP collector response draining in `pkg/telemetry` to `64 KiB`, guarded `enqueue` against post-shutdown span submissions, and drained `MLLPServer.Shutdown` gracefully within `FLINT_SHUTDOWN_TIMEOUT` in `flintd`.
+- Decoupled `automq.Producer` Schema Registry network locking (`registerMu`) from cached reads (`schemaMu`), URL-escaped subject names, and fixed zero-ID error formatting; enforced explicit `4 MiB` ConnectRPC response limits and CR/LF `AuthHeader` rejection in `pkg/mpi`; configured PostgreSQL connection pooling and Doris `st.Close()` cleanup in `cmd/flint-mcp`.
+- Unified PostgreSQL pool env parsing via `postgres.ParsePoolConfigFromEnv` across `cmd/flintd`, `cmd/worker`, and `cmd/flint-mcp`, and propagated `FLINT_TENANT_ISOLATION` and `FLINT_PG_*` settings into the Helm `worker` Deployment so API and worker pods stay aligned.
+- Mounted a writable `export-artifacts` `emptyDir` volume in the Helm Deployment when `store.exportArtifactDir` is configured under `readOnlyRootFilesystem: true`, added default `resources` and `activeDeadlineSeconds: 300` to the Helm `seedJob`, and hardened `cmd/seed` with `url.PathEscape(tenant)` and a `16 MiB` response size limit.
+
+### Changed
+
+- Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, `server/terminology_tx.go`, `server/openapi.go` (extracted `server/openapi_catalog.go` and `server/docs_ui.go`), `server/ig_public_health_pacio.go` (split into `ig_public_health.go`, `ig_pacio.go`, `ig_davinci_carin_fast.go`, and `ig_oncology_research.go`), `server/ig_exchange_directory.go` (extracted `ig_member_match_adt.go`, `ig_plannet_sdoh_consent.go`, and `ig_carin_ecr_vrdr.go`), `server/ig_public_health_waves45_50.go` (extracted `ig_davinci_fast_waves46_50.go` and `ig_specialty_waves45_47.go`), `server/ig_clinical_cards_crd.go` (extracted `ig_claims_risk_schedule.go`, `ig_crd_adverse_careplan.go`, and `ig_immds_gfe_risk.go`), `server/ig_specialty_clinical.go` (extracted `ig_ihe_fast_formulary.go` and `ig_pacio_nhsn_activity.go`), `server/ig_davinci_claims.go` (extracted `ig_convert_list_charge.go` and `ig_eligibility_cdex_library.go`), `server/inferno_v070_ops.go` (extracted `inferno_uds_plus.go` and `inferno_pathology_ccrr.go`), `server/ig_cms0057_udap_waves51_54.go` (extracted `ig_waves51_52_ops.go`), `server/subscription.go` (extracted `subscription_match.go` and `subscription_delivery.go`), `store/doris/store.go`, `store/sqlite/store.go` (each extracted into `search.go`, `analytics_ops.go`, `auth_state.go`, and `load.go`), `store/doris/direct_sql.go` (extracted `direct_sql_search.go`, `direct_sql_analytics.go`, and `direct_sql_state.go`), and `store/postgres/search.go` (extracted `search_predicates.go`, `search_filter.go`, and `search_operations.go`) into focused domain files.
+- Expanded zero-exclusion `golangci-lint` enforcement to 18 linters (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errorlint`, `fatcontext`, `govet`, `ineffassign`, `makezero`, `mirror`, `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
+
 ## [0.11.0] - 2026-12-10
 
 ### Added

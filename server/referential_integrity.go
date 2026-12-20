@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -310,7 +309,7 @@ func (s *Server) verifyOutboundReferences(
 			continue
 		}
 		rec, err := s.store.ReadResourceWithMeta(ctx, tenant, t.targetType, t.targetID)
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrResourceDeleted) || (rec != nil && rec.IsDeleted) {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrResourceDeleted) || (rec != nil && rec.IsDeleted) {
 			missing = append(missing, key)
 			continue
 		}
@@ -574,7 +573,7 @@ func (s *Server) enforceInboundDeleteOrCascade(
 	for i := len(dependents) - 1; i >= 0; i-- {
 		dep := dependents[i]
 		delRec, dErr := s.store.DeleteResourceWithMeta(ctx, tenant, dep.ResType, dep.ResID)
-		if dErr != nil && !errors.Is(dErr, sql.ErrNoRows) {
+		if dErr != nil && !errors.Is(dErr, store.ErrNotFound) {
 			return cascaded, fmt.Errorf("cascade delete %s/%s: %w", dep.ResType, dep.ResID, dErr)
 		}
 		if delRec != nil && delRec.ResVersion > 0 {

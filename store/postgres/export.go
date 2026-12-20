@@ -344,6 +344,9 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 			WHERE tenant_id = $1 AND res_type = 'Patient' AND res_id = $2
 			FOR UPDATE
 		`, tenantID, patientID).Scan(&patVer, &patDeleted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
@@ -392,24 +395,24 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 			ORDER BY r.res_type ASC, r.res_id ASC
 		`, activeFilter)
 
-		rows, err := tx.QueryContext(ctx, querySQL, tenantID, patientID, pq.Array(compTypes))
-		if err != nil {
-			return fmt.Errorf("find compartment resources for purge: %w", err)
-		}
 		var targets []targetRef
-		for rows.Next() {
-			var t targetRef
-			if err := rows.Scan(&t.resType, &t.resID, &t.resVersion); err != nil {
-				rows.Close()
-				return fmt.Errorf("scan compartment resource for purge: %w", err)
+		if err := func() error {
+			rows, err := tx.QueryContext(ctx, querySQL, tenantID, patientID, pq.Array(compTypes))
+			if err != nil {
+				return fmt.Errorf("find compartment resources for purge: %w", err)
 			}
-			targets = append(targets, t)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var t targetRef
+				if err := rows.Scan(&t.resType, &t.resID, &t.resVersion); err != nil {
+					return fmt.Errorf("scan compartment resource for purge: %w", err)
+				}
+				targets = append(targets, t)
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		rows.Close()
 
 		targets = append(targets, targetRef{
 			resType:    "Patient",
@@ -433,7 +436,7 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 				})
 			} else {
 				rec, err := s.deleteResourceInTx(ctx, tx, tenantID, t.resType, t.resID, 0)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				if err != nil && !errors.Is(err, ErrNotFound) {
 					return err
 				}
 				if rec != nil {
@@ -485,24 +488,24 @@ func (s *Store) ExpungeResources(ctx context.Context, params ExpungeParams) (int
 			q := fmt.Sprintf("SELECT res_type, res_id FROM fhir_resource WHERE %s ORDER BY res_type ASC, res_id ASC LIMIT $%d",
 				strings.Join(where, " AND "), len(args))
 
-			rows, err := tx.QueryContext(ctx, q, args...)
-			if err != nil {
-				return fmt.Errorf("select resources for expunge: %w", err)
-			}
 			var targets []targetKey
-			for rows.Next() {
-				var tk targetKey
-				if err := rows.Scan(&tk.resType, &tk.resID); err != nil {
-					rows.Close()
-					return err
+			if err := func() error {
+				rows, err := tx.QueryContext(ctx, q, args...)
+				if err != nil {
+					return fmt.Errorf("select resources for expunge: %w", err)
 				}
-				targets = append(targets, tk)
-			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
+				defer rows.Close()
+				for rows.Next() {
+					var tk targetKey
+					if err := rows.Scan(&tk.resType, &tk.resID); err != nil {
+						return err
+					}
+					targets = append(targets, tk)
+				}
+				return rows.Err()
+			}(); err != nil {
 				return err
 			}
-			rows.Close()
 
 			for _, tk := range targets {
 				n, err := hardDeleteResourceInTx(ctx, tx, params.TenantID, tk.resType, tk.resID)

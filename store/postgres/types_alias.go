@@ -14,6 +14,7 @@ const (
 
 // Re-exported storage error sentinels from package store.
 var (
+	ErrNotFound              = store.ErrNotFound
 	ErrVersionConflict       = store.ErrVersionConflict
 	ErrResourceDeleted       = store.ErrResourceDeleted
 	ErrInvalidETag           = store.ErrInvalidETag

@@ -308,7 +308,7 @@ func TestDorisStore_CRUD_OptimisticLocking_And_Transactions(t *testing.T) {
 
 	// Verify pat-rolled-back was cleanly rolled back!
 	_, err = ds.ReadResourceWithMeta(ctx, "t1", "Patient", "pat-rolled-back")
-	assert.ErrorIs(t, err, sql.ErrNoRows)
+	assert.ErrorIs(t, err, store.ErrNotFound)
 
 	// Verify Doris SQL log captured INSERT & SELECT statements
 	assert.NotEmpty(t, ds.ExecutedStatements())
@@ -851,7 +851,7 @@ func TestDorisStore_LoadFromDB_And_CompensatingRollback(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, afterRollback.ResVersion)
 	_, err = restarted.ReadResourceWithMeta(ctx, "t-hyd", "Patient", "p-temp")
-	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	// Multi-row batched WriteBatch verification: writing 3 resources without preconditions emits single multi-row INSERT statements
 	registerDorisDrivers()

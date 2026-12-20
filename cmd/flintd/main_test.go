@@ -712,9 +712,15 @@ func TestMLLPListenerFlagsAndLiveRoundTrip(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:0", opts.mllpAddr)
 	assert.Equal(t, "mllp-test", opts.mllpTenant)
 
-	mllpSrv, err := startMLLPServerIfConfigured(srv, opts, logger, func(string) string { return "" })
+	mllpSrv, err := startMLLPServerIfConfigured(srv, opts, logger, func(k string) string {
+		if k == "FLINT_MLLP_MAX_CONNS" {
+			return "16"
+		}
+		return ""
+	})
 	require.NoError(t, err)
 	require.NotNil(t, mllpSrv)
+	assert.Equal(t, 16, mllpSrv.MaxConns())
 	defer func() { _ = mllpSrv.Close() }()
 
 	conn, err := net.Dial("tcp", mllpSrv.Addr())
@@ -750,6 +756,22 @@ func TestMLLPListenerFlagsAndLiveRoundTrip(t *testing.T) {
 		func(string, http.Handler) error { return nil },
 	)
 	require.NoError(t, err)
+
+	// Invalid FLINT_MLLP_MAX_CONNS returns an error
+	_, err = startMLLPServerIfConfigured(server.New(nil, logger), cliOptions{mllpAddr: "127.0.0.1:0"}, logger, func(k string) string {
+		if k == "FLINT_MLLP_MAX_CONNS" {
+			return "abc"
+		}
+		return ""
+	})
+	require.ErrorContains(t, err, "FLINT_MLLP_MAX_CONNS")
+	_, err = startMLLPServerIfConfigured(server.New(nil, logger), cliOptions{mllpAddr: "127.0.0.1:0"}, logger, func(k string) string {
+		if k == "FLINT_MLLP_MAX_CONNS" {
+			return "-5"
+		}
+		return ""
+	})
+	require.ErrorContains(t, err, "FLINT_MLLP_MAX_CONNS")
 
 	// Invalid bind address returns an error from both helper and run(...)
 	_, err = startMLLPServerIfConfigured(server.New(nil, logger), cliOptions{}, logger, func(k string) string {
@@ -828,6 +850,7 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 		"FLINT_RATE_LIMIT_RPS":             "25",
 		"FLINT_RATE_LIMIT_BURST":           "50",
 		"FLINT_IDEMPOTENCY_TTL":            "12h",
+		"FLINT_MAX_WS_CONNS":               "64",
 		"FLINT_REQUIRE_CANONICAL_APID":     "true",
 		"FLINT_TRUSTED_INGESTION_ROLES":    "system-admin, tenant-workload, fhir:write",
 		"FLINT_AZRA_OWNED_WRITABLE_TYPES":  "ResearchStudy, ResearchSubject, Consent, Flag",
@@ -836,6 +859,7 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 	require.NoError(t, configureAuth(srv, logger, getenv))
 	require.NoError(t, configureSecurityPolicy(srv, logger, getenv))
 	assert.True(t, srv.HasTokenValidator())
+	assert.Equal(t, 64, srv.MaxWebSocketConns())
 
 	pol := srv.SecurityPolicy()
 	assert.True(t, pol.RequireAuth)
@@ -870,6 +894,18 @@ func TestConfigureAuthAndSecurityPolicyHardening(t *testing.T) {
 		}
 		return ""
 	}), "FLINT_IDEMPOTENCY_TTL")
+	require.ErrorContains(t, configureSecurityPolicy(badSrv, logger, func(k string) string {
+		if k == "FLINT_MAX_WS_CONNS" {
+			return "not-an-int"
+		}
+		return ""
+	}), "FLINT_MAX_WS_CONNS")
+	require.ErrorContains(t, configureSecurityPolicy(badSrv, logger, func(k string) string {
+		if k == "FLINT_MAX_WS_CONNS" {
+			return "-1"
+		}
+		return ""
+	}), "FLINT_MAX_WS_CONNS")
 	require.ErrorContains(t, configureSecurityPolicy(badSrv, logger, func(k string) string {
 		if k == "FLINT_REQUIRE_CANONICAL_APID" {
 			return "not-a-bool"
@@ -1172,7 +1208,10 @@ func TestResolveTLSConfigAndListener(t *testing.T) {
 			TLSClientConfig: &tls.Config{RootCAs: pool, MaxVersion: tls.VersionTLS11},
 		},
 	}
-	_, err = oldClient.Get("https://" + ln.Addr().String() + "/readyz")
+	oldResp, err := oldClient.Get("https://" + ln.Addr().String() + "/readyz")
+	if oldResp != nil {
+		_ = oldResp.Body.Close()
+	}
 	require.Error(t, err)
 
 	// run() with --store=sqlite and TLS flags invokes serveTLSFunc on default http.ListenAndServe
@@ -1202,6 +1241,424 @@ func TestResolveTLSConfigAndListener(t *testing.T) {
 	}, io.Discard, logger, sql.Open, http.ListenAndServe)
 	require.NoError(t, err)
 	assert.True(t, calledTLS)
+}
+
+func TestHTTPServerTimeoutsAndGracefulShutdown(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	plainSrv := newHTTPServer(":8080", h)
+	assert.Equal(t, ":8080", plainSrv.Addr)
+	assert.Equal(t, defaultHTTPReadHeaderTimeout, plainSrv.ReadHeaderTimeout)
+	assert.Equal(t, defaultHTTPIdleTimeout, plainSrv.IdleTimeout)
+	assert.Zero(t, plainSrv.ReadTimeout)
+	assert.Zero(t, plainSrv.WriteTimeout)
+
+	tlsSrv := newTLSServer(":8443", h)
+	assert.Equal(t, ":8443", tlsSrv.Addr)
+	assert.Equal(t, defaultHTTPReadHeaderTimeout, tlsSrv.ReadHeaderTimeout)
+	assert.Equal(t, defaultHTTPIdleTimeout, tlsSrv.IdleTimeout)
+	require.NotNil(t, tlsSrv.TLSConfig)
+	assert.Equal(t, uint16(tls.VersionTLS12), tlsSrv.TLSConfig.MinVersion)
+
+	t.Run("parseShutdownTimeout", func(t *testing.T) {
+		d, err := parseShutdownTimeout(func(string) string { return "" })
+		require.NoError(t, err)
+		assert.Equal(t, defaultShutdownTimeout, d)
+
+		d, err = parseShutdownTimeout(func(string) string { return "30s" })
+		require.NoError(t, err)
+		assert.Equal(t, 30*time.Second, d)
+
+		_, err = parseShutdownTimeout(func(string) string { return "bad" })
+		require.ErrorContains(t, err, "FLINT_SHUTDOWN_TIMEOUT")
+
+		_, err = parseShutdownTimeout(func(string) string { return "-1s" })
+		require.ErrorContains(t, err, "FLINT_SHUTDOWN_TIMEOUT")
+	})
+
+	t.Run("serveWithGracefulShutdown drains in-flight request", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		slowHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			close(started)
+			<-release
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("drained"))
+		})
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		httpSrv := newHTTPServer(ln.Addr().String(), slowHandler)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		serveDone := make(chan error, 1)
+		go func() {
+			serveDone <- serveWithGracefulShutdown(ctx, httpSrv, func() error {
+				return httpSrv.Serve(ln)
+			}, 5*time.Second, logger)
+		}()
+
+		type slowResult struct {
+			status int
+			body   string
+			err    error
+		}
+		resCh := make(chan slowResult, 1)
+		go func() {
+			resp, reqErr := http.Get("http://" + ln.Addr().String() + "/slow")
+			if reqErr != nil {
+				resCh <- slowResult{err: reqErr}
+				return
+			}
+			body, rErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			resCh <- slowResult{status: resp.StatusCode, body: string(body), err: rErr}
+		}()
+
+		<-started
+		cancel()
+		// Give Shutdown a brief moment to begin draining before releasing handler.
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+
+		select {
+		case res := <-resCh:
+			require.NoError(t, res.err)
+			assert.Equal(t, http.StatusOK, res.status)
+			assert.Equal(t, "drained", res.body)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for in-flight request to complete")
+		}
+
+		select {
+		case sErr := <-serveDone:
+			require.NoError(t, sErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for graceful shutdown to return")
+		}
+	})
+
+	t.Run("runWithContext plaintext HTTP exits cleanly on cancel", func(t *testing.T) {
+		probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		addr := probeLn.Addr().String()
+		require.NoError(t, probeLn.Close())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		runDone := make(chan error, 1)
+		go func() {
+			runDone <- runWithContext(
+				ctx,
+				[]string{"--store=sqlite", "--sqlite-dsn=:memory:"},
+				func(key string) string {
+					if key == "FLINT_ADDR" {
+						return addr
+					}
+					return ""
+				},
+				io.Discard,
+				logger,
+				sql.Open,
+				http.ListenAndServe,
+			)
+		}()
+
+		var ready bool
+		for range 50 {
+			resp, reqErr := http.Get("http://" + addr + "/readyz")
+			if reqErr == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					ready = true
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		require.True(t, ready, "flintd should become ready on %s", addr)
+
+		cancel()
+		select {
+		case rErr := <-runDone:
+			require.NoError(t, rErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for runWithContext to shut down")
+		}
+	})
+}
+
+func TestParsePostgresPoolConfigAndRunAppliesLimits(t *testing.T) {
+	registerStubDrivers()
+
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := parsePostgresPoolConfig(func(string) string { return "" })
+		require.NoError(t, err)
+		assert.Equal(t, postgres.PoolConfig{}, cfg)
+	})
+
+	t.Run("valid overrides", func(t *testing.T) {
+		env := map[string]string{
+			"FLINT_PG_MAX_OPEN_CONNS":     "50",
+			"FLINT_PG_MAX_IDLE_CONNS":     "20",
+			"FLINT_PG_CONN_MAX_LIFETIME":  "10m",
+			"FLINT_PG_CONN_MAX_IDLE_TIME": "2m",
+		}
+		cfg, err := parsePostgresPoolConfig(func(k string) string { return env[k] })
+		require.NoError(t, err)
+		assert.Equal(t, postgres.PoolConfig{
+			MaxOpenConns:    50,
+			MaxIdleConns:    20,
+			ConnMaxLifetime: 10 * time.Minute,
+			ConnMaxIdleTime: 2 * time.Minute,
+		}, cfg)
+	})
+
+	t.Run("invalid and negative values", func(t *testing.T) {
+		cases := []map[string]string{
+			{"FLINT_PG_MAX_OPEN_CONNS": "abc"},
+			{"FLINT_PG_MAX_OPEN_CONNS": "-1"},
+			{"FLINT_PG_MAX_IDLE_CONNS": "abc"},
+			{"FLINT_PG_MAX_IDLE_CONNS": "-1"},
+			{"FLINT_PG_CONN_MAX_LIFETIME": "nope"},
+			{"FLINT_PG_CONN_MAX_LIFETIME": "-1s"},
+			{"FLINT_PG_CONN_MAX_IDLE_TIME": "nope"},
+			{"FLINT_PG_CONN_MAX_IDLE_TIME": "-1s"},
+		}
+		for _, env := range cases {
+			_, err := parsePostgresPoolConfig(func(k string) string { return env[k] })
+			require.Error(t, err)
+		}
+	})
+
+	t.Run("run applies pool config to opened postgres DB", func(t *testing.T) {
+		var opened *sql.DB
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		env := map[string]string{
+			"FLINT_PG_MAX_OPEN_CONNS": "33",
+			"FLINT_PG_MAX_IDLE_CONNS": "11",
+		}
+		err := run(
+			nil,
+			func(k string) string { return env[k] },
+			io.Discard,
+			logger,
+			func(string, string) (*sql.DB, error) {
+				db, dErr := sql.Open("flintd_stub_ok", "")
+				opened = db
+				return db, dErr
+			},
+			func(string, http.Handler) error { return nil },
+		)
+		require.NoError(t, err)
+		require.NotNil(t, opened)
+		assert.Equal(t, 33, opened.Stats().MaxOpenConnections)
+	})
+
+	t.Run("run returns error on invalid shutdown timeout or PG pool config", func(t *testing.T) {
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := run(
+			nil,
+			func(k string) string {
+				if k == "FLINT_PG_MAX_OPEN_CONNS" {
+					return "-5"
+				}
+				return ""
+			},
+			io.Discard,
+			logger,
+			func(string, string) (*sql.DB, error) { return sql.Open("flintd_stub_ok", "") },
+			func(string, http.Handler) error { return nil },
+		)
+		require.ErrorContains(t, err, "FLINT_PG_MAX_OPEN_CONNS")
+
+		err = run(
+			nil,
+			func(k string) string {
+				if k == "FLINT_SHUTDOWN_TIMEOUT" {
+					return "-2s"
+				}
+				return ""
+			},
+			io.Discard,
+			logger,
+			func(string, string) (*sql.DB, error) { return sql.Open("flintd_stub_ok", "") },
+			func(string, http.Handler) error { return nil },
+		)
+		require.ErrorContains(t, err, "FLINT_SHUTDOWN_TIMEOUT")
+	})
+
+	t.Run("openDorisStore rejects invalid lock postgres pool config", func(t *testing.T) {
+		env := map[string]string{
+			"FLINT_DORIS_LOCK_POSTGRES_DSN": "postgres://flint:flint@127.0.0.1:5432/flint?sslmode=disable",
+			"FLINT_PG_MAX_OPEN_CONNS":       "-2",
+		}
+		_, _, err := openDorisStore(func(k string) string { return env[k] }, func(_, _ string) (*sql.DB, error) {
+			return sql.Open("flintd_stub_ok", "")
+		})
+		require.ErrorContains(t, err, "FLINT_PG_MAX_OPEN_CONNS")
+	})
+}
+
+func TestConfigureExportArtifactStore(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("unset leaves store nil", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureExportArtifactStore(srv, cliOptions{}, logger, func(string) string { return "" }))
+		assert.Nil(t, srv.ExportArtifactStore())
+	})
+
+	t.Run("env var enables file artifact store", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "env-artifacts")
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureExportArtifactStore(srv, cliOptions{}, logger, func(k string) string {
+			if k == "FLINT_EXPORT_ARTIFACT_DIR" {
+				return dir
+			}
+			return ""
+		}))
+		assert.NotNil(t, srv.ExportArtifactStore())
+		_, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+	})
+
+	t.Run("CLI flag overrides env var", func(t *testing.T) {
+		cliDir := filepath.Join(t.TempDir(), "cli-artifacts")
+		envDir := filepath.Join(t.TempDir(), "env-artifacts")
+		opts, err := parseCLIOptions([]string{"--export-artifact-dir", cliDir}, io.Discard)
+		require.NoError(t, err)
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureExportArtifactStore(srv, opts, logger, func(k string) string {
+			if k == "FLINT_EXPORT_ARTIFACT_DIR" {
+				return envDir
+			}
+			return ""
+		}))
+		assert.NotNil(t, srv.ExportArtifactStore())
+		_, cliErr := os.Stat(cliDir)
+		require.NoError(t, cliErr)
+		_, envErr := os.Stat(envDir)
+		assert.True(t, os.IsNotExist(envErr))
+	})
+
+	t.Run("regular file path returns error", func(t *testing.T) {
+		regFile := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(regFile, []byte("x"), 0o600))
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		err := configureExportArtifactStore(srv, cliOptions{exportArtifactDir: regFile}, logger, func(string) string { return "" })
+		require.ErrorContains(t, err, "init export artifact store")
+	})
+}
+
+func TestParseHybridOutboxInterval(t *testing.T) {
+	t.Run("defaults to 5s when unset", func(t *testing.T) {
+		d, err := parseHybridOutboxInterval(func(string) string { return "" })
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Second, d)
+	})
+
+	t.Run("parses valid positive duration", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want time.Duration
+		}{
+			{"2s", 2 * time.Second},
+			{"250ms", 250 * time.Millisecond},
+			{" 1m ", time.Minute},
+		} {
+			d, err := parseHybridOutboxInterval(func(string) string { return tc.raw })
+			require.NoError(t, err, tc.raw)
+			assert.Equal(t, tc.want, d, tc.raw)
+		}
+	})
+
+	t.Run("disables worker on zero or falsey keywords", func(t *testing.T) {
+		for _, raw := range []string{"0", "0s", "off", "OFF", "false", "disabled"} {
+			d, err := parseHybridOutboxInterval(func(string) string { return raw })
+			require.NoError(t, err, raw)
+			assert.Equal(t, time.Duration(0), d, raw)
+		}
+	})
+
+	t.Run("rejects invalid or negative durations", func(t *testing.T) {
+		for _, raw := range []string{"nope", "-5s"} {
+			_, err := parseHybridOutboxInterval(func(string) string { return raw })
+			require.ErrorContains(t, err, "FLINT_HYBRID_OUTBOX_INTERVAL", raw)
+		}
+	})
+
+	t.Run("run returns error on invalid FLINT_HYBRID_OUTBOX_INTERVAL", func(t *testing.T) {
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		err := run(
+			nil,
+			func(k string) string {
+				if k == "FLINT_HYBRID_OUTBOX_INTERVAL" {
+					return "-1s"
+				}
+				return ""
+			},
+			io.Discard,
+			logger,
+			func(string, string) (*sql.DB, error) { return sql.Open("flintd_stub_ok", "") },
+			func(string, http.Handler) error { return nil },
+		)
+		require.ErrorContains(t, err, "FLINT_HYBRID_OUTBOX_INTERVAL")
+	})
+}
+
+func TestConfigureSecurityPolicy_DisallowPrivateWebhooksAndPKCE(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("enables disallow private webhooks from env", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.False(t, srv.DisallowPrivateWebhooks())
+		err := configureSecurityPolicy(srv, logger, func(k string) string {
+			if k == "FLINT_DISALLOW_PRIVATE_WEBHOOKS" {
+				return "true"
+			}
+			return ""
+		})
+		require.NoError(t, err)
+		assert.True(t, srv.DisallowPrivateWebhooks())
+	})
+
+	t.Run("rejects invalid FLINT_DISALLOW_PRIVATE_WEBHOOKS", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		err := configureSecurityPolicy(srv, logger, func(k string) string {
+			if k == "FLINT_DISALLOW_PRIVATE_WEBHOOKS" {
+				return "notabool"
+			}
+			return ""
+		})
+		require.ErrorContains(t, err, "FLINT_DISALLOW_PRIVATE_WEBHOOKS")
+	})
+
+	t.Run("enables and validates FLINT_SMART_REQUIRE_PKCE", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		defer func() { _ = srv.Close() }()
+		require.NoError(t, configureAuth(srv, logger, func(k string) string {
+			if k == "FLINT_SMART_REQUIRE_PKCE" {
+				return "true"
+			}
+			return ""
+		}))
+		err := configureAuth(srv, logger, func(k string) string {
+			if k == "FLINT_SMART_REQUIRE_PKCE" {
+				return "notabool"
+			}
+			return ""
+		})
+		require.ErrorContains(t, err, "FLINT_SMART_REQUIRE_PKCE")
+	})
 }
 
 func TestConfigurePatientMatcher_TokenSourceAndOrgMap(t *testing.T) {

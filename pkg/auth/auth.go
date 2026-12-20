@@ -76,12 +76,20 @@ func Allows(sc *authv1.SecurityContext, resType string, action authv1.Action) bo
 }
 
 // ScopeMatches checks if a single SmartScope allows the target resource type and action.
+// If the scope carries a query constraint suffix ("?..."), malformed query parameters fail closed.
 func ScopeMatches(s *authv1.SmartScope, resType string, action authv1.Action) bool {
 	if s == nil {
 		return false
 	}
 	if s.GetResourceType() != "*" && !strings.EqualFold(s.GetResourceType(), resType) {
 		return false
+	}
+	if raw := s.GetRaw(); raw != "" {
+		if qIdx := strings.IndexByte(raw, '?'); qIdx != -1 {
+			if _, ok := parseScopeQueryConstraints(raw[qIdx+1:]); !ok {
+				return false
+			}
+		}
 	}
 	for _, a := range s.GetActions() {
 		if a == action {
@@ -91,11 +99,40 @@ func ScopeMatches(s *authv1.SmartScope, resType string, action authv1.Action) bo
 	return false
 }
 
+func parseScopeQueryConstraints(rawQuery string) (url.Values, bool) {
+	if rawQuery == "" {
+		return nil, false
+	}
+	parsed, err := url.ParseQuery(rawQuery)
+	if err != nil || len(parsed) == 0 {
+		return nil, false
+	}
+	out := make(url.Values, len(parsed))
+	for k, vals := range parsed {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			return nil, false
+		}
+		cleaned := make([]string, 0, len(vals))
+		for _, v := range vals {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				cleaned = append(cleaned, trimmed)
+			}
+		}
+		if len(cleaned) == 0 {
+			return nil, false
+		}
+		out[key] = cleaned
+	}
+	return out, len(out) > 0
+}
+
 // ScopeQueryConstraints inspects all scopes in sc that authorize (resType, action).
 // If at least one matching scope is unconstrained (no "?param=val" suffix), it returns (nil, false).
 // If all matching scopes carry SMART v2 granular sub-resource query constraints
 // (e.g., "patient/Observation.rs?category=http://terminology.hl7.org/CodeSystem/observation-category|laboratory"),
 // it returns the merged allowed parameter values (comma-joined per parameter for multipleOr) and true.
+// Malformed query suffixes are skipped rather than widened to unconstrained access.
 func ScopeQueryConstraints(sc *authv1.SecurityContext, resType string, action authv1.Action) (url.Values, bool) {
 	if sc == nil {
 		return nil, false
@@ -107,13 +144,13 @@ func ScopeQueryConstraints(sc *authv1.SecurityContext, resType string, action au
 		}
 		raw := s.GetRaw()
 		qIdx := strings.IndexByte(raw, '?')
-		if qIdx == -1 || qIdx == len(raw)-1 {
+		if qIdx == -1 {
 			// Unconstrained scope grant covers the entire resource type.
 			return nil, false
 		}
-		parsed, err := url.ParseQuery(raw[qIdx+1:])
-		if err != nil || len(parsed) == 0 {
-			return nil, false
+		parsed, ok := parseScopeQueryConstraints(raw[qIdx+1:])
+		if !ok {
+			continue
 		}
 		constrained = append(constrained, parsed)
 	}
@@ -123,11 +160,7 @@ func ScopeQueryConstraints(sc *authv1.SecurityContext, resType string, action au
 	merged := make(url.Values)
 	for _, q := range constrained {
 		for k, vals := range q {
-			for _, v := range vals {
-				if trimmed := strings.TrimSpace(v); trimmed != "" {
-					merged.Add(k, trimmed)
-				}
-			}
+			merged[k] = append(merged[k], vals...)
 		}
 	}
 	if len(merged) == 0 {
@@ -198,10 +231,14 @@ func ParseScopes(scopeStr string) []*authv1.SmartScope {
 
 // ParseSingleScope parses an individual SMART on FHIR scope into a proto SmartScope.
 // Supports both SMART v1 (read, write, *) and SMART v2 (cruds letters).
+// Malformed query constraints and unknown SMART v2 action characters fail closed.
 func ParseSingleScope(raw string) (*authv1.SmartScope, bool) {
-	// Strip parameter query filters if present (e.g. patient/Observation.rs?category=vital-signs)
+	// Validate and strip parameter query filters if present (e.g. patient/Observation.rs?category=vital-signs)
 	clean := raw
 	if idx := strings.IndexByte(raw, '?'); idx != -1 {
+		if _, ok := parseScopeQueryConstraints(raw[idx+1:]); !ok {
+			return nil, false
+		}
 		clean = raw[:idx]
 	}
 
@@ -230,7 +267,13 @@ func ParseSingleScope(raw string) (*authv1.SmartScope, bool) {
 	}
 
 	resType := remainder[:dotIdx]
+	if strings.TrimSpace(resType) == "" {
+		return nil, false
+	}
 	actionStr := remainder[dotIdx+1:]
+	if actionStr == "" {
+		return nil, false
+	}
 
 	actionSet := make(map[authv1.Action]bool)
 
@@ -263,6 +306,8 @@ func ParseSingleScope(raw string) (*authv1.SmartScope, bool) {
 				actionSet[ActionDelete] = true
 			case 's':
 				actionSet[ActionSearch] = true
+			default:
+				return nil, false
 			}
 		}
 	}

@@ -664,7 +664,7 @@ func TestDorisDirectSQL_MultiReplicaStatelessParity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, afterRB.ResVersion)
 	_, err = nodeB.ReadResourceWithMeta(ctx, "t-prod", "Patient", "p-tx-temp")
-	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	// Reindex & Expunge & Purge across nodes
 	reidx, err := nodeB.Reindex(ctx, store.ReindexParams{
@@ -1303,7 +1303,7 @@ func TestDorisDirectSQL_FullCoverageAndConditionalOps(t *testing.T) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, len(hardPurged), 3)
 	_, err = nodeB.ReadResourceWithMeta(ctx, "t-cov", "Observation", "obs-cov-1")
-	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestDirectSQL_SearchPushdowns(t *testing.T) {
@@ -1672,7 +1672,7 @@ func TestDirectSQL_TransactionBundleBatching(t *testing.T) {
 	})
 	require.ErrorIs(t, err, store.ErrVersionConflict)
 	_, err = ds.ReadResourceWithMeta(ctx, "t-batch", "Patient", "dup-1")
-	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	dupRes, err := ds.ExecuteTransactionBundle(ctx, []store.BundleOperation{
 		{OpType: store.BundleOpWrite, Method: "POST", Input: store.ResourceInput{TenantID: "t-batch", ResType: "Patient", ResID: "dup-2", CreateOnly: true, ResourceProto: marshalPat("dup-2")}},

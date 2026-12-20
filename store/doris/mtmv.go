@@ -50,10 +50,10 @@ func (s *Store) tenantAnalyticsDatabaseName(tenantID string) (string, error) {
 	if s.tenantIsolation == TenantIsolationDatabase {
 		dbName, err := DatabaseFromSlug(tenantID)
 		if err != nil {
-			return "", fmt.Errorf("%w: %v", store.ErrInvalidTenantSlug, err)
+			return "", fmt.Errorf("%w: %w", store.ErrInvalidTenantSlug, err)
 		}
 		if err := ValidateIdentifier(dbName); err != nil {
-			return "", fmt.Errorf("%w: %v", store.ErrInvalidTenantSlug, err)
+			return "", fmt.Errorf("%w: %w", store.ErrInvalidTenantSlug, err)
 		}
 		return dbName, nil
 	}
@@ -104,7 +104,7 @@ func (s *Store) RefreshAnalyticsMTMVs(ctx context.Context, tenantID string, view
 	refreshed := make([]string, 0, len(targetViews))
 	for _, view := range targetViews {
 		if err := ValidateIdentifier(view); err != nil {
-			return nil, fmt.Errorf("%w: %v", store.ErrInvalidAnalyticsView, err)
+			return nil, fmt.Errorf("%w: %w", store.ErrInvalidAnalyticsView, err)
 		}
 		stmt := fmt.Sprintf("REFRESH MATERIALIZED VIEW `%s`.`%s` AUTO", dbName, view)
 		if err := s.execDorisSQL(ctx, stmt); err != nil {

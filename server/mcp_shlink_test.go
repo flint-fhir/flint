@@ -162,7 +162,7 @@ type rpcReply struct {
 	} `json:"error"`
 }
 
-func callMCPHTTP(t testing.TB, ts *httptest.Server, tenant, token, sessionID string, payload any) (*http.Response, []byte) {
+func callMCPHTTP(t testing.TB, ts *httptest.Server, tenant, token, sessionID string, payload any) (*testHTTPResp, []byte) {
 	t.Helper()
 	raw, err := json.Marshal(payload)
 	require.NoError(t, err)
@@ -180,7 +180,7 @@ func callMCPHTTP(t testing.TB, ts *httptest.Server, tenant, token, sessionID str
 	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	require.NoError(t, err)
-	return resp, body
+	return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, body
 }
 
 func TestServer_MCPStreamableHTTP_ToolsResourcesPromptsAndSMARTv2Isolation(t *testing.T) {

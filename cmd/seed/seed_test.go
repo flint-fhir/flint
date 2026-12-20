@@ -339,3 +339,40 @@ func TestSeedRun_SQLiteRoundTripAndUSCoreConformance(t *testing.T) {
 	})
 	assert.Error(t, badErr)
 }
+
+func TestRun_EscapesTenantAndBoundsOversizeResponse(t *testing.T) {
+	var gotEscapedPath string
+	escapeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotEscapedPath = r.URL.EscapedPath()
+		w.Header().Set("Content-Type", "application/fhir+json")
+		_, _ = w.Write([]byte(`{"resourceType":"Bundle","type":"transaction-response","entry":[]}`))
+	}))
+	defer escapeSrv.Close()
+
+	require.NoError(t, Run(t.Context(), Config{
+		BaseURL:    escapeSrv.URL,
+		Tenant:     "org/sub",
+		Suite:      "uscore",
+		HTTPClient: escapeSrv.Client(),
+		Out:        io.Discard,
+	}))
+	assert.Equal(t, "/fhir/r4/org%2Fsub", gotEscapedPath)
+
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		chunk := make([]byte, 64<<10)
+		for written := 0; written < maxSeedResponseBytes+16; written += len(chunk) {
+			_, _ = w.Write(chunk)
+		}
+	}))
+	defer bigSrv.Close()
+
+	err := Run(t.Context(), Config{
+		BaseURL:    bigSrv.URL,
+		Tenant:     "demo",
+		Suite:      "uscore",
+		HTTPClient: bigSrv.Client(),
+		Out:        io.Discard,
+	})
+	require.ErrorContains(t, err, "byte limit")
+}

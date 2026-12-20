@@ -559,23 +559,26 @@ func (s *Store) queryPatientGroupRowsSQL(
 			}
 
 			q := fmt.Sprintf(`SELECT %s FROM %s WHERE %s`, selectCols, tblRef, strings.Join(conds, " AND "))
-			rows, err := s.queryDorisSQL(ctx, q, args...)
-			if err != nil {
-				return nil, fmt.Errorf("doris reassign select %s: %w", tblName, err)
-			}
-			for rows.Next() {
-				r, _ := newPatientGroupRow(tblName)
-				if err := r.ScanRow(rows); err != nil {
-					_ = rows.Close()
-					return nil, fmt.Errorf("doris reassign scan %s: %w", tblName, err)
+			if err := func() error {
+				rows, err := s.queryDorisSQL(ctx, q, args...)
+				if err != nil {
+					return fmt.Errorf("doris reassign select %s: %w", tblName, err)
 				}
-				out = append(out, r)
+				defer func() { _ = rows.Close() }()
+				for rows.Next() {
+					r, _ := newPatientGroupRow(tblName)
+					if err := r.ScanRow(rows); err != nil {
+						return fmt.Errorf("doris reassign scan %s: %w", tblName, err)
+					}
+					out = append(out, r)
+				}
+				if err := rows.Err(); err != nil {
+					return fmt.Errorf("doris reassign iterate %s: %w", tblName, err)
+				}
+				return nil
+			}(); err != nil {
+				return nil, err
 			}
-			if err := rows.Err(); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("doris reassign iterate %s: %w", tblName, err)
-			}
-			_ = rows.Close()
 		}
 	}
 	return out, nil

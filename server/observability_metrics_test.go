@@ -1,7 +1,10 @@
 package server_test
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,11 +12,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/flint-fhir/flint/server"
+	"github.com/flint-fhir/flint/store"
 	"github.com/flint-fhir/flint/store/doris"
 	"github.com/flint-fhir/flint/store/postgres"
 	"github.com/flint-fhir/flint/store/sqlite"
@@ -190,4 +196,118 @@ func TestStoreDBStats_NilSafety(t *testing.T) {
 	require.False(t, ok)
 	_, ok = doris.New(nil).DBStats()
 	require.False(t, ok)
+}
+
+type toggleFailAnalyticalStore struct {
+	*sqlite.Store
+	failWrite atomic.Bool
+}
+
+func (f *toggleFailAnalyticalStore) WriteResourceWithMeta(ctx context.Context, in store.ResourceInput) (*store.ResourceRecord, error) {
+	if f.failWrite.Load() {
+		return nil, errors.New("replica unavailable")
+	}
+	return f.Store.WriteResourceWithMeta(ctx, in)
+}
+
+func getMetricsBody(t *testing.T, ts *httptest.Server) string {
+	t.Helper()
+	resp, err := ts.Client().Get(ts.URL + "/metrics")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func postPatientJSON(t *testing.T, ts *httptest.Server, tenant, family string) {
+	t.Helper()
+	payload := `{"resourceType":"Patient","name":[{"family":"` + family + `"}]}`
+	resp, err := ts.Client().Post(ts.URL+"/fhir/r4/"+tenant+"/Patient", "application/fhir+json", strings.NewReader(payload))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+}
+
+func TestObservabilityMetrics_HybridOutboxWorkerAndSyncAnalytics(t *testing.T) {
+	// Standalone server and closed server return safely from StartHybridOutboxWorker.
+	standalone := server.New(openMemorySQLiteStore(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stopNoop := standalone.StartHybridOutboxWorker(20 * time.Millisecond)
+	stopNoop()
+	require.NoError(t, standalone.Close())
+
+	primary := openMemorySQLiteStore(t)
+	repBase := openMemorySQLiteStore(t)
+	replica := &toggleFailAnalyticalStore{Store: repBase}
+
+	srv := server.New(primary, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { _ = srv.Close() })
+	srv.SetAnalyticalStore(replica)
+	server.RegisterDefaultResourceTypes(srv)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// Fail replication so an entry lands in the durable outbox.
+	replica.failWrite.Store(true)
+	postPatientJSON(t, ts, "default", "OutboxSync")
+
+	body := getMetricsBody(t, ts)
+	require.Contains(t, body, "# TYPE flint_hybrid_outbox_pending gauge\n")
+	require.Contains(t, body, "flint_hybrid_outbox_pending 1\n")
+	require.Contains(t, body, "# TYPE flint_hybrid_outbox_replayed_total counter\n")
+	require.Contains(t, body, "flint_hybrid_outbox_replayed_total 0\n")
+
+	// Recover replica and trigger $sync-analytics; it should replay the outbox first.
+	replica.failWrite.Store(false)
+	syncResp, err := ts.Client().Post(ts.URL+"/fhir/r4/default/$sync-analytics", "application/fhir+json", strings.NewReader(`{"resourceType":"Parameters"}`))
+	require.NoError(t, err)
+	defer syncResp.Body.Close()
+	require.Equal(t, http.StatusOK, syncResp.StatusCode)
+	syncRaw, err := io.ReadAll(syncResp.Body)
+	require.NoError(t, err)
+
+	var syncParams struct {
+		Parameter []struct {
+			Name         string `json:"name"`
+			ValueInteger *int   `json:"valueInteger"`
+		} `json:"parameter"`
+	}
+	require.NoError(t, json.Unmarshal(syncRaw, &syncParams))
+	paramInts := make(map[string]int)
+	for _, p := range syncParams.Parameter {
+		if p.ValueInteger != nil {
+			paramInts[p.Name] = *p.ValueInteger
+		}
+	}
+	require.GreaterOrEqual(t, paramInts["outboxReplayed"], 1)
+	require.Equal(t, 0, paramInts["outboxPending"])
+
+	body = getMetricsBody(t, ts)
+	require.Contains(t, body, "flint_hybrid_outbox_pending 0\n")
+	require.Contains(t, body, "flint_hybrid_outbox_replayed_total 1\n")
+
+	// Start the background outbox worker, enqueue a second failure, then recover.
+	stopWorker := srv.StartHybridOutboxWorker(20 * time.Millisecond)
+	defer stopWorker()
+
+	replica.failWrite.Store(true)
+	postPatientJSON(t, ts, "default", "OutboxWorker")
+	body = getMetricsBody(t, ts)
+	require.Contains(t, body, "flint_hybrid_outbox_pending 1\n")
+
+	replica.failWrite.Store(false)
+	require.Eventually(t, func() bool {
+		m := getMetricsBody(t, ts)
+		return strings.Contains(m, "flint_hybrid_outbox_pending 0\n") &&
+			strings.Contains(m, "flint_hybrid_outbox_replayed_total 2\n")
+	}, 2*time.Second, 20*time.Millisecond)
+
+	// Explicit stop and Close must be idempotent and clean.
+	stopWorker()
+	stopWorker()
+	require.NoError(t, srv.Close())
+	stopAfterClose := srv.StartHybridOutboxWorker(20 * time.Millisecond)
+	stopAfterClose()
 }

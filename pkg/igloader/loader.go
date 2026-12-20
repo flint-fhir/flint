@@ -630,7 +630,7 @@ type rawManifestJSON struct {
 func parseAndValidateManifest(data []byte) (Manifest, error) {
 	var raw rawManifestJSON
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return Manifest{}, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
+		return Manifest{}, fmt.Errorf("%w: %w", ErrInvalidManifest, err)
 	}
 	name := strings.TrimSpace(raw.Name)
 	ver := strings.TrimSpace(raw.Version)

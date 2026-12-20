@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -804,6 +805,32 @@ func smartStyleURLFromConfig(cfg SMARTConfig) string {
 	return "http://localhost:8080/oauth2/smart-style.json"
 }
 
+func validateOAuthRedirectURI(raw string) (*url.URL, error) {
+	if strings.ContainsAny(raw, "\r\n") {
+		return nil, errors.New("redirect_uri must not contain control characters")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return nil, errors.New("malformed redirect_uri")
+	}
+	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return nil, errors.New("redirect_uri must not contain a fragment")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "javascript", "data", "vbscript", "file", "blob", "about":
+		return nil, errors.New("disallowed redirect_uri scheme")
+	case "http", "https":
+		if u.Host == "" {
+			return nil, errors.New("http/https redirect_uri requires a host")
+		}
+		if u.User != nil {
+			return nil, errors.New("redirect_uri must not contain userinfo")
+		}
+	}
+	return u, nil
+}
+
 // handleOAuthAuthorize implements GET/POST /oauth2/authorize for SMART App Launch v2.0.0 with PKCE S256.
 func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
@@ -827,9 +854,9 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "missing redirect_uri")
 		return
 	}
-	u, err := url.Parse(redirectURI)
-	if err != nil || u.Scheme == "" {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "malformed redirect_uri")
+	u, err := validateOAuthRedirectURI(redirectURI)
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	if responseType != "" && responseType != "code" {

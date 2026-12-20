@@ -2,7 +2,6 @@ package doris
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -285,7 +284,7 @@ func (s *Store) readCurrentRowStubSQL(ctx context.Context, tenantID, resType, re
 		return nil, err
 	}
 	if len(stubs) == 0 {
-		return nil, sql.ErrNoRows
+		return nil, store.ErrNotFound
 	}
 	return &stubs[0], nil
 }
@@ -450,23 +449,23 @@ func (s *Store) fetchExtensionsBatchSQL(ctx context.Context, tenantID string, re
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)
 		q := fmt.Sprintf(`SELECT %s FROM %s WHERE tenant_id = ? AND is_deleted = FALSE AND res_id IN (%s)`, cols, tblRef, ph)
-		rows, err := s.queryDorisSQL(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var r dorisschema.FhirExtensionRowDoris
-			if err := r.ScanRow(rows); err != nil {
-				_ = rows.Close()
+		if err := func() error {
+			rows, err := s.queryDorisSQL(ctx, q, args...)
+			if err != nil {
 				return err
 			}
-			onRow(r)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var r dorisschema.FhirExtensionRowDoris
+				if err := r.ScanRow(rows); err != nil {
+					return err
+				}
+				onRow(r)
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		_ = rows.Close()
 	}
 	return nil
 }
@@ -482,23 +481,23 @@ func (s *Store) fetchElementsBatchSQL(ctx context.Context, tenantID string, resI
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)
 		q := fmt.Sprintf(`SELECT %s FROM %s WHERE tenant_id = ? AND is_deleted = FALSE AND res_id IN (%s)`, cols, tblRef, ph)
-		rows, err := s.queryDorisSQL(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var r dorisschema.FhirResourceElementRowDoris
-			if err := r.ScanRow(rows); err != nil {
-				_ = rows.Close()
+		if err := func() error {
+			rows, err := s.queryDorisSQL(ctx, q, args...)
+			if err != nil {
 				return err
 			}
-			onRow(r)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var r dorisschema.FhirResourceElementRowDoris
+				if err := r.ScanRow(rows); err != nil {
+					return err
+				}
+				onRow(r)
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		_ = rows.Close()
 	}
 	return nil
 }
@@ -514,23 +513,23 @@ func (s *Store) fetchPatientIdentifiersBatchSQL(ctx context.Context, tenantID st
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)
 		q := fmt.Sprintf(`SELECT %s FROM %s WHERE tenant_id = ? AND is_deleted = FALSE AND res_id IN (%s)`, cols, tblRef, ph)
-		rows, err := s.queryDorisSQL(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var r dorisschema.FhirPatientIdentifierRowDoris
-			if err := r.ScanRow(rows); err != nil {
-				_ = rows.Close()
+		if err := func() error {
+			rows, err := s.queryDorisSQL(ctx, q, args...)
+			if err != nil {
 				return err
 			}
-			onRow(r)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var r dorisschema.FhirPatientIdentifierRowDoris
+				if err := r.ScanRow(rows); err != nil {
+					return err
+				}
+				onRow(r)
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		_ = rows.Close()
 	}
 	return nil
 }
@@ -546,23 +545,23 @@ func (s *Store) fetchObservationComponentsBatchSQL(ctx context.Context, tenantID
 		chunk := resIDs[start:min(start+dorisWriteChunkSize, len(resIDs))]
 		ph, args := buildInPlaceholders(tenantID, chunk)
 		q := fmt.Sprintf(`SELECT %s FROM %s WHERE tenant_id = ? AND is_deleted = FALSE AND res_id IN (%s)`, cols, tblRef, ph)
-		rows, err := s.queryDorisSQL(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var r dorisschema.FhirObservationComponentRowDoris
-			if err := r.ScanRow(rows); err != nil {
-				_ = rows.Close()
+		if err := func() error {
+			rows, err := s.queryDorisSQL(ctx, q, args...)
+			if err != nil {
 				return err
 			}
-			onRow(r)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var r dorisschema.FhirObservationComponentRowDoris
+				if err := r.ScanRow(rows); err != nil {
+					return err
+				}
+				onRow(r)
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		_ = rows.Close()
 	}
 	return nil
 }
@@ -619,11 +618,14 @@ func (s *Store) resolveCanonicalPatientIDForInputSQL(
 		return fhirPatRefID, fhirPatRefID
 	}
 	defer rows.Close()
+	var apid string
 	if rows.Next() {
-		var apid string
-		if err := rows.Scan(&apid); err == nil && strings.TrimSpace(apid) != "" {
-			return strings.TrimSpace(apid), fhirPatRefID
+		if err := rows.Scan(&apid); err != nil {
+			return fhirPatRefID, fhirPatRefID
 		}
+	}
+	if err := rows.Err(); err == nil && strings.TrimSpace(apid) != "" {
+		return strings.TrimSpace(apid), fhirPatRefID
 	}
 	return fhirPatRefID, fhirPatRefID
 }
@@ -645,7 +647,7 @@ func (s *Store) resolvePatientCompartmentBucketSQL(ctx context.Context, tenantID
 		return "", "", nil, err
 	}
 	if len(stubs) == 0 {
-		return "", "", nil, sql.ErrNoRows
+		return "", "", nil, store.ErrNotFound
 	}
 	st := stubs[0]
 	if st.isDeleted {
@@ -656,7 +658,7 @@ func (s *Store) resolvePatientCompartmentBucketSQL(ctx context.Context, tenantID
 		return "", "", nil, err
 	}
 	if len(entries) == 0 {
-		return "", "", nil, sql.ErrNoRows
+		return "", "", nil, store.ErrNotFound
 	}
 	e := entries[0]
 	return st.patientID, st.resID, &e, nil

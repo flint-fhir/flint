@@ -30,7 +30,9 @@ type workerConfig struct {
 	RoleSwitch        bool
 	AutoProvision     bool
 	TemporalAddr      string
+	TemporalNamespace string
 	PostgresDSN       string
+	PGPool            postgres.PoolConfig
 	Brokers           []string
 	TopicPrefix       string
 	SchemaRegistryURL string
@@ -43,7 +45,9 @@ func main() {
 		os.Getenv,
 		logger,
 		func(dsn string) (*sql.DB, error) { return sql.Open("postgres", dsn) },
-		func(addr string) (client.Client, error) { return client.Dial(client.Options{HostPort: addr}) },
+		func(addr, namespace string) (client.Client, error) {
+			return client.Dial(client.Options{HostPort: addr, Namespace: namespace})
+		},
 		func(c client.Client, act *activity.Activities) error {
 			w := worker.New(c, workflow.TaskQueue, worker.Options{})
 			w.RegisterWorkflow(workflow.IngestFHIRBundle)
@@ -73,6 +77,10 @@ func loadWorkerConfig(args []string, getenv func(string) string) (workerConfig, 
 	if err != nil {
 		return workerConfig{}, fmt.Errorf("invalid tenant isolation mode: %w", err)
 	}
+	pgPool, err := postgres.ParsePoolConfigFromEnv(getenv)
+	if err != nil {
+		return workerConfig{}, err
+	}
 
 	rawBrokers := firstEnvOrDefaultWith(getenv, []string{"FLINT_AUTOMQ_BROKERS", "AUTOMQ_BROKERS"}, "")
 	var brokers []string
@@ -90,8 +98,10 @@ func loadWorkerConfig(args []string, getenv func(string) string) (workerConfig, 
 		IsolationMode:     isolationMode,
 		RoleSwitch:        strings.EqualFold(strings.TrimSpace(getenv("FLINT_TENANT_ROLE_SWITCH")), "true"),
 		AutoProvision:     autoProvision,
-		TemporalAddr:      firstEnvOrDefaultWith(getenv, []string{"FLINT_TEMPORAL_ADDR", "TEMPORAL_ADDRESS"}, "localhost:7233"),
+		TemporalAddr:      firstEnvOrDefaultWith(getenv, []string{"FLINT_TEMPORAL_ADDR", "TEMPORAL_ADDRESS", "TEMPORAL_HOST_PORT"}, "localhost:7233"),
+		TemporalNamespace: firstEnvOrDefaultWith(getenv, []string{"FLINT_TEMPORAL_NAMESPACE", "TEMPORAL_NAMESPACE"}, "default"),
 		PostgresDSN:       firstEnvOrDefaultWith(getenv, []string{"FLINT_POSTGRES_DSN"}, "postgres://flint:flint@localhost:5432/flint?sslmode=disable"),
+		PGPool:            pgPool,
 		Brokers:           brokers,
 		TopicPrefix:       firstEnvOrDefaultWith(getenv, []string{"FLINT_AUTOMQ_TOPIC_PREFIX", "AUTOMQ_TOPIC_PREFIX"}, "fhir."),
 		SchemaRegistryURL: firstEnvOrDefaultWith(getenv, []string{"FLINT_SCHEMA_REGISTRY_URL", "SCHEMA_REGISTRY_URL"}, ""),
@@ -112,7 +122,7 @@ func runWorker(
 	getenv func(string) string,
 	logger *slog.Logger,
 	openDB func(dsn string) (*sql.DB, error),
-	dialTemporal func(addr string) (client.Client, error),
+	dialTemporal func(addr, namespace string) (client.Client, error),
 	startWorker func(c client.Client, act *activity.Activities) error,
 ) error {
 	cfg, err := loadWorkerConfig(args, getenv)
@@ -120,20 +130,24 @@ func runWorker(
 		return err
 	}
 
-	c, err := dialTemporal(cfg.TemporalAddr)
+	c, err := dialTemporal(cfg.TemporalAddr, cfg.TemporalNamespace)
 	if err != nil {
 		return fmt.Errorf("temporal connect %s: %w", cfg.TemporalAddr, err)
 	}
 	if c != nil {
 		defer c.Close()
 	}
-	logger.Info("connected to temporal", "addr", cfg.TemporalAddr)
+	logger.Info("connected to temporal", "addr", cfg.TemporalAddr, "namespace", cfg.TemporalNamespace)
 
 	db, err := openDB(cfg.PostgresDSN)
 	if err != nil {
 		return fmt.Errorf("postgres open: %w", err)
 	}
 	defer db.Close()
+	postgres.ConfigurePool(db, cfg.PGPool)
+	if err := db.Ping(); err != nil {
+		return fmt.Errorf("postgres ping: %w", err)
+	}
 	if err := postgres.RunMigrations(context.Background(), db); err != nil {
 		return fmt.Errorf("postgres migrations: %w", err)
 	}

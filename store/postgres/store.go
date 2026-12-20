@@ -337,7 +337,7 @@ func (s *Store) ExecuteTransactionBundle(ctx context.Context, ops []BundleOperat
 					}
 				}
 				rec, err := s.deleteResourceInTx(ctx, tx, op.Input.TenantID, op.Input.ResType, targetID, op.Input.ExpectedVersion)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				if err != nil && !errors.Is(err, ErrNotFound) {
 					return fmt.Errorf("entry[%d] delete %s/%s: %w", i, op.Input.ResType, targetID, err)
 				}
 				ver := 0
@@ -580,7 +580,7 @@ func writeResourceInTx(ctx context.Context, tx *sql.Tx, input ResourceInput) (*R
 }
 
 // ReadResource reads a single resource by (tenant_id, res_type, res_id).
-// Returns the proto-encoded resource bytes, or sql.ErrNoRows if not found or deleted.
+// Returns the proto-encoded resource bytes, or ErrNotFound if not found or deleted.
 func (s *Store) ReadResource(ctx context.Context, tenantID, resType, resID string) ([]byte, error) {
 	var proto []byte
 	err := s.withTenantTx(ctx, tenantID, func(tx *sql.Tx) error {
@@ -589,6 +589,9 @@ func (s *Store) ReadResource(ctx context.Context, tenantID, resType, resID strin
 			WHERE tenant_id = $1 AND res_type = $2 AND res_id = $3 AND is_deleted = FALSE
 		`, tenantID, resType, resID).Scan(&proto)
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +599,7 @@ func (s *Store) ReadResource(ctx context.Context, tenantID, resType, resID strin
 }
 
 // ReadResourceWithMeta reads a single resource and its version metadata.
-// Returns sql.ErrNoRows if the resource never existed, or ErrResourceDeleted
+// Returns ErrNotFound if the resource never existed, or ErrResourceDeleted
 // (alongside the tombstone ResourceRecord) if the resource was soft-deleted.
 func (s *Store) ReadResourceWithMeta(ctx context.Context, tenantID, resType, resID string) (*ResourceRecord, error) {
 	var rec *ResourceRecord
@@ -626,6 +629,9 @@ func (s *Store) readResourceWithMetaWithExec(ctx context.Context, exec queryExec
 		FROM fhir_resource
 		WHERE tenant_id = $1 AND res_type = $2 AND res_id = $3
 	`, tenantID, resType, resID).Scan(&rec.ResourceProto, &rec.ResVersion, &rec.LastUpdated, &rec.IsDeleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -636,7 +642,7 @@ func (s *Store) readResourceWithMetaWithExec(ctx context.Context, exec queryExec
 }
 
 // ReadResourceVersion reads a specific historical version of a resource (FHIR vread).
-// Returns sql.ErrNoRows if the version does not exist, or ErrResourceDeleted if
+// Returns ErrNotFound if the version does not exist, or ErrResourceDeleted if
 // that version is a deletion tombstone.
 func (s *Store) ReadResourceVersion(ctx context.Context, tenantID, resType, resID string, version int) (*ResourceRecord, error) {
 	rec := &ResourceRecord{
@@ -660,6 +666,9 @@ func (s *Store) ReadResourceVersion(ctx context.Context, tenantID, resType, resI
 		}
 		return txErr
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -810,7 +819,7 @@ func (s *Store) ListHistoryWithParams(ctx context.Context, params HistoryParams)
 // DeleteResource marks a resource as deleted (soft delete) and removes its search indexes.
 func (s *Store) DeleteResource(ctx context.Context, tenantID, resType, resID string) error {
 	_, err := s.DeleteResourceWithMeta(ctx, tenantID, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
 	return err
@@ -818,7 +827,7 @@ func (s *Store) DeleteResource(ctx context.Context, tenantID, resType, resID str
 
 // DeleteResourceWithMeta marks a resource as deleted, increments its version,
 // records a deletion tombstone in fhir_resource_history, and clears search indexes.
-// Returns sql.ErrNoRows if the resource does not exist.
+// Returns ErrNotFound if the resource does not exist.
 func (s *Store) DeleteResourceWithMeta(ctx context.Context, tenantID, resType, resID string) (*ResourceRecord, error) {
 	return s.DeleteResourceWithExpectedVersion(ctx, tenantID, resType, resID, 0)
 }
@@ -855,8 +864,11 @@ func (s *Store) deleteResourceInTx(ctx context.Context, tx *sql.Tx, tenantID, re
 		FOR UPDATE
 	`, tenantID, resType, resID).Scan(&curVersion, &curUpdated, &curDeleted)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) && expectedVersion > 0 {
-			return nil, fmt.Errorf("%w: resource does not exist (expected version %d)", ErrVersionConflict, expectedVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			if expectedVersion > 0 {
+				return nil, fmt.Errorf("%w: resource does not exist (expected version %d)", ErrVersionConflict, expectedVersion)
+			}
+			return nil, ErrNotFound
 		}
 		return nil, err
 	}
@@ -937,29 +949,29 @@ func (s *Store) Reindex(ctx context.Context, params ReindexParams) (*ReindexResu
 			where += fmt.Sprintf(" AND res_id = $%d", len(args))
 		}
 
-		rows, err := tx.QueryContext(ctx, "SELECT res_type, res_id, resource_proto FROM fhir_resource "+where+" ORDER BY res_type, res_id", args...)
-		if err != nil {
-			return fmt.Errorf("query resources for reindex: %w", err)
-		}
 		type item struct {
 			resType string
 			resID   string
 			proto   []byte
 		}
 		var items []item
-		for rows.Next() {
-			var it item
-			if err := rows.Scan(&it.resType, &it.resID, &it.proto); err != nil {
-				rows.Close()
-				return fmt.Errorf("scan resource for reindex: %w", err)
+		if err := func() error {
+			rows, err := tx.QueryContext(ctx, "SELECT res_type, res_id, resource_proto FROM fhir_resource "+where+" ORDER BY res_type, res_id", args...)
+			if err != nil {
+				return fmt.Errorf("query resources for reindex: %w", err)
 			}
-			items = append(items, it)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+			defer rows.Close()
+			for rows.Next() {
+				var it item
+				if err := rows.Scan(&it.resType, &it.resID, &it.proto); err != nil {
+					return fmt.Errorf("scan resource for reindex: %w", err)
+				}
+				items = append(items, it)
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		rows.Close()
 
 		for _, it := range items {
 			extractor := params.Extractors[it.resType]

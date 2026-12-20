@@ -1,3 +1,6 @@
+{{- if and (or (eq .Values.store.backend "sqlite") (eq .Values.store.analyticsBackend "sqlite")) (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) -}}
+{{- fail "SQLite backend uses ephemeral per-pod emptyDir storage and cannot run with replicaCount > 1 or autoscaling enabled; set replicaCount=1 and autoscaling.enabled=false (or use postgres/doris)" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,6 +37,7 @@ spec:
       {{- end }}
       serviceAccountName: {{ include "flint.serviceAccountName" . }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.podSecurityContext }}
       securityContext:
         {{- toYaml . | nindent 8 }}
@@ -78,6 +82,12 @@ spec:
                   name: {{ include "flint.secretName" . }}
                   key: {{ .Values.existingSecretKeys.dorisDSN }}
                   optional: true
+            - name: FLINT_DORIS_LOCK_POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "flint.secretName" . }}
+                  key: {{ .Values.existingSecretKeys.dorisLockPostgresDSN }}
+                  optional: true
             - name: FLINT_SIGNING_KEY_PEM
               valueFrom:
                 secretKeyRef:
@@ -120,11 +130,19 @@ spec:
             - name: sqlite-data
               mountPath: /var/lib/flint
             {{- end }}
+            {{- if and .Values.store.exportArtifactDir (not (hasPrefix "/tmp" .Values.store.exportArtifactDir)) (not (and (or (eq .Values.store.backend "sqlite") (eq .Values.store.analyticsBackend "sqlite")) (eq .Values.store.exportArtifactDir "/var/lib/flint"))) }}
+            - name: export-artifacts
+              mountPath: {{ .Values.store.exportArtifactDir }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
         {{- if or (eq .Values.store.backend "sqlite") (eq .Values.store.analyticsBackend "sqlite") }}
         - name: sqlite-data
+          emptyDir: {}
+        {{- end }}
+        {{- if and .Values.store.exportArtifactDir (not (hasPrefix "/tmp" .Values.store.exportArtifactDir)) (not (and (or (eq .Values.store.backend "sqlite") (eq .Values.store.analyticsBackend "sqlite")) (eq .Values.store.exportArtifactDir "/var/lib/flint"))) }}
+        - name: export-artifacts
           emptyDir: {}
         {{- end }}
       {{- with .Values.nodeSelector }}

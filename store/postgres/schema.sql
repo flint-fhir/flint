@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS fhir_resource (
 CREATE INDEX IF NOT EXISTS idx_fhir_resource_type
     ON fhir_resource (tenant_id, res_type, last_updated DESC);
 
+CREATE INDEX IF NOT EXISTS idx_fhir_resource_active_type
+    ON fhir_resource (tenant_id, res_type, last_updated DESC)
+    WHERE is_deleted = FALSE;
+
 CREATE INDEX IF NOT EXISTS idx_fhir_resource_idempotency
     ON fhir_resource (tenant_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
@@ -53,6 +57,9 @@ CREATE TABLE IF NOT EXISTS spidx_string (
 
 CREATE INDEX IF NOT EXISTS idx_spidx_string_search
     ON spidx_string (tenant_id, res_type, sp_name, sp_value);
+
+CREATE INDEX IF NOT EXISTS idx_spidx_string_prefix
+    ON spidx_string (tenant_id, res_type, sp_name, sp_value text_pattern_ops);
 
 CREATE TABLE IF NOT EXISTS spidx_token (
     tenant_id   TEXT    NOT NULL,

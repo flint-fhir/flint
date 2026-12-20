@@ -3,7 +3,6 @@ package server
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -1121,7 +1120,7 @@ func (s *Server) checkExistingResourceCompartment(ctx context.Context, tenant, r
 		return true, true, nil
 	}
 	rec, err := s.store.ReadResourceWithMeta(ctx, tenant, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		return false, false, nil
 	}
 	if err != nil && !errors.Is(err, store.ErrResourceDeleted) {

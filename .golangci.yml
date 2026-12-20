@@ -2,15 +2,30 @@ version: "2"
 
 run:
   timeout: 5m
-  exclude-dirs:
-    - gen
-    - spike
 
 linters:
   enable:
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - copyloopvar
+    - durationcheck
+    - errorlint
+    - fatcontext
     - govet
     - ineffassign
+    - makezero
+    - mirror
+    - reassign
+    - rowserrcheck
+    - sqlclosecheck
     - staticcheck
+    - unconvert
     - unused
+    - wastedassign
   disable:
     - errcheck
+  exclusions:
+    paths:
+      - ^gen/
+      - ^spike/

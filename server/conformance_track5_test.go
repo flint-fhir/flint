@@ -60,7 +60,7 @@ func forEachTrack5Backend(t *testing.T, fn func(t *testing.T, bkName string, ts 
 	})
 }
 
-func doTrack5HTTP(t *testing.T, client *http.Client, method, reqURL, body string, headers map[string]string) (*http.Response, []byte) {
+func doTrack5HTTP(t *testing.T, client *http.Client, method, reqURL, body string, headers map[string]string) (*testHTTPResp, []byte) {
 	t.Helper()
 	var reader io.Reader
 	if body != "" {
@@ -76,7 +76,7 @@ func doTrack5HTTP(t *testing.T, client *http.Client, method, reqURL, body string
 	raw, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	require.NoError(t, err)
-	return resp, raw
+	return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, raw
 }
 
 func outcomeErrorDiagnostics(t *testing.T, raw []byte) []string {

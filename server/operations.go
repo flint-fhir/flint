@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -550,7 +549,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	// 1. Instance-level: GET /{tenant}/{resourceType}/{id}/$meta
 	if resType != "" && resID != "" {
 		rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("%s/%s not found", resType, resID))
 			return
 		}
@@ -763,7 +762,7 @@ func (s *Server) mutateInstanceMeta(w http.ResponseWriter, r *http.Request, isDe
 	}
 
 	rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("%s/%s not found", resType, resID))
 		return
 	}
@@ -875,8 +874,11 @@ func (s *Server) extractInputValueMeta(r *http.Request, body []byte) (map[string
 	var payload map[string]any
 	if isProtoContentType(r) {
 		m, err := s.protoToFHIRMapWithMeta("Parameters", body, 0, time.Time{})
-		if err != nil || m == nil {
-			return nil, fmt.Errorf("invalid Protobuf Parameters body: %v", err)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Protobuf Parameters body: %w", err)
+		}
+		if m == nil {
+			return nil, fmt.Errorf("invalid Protobuf Parameters body: empty message")
 		}
 		m["resourceType"] = "Parameters"
 		payload = m
@@ -1318,7 +1320,7 @@ func (s *Server) handleResourceGraph(w http.ResponseWriter, r *http.Request) {
 		ResourceID:   resID,
 		Links:        links,
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		writeOperationOutcome(w, http.StatusNotFound, "not-found",
 			fmt.Sprintf("%s/%s not found", resType, resID))
 		return

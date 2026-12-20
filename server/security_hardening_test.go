@@ -11,14 +11,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,7 +91,12 @@ func newHardeningSQLiteServer(t *testing.T, dbPath string, policy server.Securit
 	return srv, st, ts
 }
 
-func doHardeningReq(t *testing.T, method, targetURL string, headers map[string]string, body any) (*http.Response, []byte) {
+type testHTTPResp struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func doHardeningReq(t *testing.T, method, targetURL string, headers map[string]string, body any) (*testHTTPResp, []byte) {
 	t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -117,7 +125,7 @@ func doHardeningReq(t *testing.T, method, targetURL string, headers map[string]s
 	respBytes, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	require.NoError(t, err)
-	return resp, respBytes
+	return &testHTTPResp{StatusCode: resp.StatusCode, Header: resp.Header}, respBytes
 }
 
 func TestSecurityHardening_FailClosedAuthAndCORS(t *testing.T) {
@@ -913,4 +921,523 @@ func TestSecurityHardening_OpenBaoPerIssuerRoleToScopesIsolation(t *testing.T) {
 		server.DefaultTenantHeaderName: "dev",
 	}, nil)
 	assert.Equal(t, http.StatusOK, rHuman.StatusCode)
+}
+
+type blockingIdempotencyStore struct {
+	store.Store
+	entered  chan struct{}
+	release  chan struct{}
+	calls    atomic.Int32
+	casErr   error
+	saveErr  error
+	putCalls atomic.Int32
+}
+
+func (b *blockingIdempotencyStore) WriteResourceWithMeta(ctx context.Context, input store.ResourceInput) (*store.ResourceRecord, error) {
+	if b.calls.Add(1) == 1 && b.entered != nil {
+		close(b.entered)
+		<-b.release
+	}
+	return b.Store.WriteResourceWithMeta(ctx, input)
+}
+
+func (b *blockingIdempotencyStore) CompareAndSwapClusterState(ctx context.Context, expectedVersion int64, rec store.ClusterStateRecord) (store.ClusterStateRecord, bool, error) {
+	if b.casErr != nil {
+		return store.ClusterStateRecord{}, false, b.casErr
+	}
+	if b.saveErr != nil && expectedVersion > 0 {
+		return store.ClusterStateRecord{}, false, b.saveErr
+	}
+	return b.Store.CompareAndSwapClusterState(ctx, expectedVersion, rec)
+}
+
+func (b *blockingIdempotencyStore) PutClusterState(ctx context.Context, rec store.ClusterStateRecord) (store.ClusterStateRecord, error) {
+	b.putCalls.Add(1)
+	if b.saveErr != nil {
+		return store.ClusterStateRecord{}, b.saveErr
+	}
+	return b.Store.PutClusterState(ctx, rec)
+}
+
+func TestSecurityHardening_IdempotencyDistributedLeaseAndNilLogger(t *testing.T) {
+	t.Run("concurrent multi-replica retries return 409 in-progress then replay", func(t *testing.T) {
+		ctx := context.Background()
+		dbPath := filepath.Join(t.TempDir(), "idem-race.db")
+		db, err := sql.Open("sqlite", dbPath)
+		require.NoError(t, err)
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = db.Close() })
+		require.NoError(t, sqlite.RunMigrations(ctx, db, sqlite.JournalWAL))
+		base := sqlite.New(db, sqlite.WithJournalMode(sqlite.JournalWAL), sqlite.WithDSN(dbPath))
+		require.NoError(t, base.LoadFromDB(ctx))
+
+		wrapped := &blockingIdempotencyStore{
+			Store:   base,
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		srvA := server.New(wrapped, logger)
+		t.Cleanup(func() { _ = srvA.Close() })
+		server.RegisterDefaultResourceTypes(srvA)
+		tsA := httptest.NewServer(srvA.Handler())
+		t.Cleanup(tsA.Close)
+
+		srvB := server.New(wrapped, logger)
+		t.Cleanup(func() { _ = srvB.Close() })
+		server.RegisterDefaultResourceTypes(srvB)
+		tsB := httptest.NewServer(srvB.Handler())
+		t.Cleanup(tsB.Close)
+
+		patBody := map[string]any{
+			"resourceType": "Patient",
+			"name":         []map[string]any{{"family": "ConcurrentIdem"}},
+		}
+		headers := map[string]string{
+			server.DefaultTenantHeaderName: "tenant-race",
+			"Idempotency-Key":              "race-key-1",
+		}
+
+		type res struct {
+			resp *testHTTPResp
+			body []byte
+		}
+		doneA := make(chan res, 1)
+		go func() {
+			r, b := doHardeningReq(t, http.MethodPost, tsA.URL+"/fhir/r4/Patient", headers, patBody)
+			doneA <- res{resp: r, body: b}
+		}()
+
+		<-wrapped.entered
+
+		// Node B arrives while Node A still holds the in-progress lease.
+		respInFlight, _ := doHardeningReq(t, http.MethodPost, tsB.URL+"/fhir/r4/Patient", headers, patBody)
+		assert.Equal(t, http.StatusConflict, respInFlight.StatusCode)
+		assert.Equal(t, "1", respInFlight.Header.Get("Retry-After"))
+		assert.Equal(t, int32(1), wrapped.calls.Load(), "in-flight duplicate must not enter WriteResourceWithMeta")
+
+		// Release Node A and verify completion.
+		close(wrapped.release)
+		resA := <-doneA
+		require.Equal(t, http.StatusCreated, resA.resp.StatusCode)
+
+		// Node B retries after completion and receives the replayed response.
+		respReplay, bodyReplay := doHardeningReq(t, http.MethodPost, tsB.URL+"/fhir/r4/Patient", headers, patBody)
+		require.Equal(t, http.StatusCreated, respReplay.StatusCode)
+		assert.Equal(t, "true", respReplay.Header.Get("X-Idempotency-Replayed"))
+		assert.Equal(t, resA.resp.Header.Get("Location"), respReplay.Header.Get("Location"))
+		assert.Equal(t, resA.body, bodyReplay)
+
+		sr, err := base.Search(ctx, store.SearchParams{TenantID: "tenant-race", ResType: "Patient"})
+		require.NoError(t, err)
+		assert.Equal(t, 1, sr.Total)
+	})
+
+	t.Run("non-2xx releases lease so key can be retried", func(t *testing.T) {
+		_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+		headers := map[string]string{
+			server.DefaultTenantHeaderName: "tenant-release",
+			"Idempotency-Key":              "release-key-1",
+		}
+		badResp, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/Patient", headers, "{invalid-json")
+		assert.GreaterOrEqual(t, badResp.StatusCode, 400)
+
+		okResp, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/Patient", headers, map[string]any{
+			"resourceType": "Patient",
+			"name":         []map[string]any{{"family": "Recovered"}},
+		})
+		assert.Equal(t, http.StatusCreated, okResp.StatusCode)
+	})
+
+	t.Run("nil logger never panics on idempotency store failure or storeless replay", func(t *testing.T) {
+		failStore := &blockingIdempotencyStore{
+			Store:  sqlite.New(nil),
+			casErr: errors.New("cluster state unavailable"),
+		}
+		srvFail := server.New(failStore, nil)
+		t.Cleanup(func() { _ = srvFail.Close() })
+		server.RegisterDefaultResourceTypes(srvFail)
+		tsFail := httptest.NewServer(srvFail.Handler())
+		t.Cleanup(tsFail.Close)
+
+		respFail, _ := doHardeningReq(t, http.MethodPost, tsFail.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-fail",
+		}, map[string]any{"resourceType": "Patient"})
+		assert.Equal(t, http.StatusServiceUnavailable, respFail.StatusCode)
+
+		// Save failure after 2xx write with nil logger must not panic (original line 137 bug).
+		saveFailStore := &blockingIdempotencyStore{
+			Store:   sqlite.New(nil),
+			saveErr: errors.New("persist idempotency failed"),
+		}
+		srvSaveFail := server.New(saveFailStore, nil)
+		t.Cleanup(func() { _ = srvSaveFail.Close() })
+		server.RegisterDefaultResourceTypes(srvSaveFail)
+		tsSaveFail := httptest.NewServer(srvSaveFail.Handler())
+		t.Cleanup(tsSaveFail.Close)
+
+		respSaveFail, _ := doHardeningReq(t, http.MethodPost, tsSaveFail.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-save-fail",
+		}, map[string]any{"resourceType": "Patient"})
+		assert.Equal(t, http.StatusCreated, respSaveFail.StatusCode)
+		assert.Equal(t, int32(1), saveFailStore.putCalls.Load())
+
+		// Storeless server with nil logger handles in-memory lease claim and release without panic.
+		srvMem := server.New(nil, nil)
+		t.Cleanup(func() { _ = srvMem.Close() })
+		server.RegisterDefaultResourceTypes(srvMem)
+		tsMem := httptest.NewServer(srvMem.Handler())
+		t.Cleanup(tsMem.Close)
+
+		respMem, _ := doHardeningReq(t, http.MethodPost, tsMem.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-mem",
+		}, "{invalid-json")
+		assert.Equal(t, http.StatusBadRequest, respMem.StatusCode)
+
+		// Storeless server with nil logger returns 503 cleanly on valid create instead of panicking.
+		respMemValid, _ := doHardeningReq(t, http.MethodPost, tsMem.URL+"/fhir/r4/t1/Patient", map[string]string{
+			"Idempotency-Key": "nil-logger-mem-valid",
+		}, map[string]any{"resourceType": "Patient"})
+		assert.Equal(t, http.StatusServiceUnavailable, respMemValid.StatusCode)
+	})
+}
+
+func TestSecurityHardening_DocsUIRejectsXSS(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	for _, bad := range []string{
+		`";</script><script>alert(1)</script>`,
+		`../etc`,
+		`-leading-dash`,
+	} {
+		resp, err := ts.Client().Get(ts.URL + "/fhir/r4/$docs?tenant=" + url.QueryEscape(bad))
+		require.NoError(t, err)
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "tenant=%q", bad)
+		assert.NotContains(t, string(body), "<script>alert(1)</script>")
+	}
+
+	resp, err := ts.Client().Get(ts.URL + "/fhir/r4/$docs?tenant=acme-clinic_1")
+	require.NoError(t, err)
+	body, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, readErr)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"))
+	assert.Contains(t, string(body), `const tenant = "acme-clinic_1";`)
+	assert.Contains(t, string(body), `/fhir/r4/acme-clinic_1/openapi.json`)
+
+	respDef, err := ts.Client().Get(ts.URL + "/fhir/r4/$docs")
+	require.NoError(t, err)
+	bodyDef, readErr := io.ReadAll(respDef.Body)
+	_ = respDef.Body.Close()
+	require.NoError(t, readErr)
+	assert.Equal(t, http.StatusOK, respDef.StatusCode)
+	assert.Contains(t, string(bodyDef), `const tenant = "demo";`)
+}
+
+func TestSecurityHardening_BundleGetEntryTenantConfinement(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	respA, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/tenant-a/Patient", nil, map[string]any{
+		"resourceType": "Patient",
+		"name":         []map[string]any{{"family": "FamilyA"}},
+	})
+	require.Equal(t, http.StatusCreated, respA.StatusCode)
+
+	respB, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/tenant-b/Patient", nil, map[string]any{
+		"resourceType": "Patient",
+		"name":         []map[string]any{{"family": "FamilyB"}},
+	})
+	require.Equal(t, http.StatusCreated, respB.StatusCode)
+
+	batch := map[string]any{
+		"resourceType": "Bundle",
+		"type":         "batch",
+		"entry": []map[string]any{
+			{"request": map[string]any{"method": "GET", "url": "Patient"}},
+			{"request": map[string]any{"method": "GET", "url": "fhir/r4/tenant-b/Patient"}},
+			{"request": map[string]any{"method": "GET", "url": "../tenant-b/Patient"}},
+			{"request": map[string]any{"method": "GET", "url": "..%2Ftenant-b%2FPatient"}},
+			{"request": map[string]any{"method": "GET", "url": "https://evil.example/fhir/r4/tenant-a/Patient"}},
+		},
+	}
+
+	respBatch, rawBatch := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/tenant-a", nil, batch)
+	require.Equal(t, http.StatusOK, respBatch.StatusCode)
+
+	var out struct {
+		Entry []struct {
+			Resource json.RawMessage `json:"resource"`
+			Response struct {
+				Status string `json:"status"`
+			} `json:"response"`
+		} `json:"entry"`
+	}
+	require.NoError(t, json.Unmarshal(rawBatch, &out))
+	require.Len(t, out.Entry, 5)
+
+	assert.True(t, strings.HasPrefix(out.Entry[0].Response.Status, "200"), out.Entry[0].Response.Status)
+	assert.Contains(t, string(out.Entry[0].Resource), "FamilyA")
+	assert.NotContains(t, string(out.Entry[0].Resource), "FamilyB")
+
+	assert.True(t, strings.HasPrefix(out.Entry[1].Response.Status, "403"), out.Entry[1].Response.Status)
+	assert.True(t, strings.HasPrefix(out.Entry[2].Response.Status, "400"), out.Entry[2].Response.Status)
+	assert.True(t, strings.HasPrefix(out.Entry[3].Response.Status, "400"), out.Entry[3].Response.Status)
+	assert.True(t, strings.HasPrefix(out.Entry[4].Response.Status, "400"), out.Entry[4].Response.Status)
+}
+
+func TestSecurityHardening_OAuthAuthorizeRedirectURIValidation(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"vbscript:msgbox(1)",
+		"file:///etc/passwd",
+		"https://app.example/cb#frag",
+		"https://good@evil.example/cb",
+		"https:///nohost",
+	} {
+		reqURL := ts.URL + "/oauth2/authorize?response_type=code&client_id=test-app&redirect_uri=" + url.QueryEscape(bad)
+		resp, err := noRedirect.Get(reqURL)
+		require.NoError(t, err, bad)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "bad redirect_uri=%q", bad)
+	}
+
+	for _, good := range []string{
+		"https://app.example/cb",
+		"http://127.0.0.1:8080/cb",
+		"myapp://callback",
+	} {
+		reqURL := ts.URL + "/oauth2/authorize?response_type=code&client_id=test-app&redirect_uri=" + url.QueryEscape(good)
+		resp, err := noRedirect.Get(reqURL)
+		require.NoError(t, err, good)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusFound, resp.StatusCode, "good redirect_uri=%q", good)
+	}
+}
+
+func TestSecurityHardening_BinaryRawResponseXSSDefense(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	putHTMLResp, _ := doHardeningReq(t, http.MethodPut, ts.URL+"/fhir/r4/t1/Binary/bin-html", nil, map[string]any{
+		"resourceType": "Binary",
+		"id":           "bin-html",
+		"contentType":  "text/html",
+		"data":         base64.StdEncoding.EncodeToString([]byte("<script>alert(1)</script>")),
+	})
+	require.Equal(t, http.StatusCreated, putHTMLResp.StatusCode)
+
+	putPlainResp, _ := doHardeningReq(t, http.MethodPut, ts.URL+"/fhir/r4/t1/Binary/bin-plain", nil, map[string]any{
+		"resourceType":    "Binary",
+		"id":              "bin-plain",
+		"contentType":     "text/plain",
+		"data":            base64.StdEncoding.EncodeToString([]byte("hello clinical note")),
+		"securityContext": map[string]any{"reference": "DocumentReference/doc-1"},
+	})
+	require.Equal(t, http.StatusCreated, putPlainResp.StatusCode)
+
+	for _, path := range []string{
+		"/fhir/r4/t1/Binary/bin-html",
+		"/fhir/r4/t1/Binary/bin-html/_history/1",
+	} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		require.NoError(t, err)
+		req.Header.Set("Accept", "text/html")
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, path)
+		assert.Equal(t, "text/html", resp.Header.Get("Content-Type"), path)
+		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"), path)
+		assert.Equal(t, "default-src 'none'; sandbox", resp.Header.Get("Content-Security-Policy"), path)
+		assert.Equal(t, "attachment", resp.Header.Get("Content-Disposition"), path)
+	}
+
+	plainReq, err := http.NewRequest(http.MethodGet, ts.URL+"/fhir/r4/t1/Binary/bin-plain", nil)
+	require.NoError(t, err)
+	plainReq.Header.Set("Accept", "text/plain")
+	plainResp, err := ts.Client().Do(plainReq)
+	require.NoError(t, err)
+	plainBody, readErr := io.ReadAll(plainResp.Body)
+	_ = plainResp.Body.Close()
+	require.NoError(t, readErr)
+
+	assert.Equal(t, http.StatusOK, plainResp.StatusCode)
+	assert.Equal(t, "text/plain", plainResp.Header.Get("Content-Type"))
+	assert.Equal(t, "DocumentReference/doc-1", plainResp.Header.Get("X-Security-Context"))
+	assert.Equal(t, "hello clinical note", string(plainBody))
+	assert.Equal(t, "nosniff", plainResp.Header.Get("X-Content-Type-Options"))
+	assert.Equal(t, "default-src 'none'; sandbox", plainResp.Header.Get("Content-Security-Policy"))
+	assert.Empty(t, plainResp.Header.Get("Content-Disposition"))
+}
+
+func TestSecurityHardening_GlobalSecurityHeaders(t *testing.T) {
+	_, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	for _, tc := range []struct {
+		path       string
+		wantStatus int
+	}{
+		{"/healthz", http.StatusOK},
+		{"/fhir/r4/t1/metadata", http.StatusOK},
+		{"/fhir/r4/t1/Patient/does-not-exist", http.StatusNotFound},
+	} {
+		resp, err := ts.Client().Get(ts.URL + tc.path)
+		require.NoError(t, err, tc.path)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+
+		assert.Equal(t, tc.wantStatus, resp.StatusCode, tc.path)
+		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"), tc.path)
+		assert.Equal(t, "no-referrer", resp.Header.Get("Referrer-Policy"), tc.path)
+	}
+}
+
+func TestSecurityHardening_NoUnboundedRequestBodyReads(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+
+	var offenders []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		raw, readErr := os.ReadFile(f)
+		require.NoError(t, readErr, f)
+		for idx, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, "io.ReadAll(r.Body)") {
+				offenders = append(offenders, f)
+				t.Errorf("unbounded io.ReadAll(r.Body) in %s:%d: %s", f, idx+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	assert.Empty(t, offenders)
+}
+
+func TestSecurityHardening_BulkImportSSRFRedirectAndPrivateBlocked(t *testing.T) {
+	srv, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+
+	var ndjsonHits atomic.Int32
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect-meta":
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		case "/ndjson":
+			ndjsonHits.Add(1)
+			w.Header().Set("Content-Type", "application/fhir+ndjson")
+			_, _ = w.Write([]byte(`{"resourceType":"Patient","id":"ssrf-pat-1"}` + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(redirSrv.Close)
+
+	makeImportBody := func(targetURL string) map[string]any {
+		return map[string]any{
+			"resourceType": "Parameters",
+			"parameter": []map[string]any{
+				{"name": "inputFormat", "valueString": "application/fhir+ndjson"},
+				{
+					"name": "input",
+					"part": []map[string]any{
+						{"name": "type", "valueString": "Patient"},
+						{"name": "url", "valueUrl": targetURL},
+					},
+				},
+			},
+		}
+	}
+
+	// 1. Redirect to link-local metadata IP is always blocked by SSRF policy.
+	respRedir, rawRedir := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/t1/$import", nil, makeImportBody(redirSrv.URL+"/redirect-meta"))
+	assert.GreaterOrEqual(t, respRedir.StatusCode, 400)
+	assert.Contains(t, string(rawRedir), "SSRF")
+
+	// 2. When disallowPrivateWebhooks is enabled, loopback/private URLs are rejected without dialing.
+	srv.SetDisallowPrivateWebhooks(true)
+	respPriv, rawPriv := doHardeningReq(t, http.MethodPost, ts.URL+"/fhir/r4/t1/$import", nil, makeImportBody(redirSrv.URL+"/ndjson"))
+	assert.GreaterOrEqual(t, respPriv.StatusCode, 400)
+	assert.Contains(t, string(rawPriv), "SSRF")
+	assert.Equal(t, int32(0), ndjsonHits.Load())
+}
+
+func TestSecurityHardening_CRDFhirServerSSRFBlocked(t *testing.T) {
+	srv, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{}, nil)
+	srv.SetDisallowPrivateWebhooks(true)
+
+	var ehrHits atomic.Int32
+	ehrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ehrHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ehrSrv.Close)
+
+	body := map[string]any{
+		"hook":              "order-dispatch",
+		"hookInstance":      "inst-ssrf-1",
+		"fhirServer":        ehrSrv.URL,
+		"fhirAuthorization": map[string]any{"access_token": "tok"},
+		"context": map[string]any{
+			"patientId": "pat-1",
+			"order":     "ServiceRequest/sr-1",
+		},
+	}
+
+	resp, _ := doHardeningReq(t, http.MethodPost, ts.URL+"/cds-services/crd-order-dispatch", nil, body)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, int32(0), ehrHits.Load())
+}
+
+func TestSecurityHardening_WebSocketOriginAndMaxConns(t *testing.T) {
+	srv, _, ts := newHardeningSQLiteServer(t, "", server.SecurityPolicy{
+		AllowedOrigins: []string{"https://trusted.example"},
+	}, nil)
+	srv.SetMaxWebSocketConns(1)
+
+	// Disallowed Origin is rejected before upgrade (CSWSH defense).
+	_, badStatus, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+		"Origin": "https://evil.example",
+	})
+	assert.Equal(t, http.StatusForbidden, badStatus)
+
+	// Allowed Origin succeeds and occupies the single permitted slot.
+	ws1, okStatus, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+		"Origin": "https://trusted.example",
+	})
+	require.Equal(t, http.StatusSwitchingProtocols, okStatus)
+	require.NotNil(t, ws1)
+
+	// Second concurrent connection receives 503 Service Unavailable.
+	_, fullStatus, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+		"Origin": "https://trusted.example",
+	})
+	assert.Equal(t, http.StatusServiceUnavailable, fullStatus)
+
+	// Closing ws1 frees the slot for a subsequent upgrade.
+	_ = ws1.conn.Close()
+	require.Eventually(t, func() bool {
+		ws2, st, _ := dialTestWS(t, ts.URL, "/fhir/r4/t1/$subscriptions-ws", map[string]string{
+			"Origin": "https://trusted.example",
+		})
+		if st == http.StatusSwitchingProtocols && ws2 != nil {
+			_ = ws2.conn.Close()
+			return true
+		}
+		return false
+	}, 2*time.Second, 20*time.Millisecond)
 }

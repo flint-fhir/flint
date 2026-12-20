@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,7 +145,7 @@ func (s *Server) handleTestScriptEvaluate(w http.ResponseWriter, r *http.Request
 			return
 		}
 		rec, err := s.store.ReadResourceWithMeta(r.Context(), tenant, "TestScript", scriptID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("TestScript/%s not found", scriptID))
 			return
 		}

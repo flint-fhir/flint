@@ -139,7 +139,7 @@ func TestExecuteLoadTest_HTTPStoreAndUnknownTarget(t *testing.T) {
 		Target:     "http",
 		URL:        ts.URL,
 		Rate:       200,
-		Duration:   80 * time.Millisecond,
+		Duration:   300 * time.Millisecond,
 		Workers:    2,
 		BundleSize: 5,
 		Tenant:     "loadtest",

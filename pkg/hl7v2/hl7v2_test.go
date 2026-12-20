@@ -514,3 +514,54 @@ func FuzzHL7v2Parser(f *testing.F) {
 		_, _ = hl7v2.MapToFHIRBundle(msg, hl7v2.MapOptions{Now: time.Unix(1700000000, 0).UTC()})
 	})
 }
+
+func TestMLLPServer_MaxConnsAndGracefulShutdown(t *testing.T) {
+	srv := hl7v2.NewMLLPServer(hl7v2.MLLPConfig{
+		Addr:         "127.0.0.1:0",
+		MaxConns:     2,
+		ReadTimeout:  2 * time.Second,
+		WriteTimeout: 2 * time.Second,
+	})
+	require.NoError(t, srv.Start())
+	defer func() { _ = srv.Close() }()
+
+	c1, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+	require.NoError(t, err)
+	defer func() { _ = c1.Close() }()
+
+	c2, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+	require.NoError(t, err)
+	defer func() { _ = c2.Close() }()
+
+	require.Eventually(t, func() bool { return srv.ActiveConns() == 2 }, time.Second, 10*time.Millisecond)
+
+	// Third connection exceeds MaxConns=2 and is closed immediately by the server.
+	c3, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+	require.NoError(t, err)
+	_ = c3.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 16)
+	_, readErr := c3.Read(buf)
+	_ = c3.Close()
+	require.Error(t, readErr)
+
+	// Closing one idle connection frees a slot for a valid MLLP ADT^A01 round-trip.
+	require.NoError(t, c1.Close())
+	require.Eventually(t, func() bool { return srv.ActiveConns() == 1 }, time.Second, 10*time.Millisecond)
+
+	c4, err := net.DialTimeout("tcp", srv.Addr(), time.Second)
+	require.NoError(t, err)
+	defer func() { _ = c4.Close() }()
+	_ = c4.SetDeadline(time.Now().Add(2 * time.Second))
+
+	adt := "MSH|^~\\&|SND|FAC|RCV|FAC|20260101120000||ADT^A01|MSG123|P|2.5.1\rPID|1||MRN1||Doe^Alice\r"
+	require.NoError(t, hl7v2.WriteMLLPFrame(c4, []byte(adt)))
+	ackRaw, err := hl7v2.ReadMLLPFrame(bufio.NewReader(c4), 64*1024)
+	require.NoError(t, err)
+	ackMsg, err := hl7v2.ParseBytes(ackRaw)
+	require.NoError(t, err)
+	assert.Equal(t, "AA", ackMsg.Segment("MSA").Str(1))
+
+	require.NoError(t, c4.Close())
+	require.NoError(t, c2.Close())
+	require.NoError(t, srv.Close())
+}

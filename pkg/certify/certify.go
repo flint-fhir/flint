@@ -190,7 +190,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		})
 	}
 
-	doReq := func(method, path, contentType string, body []byte, headers map[string]string) (*http.Response, []byte, error) {
+	doReq := func(method, path, contentType string, body []byte, headers map[string]string) (*certifyResp, []byte, error) {
 		var rdr io.Reader
 		if body != nil {
 			rdr = bytes.NewReader(body)
@@ -214,7 +214,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return resp, b, err
+		return &certifyResp{StatusCode: resp.StatusCode, Header: resp.Header}, b, err
 	}
 
 	basePath := "/fhir/r4/" + tenant
@@ -854,7 +854,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if err == nil {
 		// Poll job status (supporting 202 Accepted while async export finishes across cluster replicas)
 		pollPath := strings.TrimPrefix(pollURL, baseURL)
-		var respPoll *http.Response
+		var respPoll *certifyResp
 		var bPoll []byte
 		var errPoll error
 		for range 40 {
@@ -882,8 +882,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				for _, outItem := range manifest.Output {
 					dlPath := strings.TrimPrefix(outItem.URL, baseURL)
 					respDL, bDL, errDL := doReq(http.MethodGet, dlPath, "", nil, nil)
-					if errDL != nil || respDL.StatusCode != http.StatusOK {
-						err = fmt.Errorf("failed downloading NDJSON %s: %v", dlPath, errDL)
+					if errDL != nil {
+						err = fmt.Errorf("failed downloading NDJSON %s: %w", dlPath, errDL)
+						break
+					}
+					if respDL.StatusCode != http.StatusOK {
+						err = fmt.Errorf("failed downloading NDJSON %s: status %d", dlPath, respDL.StatusCode)
 						break
 					}
 					scanner := bufio.NewScanner(bytes.NewReader(bDL))
@@ -1119,8 +1123,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			mcpHeaders := map[string]string{"Authorization": "Bearer " + smartPatToken}
 			respInit, bInit, errInit := doReq(http.MethodPost, basePath+"/$mcp", "application/json",
 				[]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`), mcpHeaders)
-			if errInit != nil || respInit.StatusCode != http.StatusOK || !strings.Contains(string(bInit), `"2025-03-26"`) {
-				err = fmt.Errorf("expected 200 OK MCP initialize response, got %v: %s", errInit, string(bInit))
+			if errInit != nil {
+				err = fmt.Errorf("expected 200 OK MCP initialize response: %w", errInit)
+			} else if respInit.StatusCode != http.StatusOK || !strings.Contains(string(bInit), `"2025-03-26"`) {
+				err = fmt.Errorf("expected 200 OK MCP initialize response, got %d: %s", respInit.StatusCode, string(bInit))
 			} else {
 				sessID := respInit.Header.Get("Mcp-Session-Id")
 				if sessID != "" {
@@ -1153,8 +1159,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			shlHeaders := map[string]string{"Authorization": "Bearer " + smartPatToken}
 			respSHL, bSHL, errSHL := doReq(http.MethodPost, basePath+"/Patient/cert-pat-1/$shlink", "application/json",
 				[]byte(`{"label":"Certify IPS Link","passcode":"739182","maxViews":2,"includeSHC":false,"includeIPS":true}`), shlHeaders)
-			if errSHL != nil || respSHL.StatusCode != http.StatusOK {
-				err = fmt.Errorf("expected 200 OK Parameters from Patient/$shlink, got %v: %s", errSHL, string(bSHL))
+			if errSHL != nil {
+				err = fmt.Errorf("expected 200 OK Parameters from Patient/$shlink: %w", errSHL)
+			} else if respSHL.StatusCode != http.StatusOK {
+				err = fmt.Errorf("expected 200 OK Parameters from Patient/$shlink, got %d: %s", respSHL.StatusCode, string(bSHL))
 			} else {
 				var pDoc struct {
 					Parameter []struct {
@@ -1184,8 +1192,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					} else {
 						aesKey, keyErr := shlink.DecodeAES256Key(shlPayload.Key)
 						manU, uErr := url.Parse(shlPayload.URL)
-						if keyErr != nil || uErr != nil {
-							err = fmt.Errorf("invalid SHLink key or manifest URL: keyErr=%v urlErr=%v", keyErr, uErr)
+						if keyErr != nil {
+							err = fmt.Errorf("invalid SHLink key: %w", keyErr)
+						} else if uErr != nil {
+							err = fmt.Errorf("invalid SHLink manifest URL: %w", uErr)
 						} else {
 							respBadPin, _, errBadPin := doReq(http.MethodPost, manU.Path, "application/json",
 								[]byte(`{"recipient":"Certify Verifier","passcode":"000000"}`), nil)
@@ -1211,7 +1221,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 										} else {
 											plaintext, _, jweErr := shlink.DecryptCompactJWE(aesKey, string(bJWE))
 											if jweErr != nil || !strings.Contains(string(plaintext), "60591-5") || !strings.Contains(string(plaintext), "cert-pat-1") {
-												err = fmt.Errorf("failed A256GCM JWE decryption verification: err=%v body=%s", jweErr, string(plaintext))
+												err = checkErr("failed A256GCM JWE decryption verification", jweErr, 0, plaintext)
 											} else {
 												respRevSHL, _, errRevSHL := doReq(http.MethodPost, basePath+"/Patient/cert-pat-1/$shlink-revoke", "application/json",
 													[]byte(`{"linkId":"`+linkID+`"}`), shlHeaders)
@@ -1242,7 +1252,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		regBody := []byte(`{"client_name":"Certify Stateless Cluster App","token_endpoint_auth_method":"client_secret_basic","grant_types":["authorization_code","refresh_token"],"redirect_uris":["https://cluster.certify.example/cb"],"scope":"launch patient/Patient.rs offline_access"}`)
 		respReg, bReg, errReg := doReq(http.MethodPost, "/oauth2/register", "application/json", regBody, nil)
 		if errReg != nil || respReg.StatusCode != http.StatusCreated {
-			err = fmt.Errorf("expected 201 Created from POST /oauth2/register, got %v / %d: %s", errReg, statusCodeOrZero(respReg), string(bReg))
+			err = checkErr("expected 201 Created from POST /oauth2/register", errReg, statusCodeOrZero(respReg), bReg)
 		} else {
 			var regMap map[string]any
 			_ = json.Unmarshal(bReg, &regMap)
@@ -1253,7 +1263,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			respLaunch, bLaunch, errLaunch := doReq(http.MethodPost, "/oauth2/launch", "application/json",
 				fmt.Appendf(nil, `{"patient":"cert-pat-1","encounter":"cert-enc-1","tenant":%q}`, tenant), nil)
 			if errLaunch != nil || respLaunch.StatusCode != http.StatusCreated {
-				err = fmt.Errorf("expected 201 Created from POST /oauth2/launch, got %v / %d: %s", errLaunch, statusCodeOrZero(respLaunch), string(bLaunch))
+				err = checkErr("expected 201 Created from POST /oauth2/launch", errLaunch, statusCodeOrZero(respLaunch), bLaunch)
 			} else {
 				var lMap map[string]any
 				_ = json.Unmarshal(bLaunch, &lMap)
@@ -1281,10 +1291,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				reqAuth, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+authPath, nil)
 				respAuth, errAuth := noRedirClient.Do(reqAuth)
 				if errAuth != nil || respAuth.StatusCode != http.StatusFound {
-					if respAuth != nil && respAuth.Body != nil {
-						respAuth.Body.Close()
+					authStatus := 0
+					if respAuth != nil {
+						authStatus = respAuth.StatusCode
+						if respAuth.Body != nil {
+							respAuth.Body.Close()
+						}
 					}
-					err = fmt.Errorf("expected 302 Found from /oauth2/authorize with EHR launch, got %v / %d", errAuth, statusCodeOrZero(respAuth))
+					err = checkErr("expected 302 Found from /oauth2/authorize with EHR launch", errAuth, authStatus, nil)
 				} else {
 					loc := respAuth.Header.Get("Location")
 					respAuth.Body.Close()
@@ -1303,7 +1317,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 						"Authorization": basicHdr,
 					})
 					if errTok != nil || respTok.StatusCode != http.StatusOK {
-						err = fmt.Errorf("expected 200 OK from /oauth2/token exchange, got %v / %d: %s", errTok, statusCodeOrZero(respTok), string(bTok))
+						err = checkErr("expected 200 OK from /oauth2/token exchange", errTok, statusCodeOrZero(respTok), bTok)
 					} else {
 						var tokDoc map[string]any
 						_ = json.Unmarshal(bTok, &tokDoc)
@@ -1319,7 +1333,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 								"Authorization": basicHdr,
 							})
 							if errRef != nil || respRef.StatusCode != http.StatusOK {
-								err = fmt.Errorf("expected 200 OK from refresh_token rotation, got %v / %d: %s", errRef, statusCodeOrZero(respRef), string(bRef))
+								err = checkErr("expected 200 OK from refresh_token rotation", errRef, statusCodeOrZero(respRef), bRef)
 							} else {
 								var refDoc map[string]any
 								_ = json.Unmarshal(bRef, &refDoc)
@@ -1330,14 +1344,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 									"Authorization": basicHdr,
 								})
 								if errReplay != nil || respReplay.StatusCode != http.StatusBadRequest {
-									err = fmt.Errorf("expected 400 invalid_grant when replaying consumed refresh_token across cluster, got %v / %d", errReplay, statusCodeOrZero(respReplay))
+									err = checkErr("expected 400 invalid_grant when replaying consumed refresh_token across cluster", errReplay, statusCodeOrZero(respReplay), nil)
 								} else {
 									// Rotated access token must read Patient/cert-pat-1
 									respRead, _, errRead := doReq(http.MethodGet, basePath+"/Patient/cert-pat-1", "", nil, map[string]string{
 										"Authorization": "Bearer " + at2,
 									})
 									if errRead != nil || respRead.StatusCode != http.StatusOK {
-										err = fmt.Errorf("expected 200 OK reading Patient/cert-pat-1 with rotated token, got %v / %d", errRead, statusCodeOrZero(respRead))
+										err = checkErr("expected 200 OK reading Patient/cert-pat-1 with rotated token", errRead, statusCodeOrZero(respRead), nil)
 									} else {
 										// Revoking rt2 must cascade-revoke at2 via grant_id
 										revForm := url.Values{"token": {rt2}}
@@ -1348,7 +1362,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 											"Authorization": "Bearer " + at2,
 										})
 										if errRevRead != nil || respRevRead.StatusCode != http.StatusUnauthorized {
-											err = fmt.Errorf("expected 401 Unauthorized after cascade refresh_token revocation, got %v / %d", errRevRead, statusCodeOrZero(respRevRead))
+											err = checkErr("expected 401 Unauthorized after cascade refresh_token revocation", errRevRead, statusCodeOrZero(respRevRead), nil)
 										}
 									}
 								}
@@ -1371,16 +1385,16 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			"traceparent": traceParent,
 		})
 		if errTr != nil || respTraced.StatusCode != http.StatusOK {
-			err = fmt.Errorf("expected 200 OK on W3C traceparent GET /Patient/cert-pat-1, got %v / %d", errTr, statusCodeOrZero(respTraced))
+			err = checkErr("expected 200 OK on W3C traceparent GET /Patient/cert-pat-1", errTr, statusCodeOrZero(respTraced), nil)
 		} else if gotHdr := respTraced.Header.Get("X-Trace-Id"); gotHdr != wantTraceID {
 			err = fmt.Errorf("expected X-Trace-Id header %q, got %q", wantTraceID, gotHdr)
 		} else {
 			respAud, bAud, errAud := doReq(http.MethodGet, basePath+"/AuditEvent?entity=Patient/cert-pat-1&_count=5", "", nil, nil)
 			respMet, bMet, errMet := doReq(http.MethodGet, "/metrics", "", nil, nil)
 			if errAud != nil || respAud.StatusCode != http.StatusOK || !strings.Contains(string(bAud), wantTraceID) {
-				err = fmt.Errorf("expected AuditEvent search to include W3C traceId %s, got %v / %d: %s", wantTraceID, errAud, statusCodeOrZero(respAud), string(bAud))
+				err = checkErr(fmt.Sprintf("expected AuditEvent search to include W3C traceId %s", wantTraceID), errAud, statusCodeOrZero(respAud), bAud)
 			} else if errMet != nil || respMet.StatusCode != http.StatusOK || !strings.Contains(string(bMet), "flint_otlp_spans_exported_total") {
-				err = fmt.Errorf("expected /metrics to expose flint_otlp_spans_exported_total, got %v / %d", errMet, statusCodeOrZero(respMet))
+				err = checkErr("expected /metrics to expose flint_otlp_spans_exported_total", errMet, statusCodeOrZero(respMet), nil)
 			}
 		}
 	}
@@ -1395,7 +1409,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 
 		respADT, bADT, errADT := doReq(http.MethodPost, basePath+"/$ingest-hl7v2", "x-application/hl7-v2+er7", adtHL7, nil)
 		if errADT != nil || respADT.StatusCode != http.StatusOK {
-			err = fmt.Errorf("expected 200 OK from POST $ingest-hl7v2 ADT^A01, got %v / %d: %s", errADT, statusCodeOrZero(respADT), string(bADT))
+			err = checkErr("expected 200 OK from POST $ingest-hl7v2 ADT^A01", errADT, statusCodeOrZero(respADT), bADT)
 		} else {
 			var pMap map[string]any
 			if jErr := json.Unmarshal(bADT, &pMap); jErr != nil {
@@ -1425,14 +1439,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				} else {
 					respORU, bORU, errORU := doReq(http.MethodPost, basePath+"/$ingest-hl7v2", "x-application/hl7-v2+er7", oruHL7, nil)
 					if errORU != nil || respORU.StatusCode != http.StatusOK || !strings.Contains(string(bORU), `"AA"`) {
-						err = fmt.Errorf("expected 200 OK AA ACK from POST $ingest-hl7v2 ORU^R01, got %v / %d: %s", errORU, statusCodeOrZero(respORU), string(bORU))
+						err = checkErr("expected 200 OK AA ACK from POST $ingest-hl7v2 ORU^R01", errORU, statusCodeOrZero(respORU), bORU)
 					} else {
 						respPat, _, errPat := doReq(http.MethodGet, basePath+"/"+patRef, "", nil, nil)
 						respDR, bDR, errDR := doReq(http.MethodGet, basePath+"/DiagnosticReport?patient="+url.QueryEscape(patRef), "", nil, nil)
 						if errPat != nil || respPat.StatusCode != http.StatusOK {
-							err = fmt.Errorf("expected 200 OK reading mapped HL7 v2 %s, got %v / %d", patRef, errPat, statusCodeOrZero(respPat))
+							err = checkErr(fmt.Sprintf("expected 200 OK reading mapped HL7 v2 %s", patRef), errPat, statusCodeOrZero(respPat), nil)
 						} else if errDR != nil || respDR.StatusCode != http.StatusOK {
-							err = fmt.Errorf("expected 200 OK querying DiagnosticReport for %s, got %v / %d", patRef, errDR, statusCodeOrZero(respDR))
+							err = checkErr(fmt.Sprintf("expected 200 OK querying DiagnosticReport for %s", patRef), errDR, statusCodeOrZero(respDR), nil)
 						} else {
 							var drBundle map[string]any
 							_ = json.Unmarshal(bDR, &drBundle)
@@ -1444,7 +1458,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 								respBad, bBad, errBad := doReq(http.MethodPost, basePath+"/$ingest-hl7v2", "x-application/hl7-v2+er7",
 									[]byte("INVALID-NO-MSH\r"), map[string]string{"Accept": "x-application/hl7-v2+er7"})
 								if errBad != nil || respBad.StatusCode != http.StatusBadRequest || !strings.Contains(string(bBad), "MSA|AR|") {
-									err = fmt.Errorf("expected 400 MSA|AR| NACK on malformed HL7 v2 ER7, got %v / %d: %s", errBad, statusCodeOrZero(respBad), string(bBad))
+									err = checkErr("expected 400 MSA|AR| NACK on malformed HL7 v2 ER7", errBad, statusCodeOrZero(respBad), bBad)
 								}
 							}
 						}
@@ -1463,7 +1477,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			"Accept": "application/cda+xml",
 		})
 		if errExp != nil || respExp.StatusCode != http.StatusOK {
-			err = fmt.Errorf("expected 200 OK from GET /Patient/cert-pat-1/$ccda, got %v / %d: %s", errExp, statusCodeOrZero(respExp), string(bExp))
+			err = checkErr("expected 200 OK from GET /Patient/cert-pat-1/$ccda", errExp, statusCodeOrZero(respExp), bExp)
 		} else if ct := strings.ToLower(respExp.Header.Get("Content-Type")); !strings.Contains(ct, "application/cda+xml") {
 			err = fmt.Errorf("expected Content-Type application/cda+xml, got %q", respExp.Header.Get("Content-Type"))
 		} else if !strings.Contains(string(bExp), "<ClinicalDocument") || !strings.Contains(string(bExp), "2.16.840.1.113883.10.20.22.1.2") {
@@ -1472,7 +1486,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			// Round-trip Patient/cert-pat-1 exported CCD with persist=false (document mode) so we do not duplicate CERT-MRN-1
 			respDoc, bDoc, errDoc := doReq(http.MethodPost, basePath+"/$import-ccda?persist=false", "application/cda+xml", bExp, nil)
 			if errDoc != nil || respDoc.StatusCode != http.StatusOK {
-				err = fmt.Errorf("expected 200 OK from POST $import-ccda?persist=false, got %v / %d: %s", errDoc, statusCodeOrZero(respDoc), string(bDoc))
+				err = checkErr("expected 200 OK from POST $import-ccda?persist=false", errDoc, statusCodeOrZero(respDoc), bDoc)
 			} else {
 				var docBundle map[string]any
 				_ = json.Unmarshal(bDoc, &docBundle)
@@ -1508,7 +1522,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				for attempt := 1; attempt <= 2; attempt++ {
 					respImp, bImp, errImp := doReq(http.MethodPost, basePath+"/$import-ccda", "application/cda+xml", isolatedCCD, nil)
 					if errImp != nil || respImp.StatusCode != http.StatusOK {
-						err = fmt.Errorf("expected 200 OK from idempotent POST $import-ccda attempt %d, got %v / %d: %s", attempt, errImp, statusCodeOrZero(respImp), string(bImp))
+						err = checkErr(fmt.Sprintf("expected 200 OK from idempotent POST $import-ccda attempt %d", attempt), errImp, statusCodeOrZero(respImp), bImp)
 						break
 					}
 					var impBundle map[string]any
@@ -1523,7 +1537,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				xxePayload := []byte(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE ClinicalDocument [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><ClinicalDocument xmlns="urn:hl7-org:v3"><title>&xxe;</title></ClinicalDocument>`)
 				respXXE, bXXE, errXXE := doReq(http.MethodPost, basePath+"/$import-ccda", "application/cda+xml", xxePayload, nil)
 				if errXXE != nil || respXXE.StatusCode != http.StatusBadRequest || !strings.Contains(string(bXXE), `"security"`) {
-					err = fmt.Errorf("expected 400 security OperationOutcome on XXE DOCTYPE/ENTITY $import-ccda payload, got %v / %d: %s", errXXE, statusCodeOrZero(respXXE), string(bXXE))
+					err = checkErr("expected 400 security OperationOutcome on XXE DOCTYPE/ENTITY $import-ccda payload", errXXE, statusCodeOrZero(respXXE), bXXE)
 				}
 			}
 		}
@@ -5481,7 +5495,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respOp != nil {
 					status = respOp.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected POST %s with binary Proto3 payload to return binary Proto3 response, got %d (err=%v, body=%s)", opTC.ep, status, errOp, string(bOp))
+				opCheckErr = checkErr(fmt.Sprintf("expected POST %s with binary Proto3 payload to return binary Proto3 response", opTC.ep), errOp, status, bOp)
 				break
 			}
 		}
@@ -5556,7 +5570,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respOp != nil {
 					status = respOp.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected POST %s with binary Proto3 payload to return binary Proto3 response, got %d (err=%v, body=%s)", opTC.ep, status, errOp, string(bOp))
+				opCheckErr = checkErr(fmt.Sprintf("expected POST %s with binary Proto3 payload to return binary Proto3 response", opTC.ep), errOp, status, bOp)
 				break
 			}
 		}
@@ -5629,7 +5643,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respOp != nil {
 					status = respOp.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected POST %s with binary Proto3 payload to return binary Proto3 response, got %d (err=%v, body=%s)", ep, status, errOp, string(bOp))
+				opCheckErr = checkErr(fmt.Sprintf("expected POST %s with binary Proto3 payload to return binary Proto3 response", ep), errOp, status, bOp)
 				break
 			}
 		}
@@ -5705,7 +5719,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respOp != nil {
 					status = respOp.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected POST %s with binary Proto3 payload to return binary Proto3 response, got %d (err=%v, body=%s)", ep, status, errOp, string(bOp))
+				opCheckErr = checkErr(fmt.Sprintf("expected POST %s with binary Proto3 payload to return binary Proto3 response", ep), errOp, status, bOp)
 				break
 			}
 		}
@@ -5740,7 +5754,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					if respGetOp != nil {
 						status = respGetOp.StatusCode
 					}
-					opCheckErr = fmt.Errorf("expected GET %s?_format=application/x-protobuf to return binary Proto3 response, got %d (err=%v)", getEp, status, errGetOp)
+					opCheckErr = checkErr(fmt.Sprintf("expected GET %s?_format=application/x-protobuf to return binary Proto3 response", getEp), errGetOp, status, nil)
 					break
 				}
 			}
@@ -5816,7 +5830,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respG != nil {
 					status = respG.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from GET %s, got %d (err=%v): %s", getEp, status, errG, string(bG))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from GET %s", getEp), errG, status, bG)
 				break
 			}
 		}
@@ -5914,7 +5928,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respTG != nil {
 					status = respTG.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from type GET %s, got %d (err=%v): %s", typeGetEp, status, errTG, string(bTG))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from type GET %s", typeGetEp), errTG, status, bTG)
 				break
 			}
 		}
@@ -5984,7 +5998,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respTGC != nil {
 					status = respTGC.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from type GET %s, got %d (err=%v): %s", tgClinEp, status, errTGC, string(bTGC))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from type GET %s", tgClinEp), errTGC, status, bTGC)
 				break
 			}
 		}
@@ -6058,7 +6072,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respSTG != nil {
 					status = respSTG.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from system/type GET %s, got %d (err=%v): %s", stgEp, status, errSTG, string(bSTG))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from system/type GET %s", stgEp), errSTG, status, bSTG)
 				break
 			}
 		}
@@ -6134,7 +6148,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respIG != nil {
 					status = respIG.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from instance GET %s, got %d (err=%v): %s", instGetEp, status, errIG, string(bIG))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from instance GET %s", instGetEp), errIG, status, bIG)
 				break
 			}
 		}
@@ -6207,7 +6221,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respCIG != nil {
 					status = respCIG.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from core instance GET %s, got %d (err=%v): %s", coreInstGetEp, status, errCIG, string(bCIG))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from core instance GET %s", coreInstGetEp), errCIG, status, bCIG)
 				break
 			}
 		}
@@ -6223,7 +6237,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					if respPS != nil {
 						status = respPS.StatusCode
 					}
-					opCheckErr = fmt.Errorf("expected binary proto3 200 OK from POST %s, got %d (err=%v): %s", postSearchEp, status, errPS, string(bPS))
+					opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from POST %s", postSearchEp), errPS, status, bPS)
 					break
 				}
 			}
@@ -6305,7 +6319,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respPG != nil {
 					status = respPG.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from GET %s, got %d (err=%v): %s", protoGetEp, status, errPG, string(bPG))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from GET %s", protoGetEp), errPG, status, bPG)
 				break
 			}
 		}
@@ -6328,7 +6342,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					if respPS != nil {
 						status = respPS.StatusCode
 					}
-					opCheckErr = fmt.Errorf("expected binary proto3 200 OK from POST %s, got %d (err=%v): %s", postSearchEp.url, status, errPS, string(bPS))
+					opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from POST %s", postSearchEp.url), errPS, status, bPS)
 					break
 				}
 			}
@@ -6413,7 +6427,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respPG != nil {
 					status = respPG.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected binary proto3 200 OK from GET %s, got %d (err=%v): %s", protoGetEp, status, errPG, string(bPG))
+				opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200 OK from GET %s", protoGetEp), errPG, status, bPG)
 				break
 			}
 		}
@@ -6456,7 +6470,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					if respPP != nil {
 						status = respPP.StatusCode
 					}
-					opCheckErr = fmt.Errorf("expected binary proto3 200/201 from %s %s, got %d (err=%v): %s", protoPostEp.method, protoPostEp.url, status, errPP, string(bPP))
+					opCheckErr = checkErr(fmt.Sprintf("expected binary proto3 200/201 from %s %s", protoPostEp.method, protoPostEp.url), errPP, status, bPP)
 					break
 				}
 			}
@@ -6469,7 +6483,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if respDelVD != nil {
 					status = respDelVD.StatusCode
 				}
-				opCheckErr = fmt.Errorf("expected 204 No Content from DELETE /ViewDefinition/cert-vd-proto-w109, got %d (err=%v)", status, errDelVD)
+				opCheckErr = checkErr("expected 204 No Content from DELETE /ViewDefinition/cert-vd-proto-w109", errDelVD, status, nil)
 			}
 		}
 
@@ -6517,9 +6531,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFEARun != nil || respFEARun.StatusCode != http.StatusOK || !strings.Contains(string(bFEARun), `"sys_val_upper":"HTTP://HOSPITAL.EXAMPLE.ORG/MRN|CERT-MRN-1"`) || !strings.Contains(string(bFEARun), `"sys_val_len":41`) || !strings.Contains(string(bFEARun), `"root_plus_val_len":20`) || !strings.Contains(string(bFEARun), `"val_len_abs":10`) || !strings.Contains(string(bFEARun), `"val_len_scaled":15`) {
 			err = fmt.Errorf("expected POST /ViewDefinition/$run with forEach element arithmetic, math & string method chain evaluation, got %d: %s", respFEARun.StatusCode, string(bFEARun))
 		} else if errFEASqlProto != nil || respFEASqlProto == nil || respFEASqlProto.StatusCode != http.StatusOK || !strings.Contains(respFEASqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFEASqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFEASqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFEASqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFEASqlProto, statusCodeOrZero(respFEASqlProto), nil)
 		} else if errFEARunProto != nil || respFEARunProto == nil || respFEARunProto.StatusCode != http.StatusOK || !strings.Contains(respFEARunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFEARunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFEARunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFEARunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFEARunProto, statusCodeOrZero(respFEARunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6547,9 +6561,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errUMFERun != nil || respUMFERun.StatusCode != http.StatusOK || !strings.Contains(string(bUMFERun), `"entry_kind":"mrn"`) || !strings.Contains(string(bUMFERun), `"entry_val":"CERT-MRN-1"`) || !strings.Contains(string(bUMFERun), `"entry_kind":"phone"`) || !strings.Contains(string(bUMFERun), `"entry_val":"NO_PHONE"`) || !strings.Contains(string(bUMFERun), `"fallback_note":null`) {
 			err = fmt.Errorf("expected POST /ViewDefinition/$run with unionAll multi-forEach/forEachOrNull & {} NULL evaluation, got %d: %s", respUMFERun.StatusCode, string(bUMFERun))
 		} else if errUMFESqlProto != nil || respUMFESqlProto == nil || respUMFESqlProto.StatusCode != http.StatusOK || !strings.Contains(respUMFESqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respUMFESqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bUMFESqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errUMFESqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errUMFESqlProto, statusCodeOrZero(respUMFESqlProto), nil)
 		} else if errUMFERunProto != nil || respUMFERunProto == nil || respUMFERunProto.StatusCode != http.StatusOK || !strings.Contains(respUMFERunProto.Header.Get("Content-Type"), "application/x-protobuf") || respUMFERunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bUMFERunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errUMFERunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errUMFERunProto, statusCodeOrZero(respUMFERunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6577,9 +6591,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFECSERun != nil || respFECSERun.StatusCode != http.StatusOK || !strings.Contains(string(bFECSERun), `"val_prefix":"CERT"`) || !strings.Contains(string(bFECSERun), `"val_suffix":"1"`) || !strings.Contains(string(bFECSERun), `"val_parts":3`) || !strings.Contains(string(bFECSERun), `"val_rejoined":"CERT_MRN_1"`) || !strings.Contains(string(bFECSERun), `"sys_tail_upper":"MRN"`) || !strings.Contains(string(bFECSERun), `"val_hex":"43455254"`) || !strings.Contains(string(bFECSERun), `"val_is_str":true`) {
 			err = fmt.Errorf("expected POST /ViewDefinition/$run with forEach element conversions, split/join & encode/escape evaluation, got %d: %s", respFECSERun.StatusCode, string(bFECSERun))
 		} else if errFECSESqlProto != nil || respFECSESqlProto == nil || respFECSESqlProto.StatusCode != http.StatusOK || !strings.Contains(respFECSESqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFECSESqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFECSESqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFECSESqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFECSESqlProto, statusCodeOrZero(respFECSESqlProto), nil)
 		} else if errFECSERunProto != nil || respFECSERunProto == nil || respFECSERunProto.StatusCode != http.StatusOK || !strings.Contains(respFECSERunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFECSERunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFECSERunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFECSERunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFECSERunProto, statusCodeOrZero(respFECSERunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6607,9 +6621,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFESCBRun != nil || respFESCBRun.StatusCode != http.StatusOK || !strings.Contains(string(bFESCBRun), `"val_mid":"MRN"`) || !strings.Contains(string(bFESCBRun), `"char_first":"C"`) || !strings.Contains(string(bFESCBRun), `"char_last":"1"`) || !strings.Contains(string(bFESCBRun), `"char_second":"E"`) || !strings.Contains(string(bFESCBRun), `"char_count":10`) || !strings.Contains(string(bFESCBRun), `"mid_spaced":"M.R.N"`) || !strings.Contains(string(bFESCBRun), `"tail_low":0.5`) || !strings.Contains(string(bFESCBRun), `"tail_high":1.5`) || !strings.Contains(string(bFESCBRun), `"val_comp":true`) {
 			err = fmt.Errorf("expected POST /ViewDefinition/$run with forEach element subscript, toChars & boundary evaluation, got %d: %s", respFESCBRun.StatusCode, string(bFESCBRun))
 		} else if errFESCBSqlProto != nil || respFESCBSqlProto == nil || respFESCBSqlProto.StatusCode != http.StatusOK || !strings.Contains(respFESCBSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESCBSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESCBSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFESCBSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFESCBSqlProto, statusCodeOrZero(respFESCBSqlProto), nil)
 		} else if errFESCBRunProto != nil || respFESCBRunProto == nil || respFESCBRunProto.StatusCode != http.StatusOK || !strings.Contains(respFESCBRunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESCBRunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESCBRunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFESCBRunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFESCBRunProto, statusCodeOrZero(respFESCBRunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6637,9 +6651,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFESMQTRun != nil || respFESMQTRun.StatusCode != http.StatusOK || !strings.Contains(string(bFESMQTRun), `"split_dist_cnt":3`) || !strings.Contains(string(bFESMQTRun), `"split_tail_cnt":2`) || !strings.Contains(string(bFESMQTRun), `"split_tail_first":"MRN"`) || !strings.Contains(string(bFESMQTRun), `"split_sorted":"1:CERT:MRN"`) || !strings.Contains(string(bFESMQTRun), `"split_rev_sorted":"MRN:CERT:1"`) || !strings.Contains(string(bFESMQTRun), `"split_tail_join":"MRN_1"`) || !strings.Contains(string(bFESMQTRun), `"chars_dist_cnt":8`) || !strings.Contains(string(bFESMQTRun), `"chars_tail_cnt":9`) || !strings.Contains(string(bFESMQTRun), `"chars_tail_first":"E"`) || !strings.Contains(string(bFESMQTRun), `"mid_sorted_chars":"MNR"`) || !strings.Contains(string(bFESMQTRun), `"tail_qty":1`) || !strings.Contains(string(bFESMQTRun), `"tail_conv_qty":true`) || !strings.Contains(string(bFESMQTRun), `"today_len":10`) || !strings.Contains(string(bFESMQTRun), `"time_len":8`) {
 			err = fmt.Errorf("expected POST /ViewDefinition/$run with forEach element split/toChars modifiers, quantity & temporal evaluation, got %d: %s", respFESMQTRun.StatusCode, string(bFESMQTRun))
 		} else if errFESMQTSqlProto != nil || respFESMQTSqlProto == nil || respFESMQTSqlProto.StatusCode != http.StatusOK || !strings.Contains(respFESMQTSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESMQTSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESMQTSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFESMQTSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFESMQTSqlProto, statusCodeOrZero(respFESMQTSqlProto), nil)
 		} else if errFESMQTRunProto != nil || respFESMQTRunProto == nil || respFESMQTRunProto.StatusCode != http.StatusOK || !strings.Contains(respFESMQTRunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESMQTRunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESMQTRunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFESMQTRunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFESMQTRunProto, statusCodeOrZero(respFESMQTRunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6667,9 +6681,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFESSORun != nil || respFESSORun.StatusCode != http.StatusOK || !strings.Contains(string(bFESSORun), `"split_sort_first":"1"`) || !strings.Contains(string(bFESSORun), `"split_sort_last":"MRN"`) || !strings.Contains(string(bFESSORun), `"split_sort_mid":"CERT"`) || !strings.Contains(string(bFESSORun), `"split_rev_first":"MRN"`) || !strings.Contains(string(bFESSORun), `"split_skip_first":"MRN"`) || !strings.Contains(string(bFESSORun), `"split_slice_join":"MRN:1"`) || !strings.Contains(string(bFESSORun), `"split_slice_cnt":2`) || !strings.Contains(string(bFESSORun), `"split_dist_sort_join":"1:CERT:MRN"`) || !strings.Contains(string(bFESSORun), `"chars_slice_join":"MRN"`) || !strings.Contains(string(bFESSORun), `"chars_sort_first":"C"`) || !strings.Contains(string(bFESSORun), `"chars_sort_last":"T"`) || !strings.Contains(string(bFESSORun), `"chars_sort_second":"E"`) || !strings.Contains(string(bFESSORun), `"chars_dist_sort":"-1CEMNRT"`) || !strings.Contains(string(bFESSORun), `"traced_val":"CERT-MRN-1"`) {
 			err = fmt.Errorf("expected POST /ViewDefinition/$run with forEach element split/toChars slicing & ordered indexing evaluation, got %d: %s", respFESSORun.StatusCode, string(bFESSORun))
 		} else if errFESSOSqlProto != nil || respFESSOSqlProto == nil || respFESSOSqlProto.StatusCode != http.StatusOK || !strings.Contains(respFESSOSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESSOSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESSOSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFESSOSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFESSOSqlProto, statusCodeOrZero(respFESSOSqlProto), nil)
 		} else if errFESSORunProto != nil || respFESSORunProto == nil || respFESSORunProto.StatusCode != http.StatusOK || !strings.Contains(respFESSORunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESSORunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESSORunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFESSORunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFESSORunProto, statusCodeOrZero(respFESSORunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6732,9 +6746,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFESWSRun != nil || respFESWSRun.StatusCode != http.StatusOK || !strings.Contains(sFESWSRun, `"split_where_join":"CERT:MRN"`) || !strings.Contains(sFESWSRun, `"split_where_cnt":2`) || !strings.Contains(sFESWSRun, `"split_select_join":"cert_mrn_1"`) || !strings.Contains(sFESWSRun, `"split_where_select_first":"mrn"`) || !strings.Contains(sFESWSRun, `"split_len_sum":8`) || !strings.Contains(sFESWSRun, `"split_len_max":4`) || !strings.Contains(sFESWSRun, `"split_len_min":1`) || !strings.Contains(sFESWSRun, `"split_exists_crit":true`) || !strings.Contains(sFESWSRun, `"split_all_nonempty":true`) || !strings.Contains(sFESWSRun, `"split_where_empty":true`) || !strings.Contains(sFESWSRun, `"chars_where_digits_sum":1`) || !strings.Contains(sFESWSRun, `"chars_min":"C"`) || !strings.Contains(sFESWSRun, `"chars_max":"T"`) {
 			err = fmt.Errorf("expected $run forEach element split/toChars where/select/quantifiers/aggregations row evaluation, got status=%d body=%s", respFESWSRun.StatusCode, sFESWSRun)
 		} else if errFESWSSqlProto != nil || respFESWSSqlProto == nil || respFESWSSqlProto.StatusCode != http.StatusOK || !strings.Contains(respFESWSSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESWSSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESWSSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFESWSSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFESWSSqlProto, statusCodeOrZero(respFESWSSqlProto), nil)
 		} else if errFESWSRunProto != nil || respFESWSRunProto == nil || respFESWSRunProto.StatusCode != http.StatusOK || !strings.Contains(respFESWSRunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESWSRunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESWSRunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFESWSRunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFESWSRunProto, statusCodeOrZero(respFESWSRunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6797,9 +6811,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFESOBRun != nil || respFESOBRun.StatusCode != http.StatusOK || !strings.Contains(sFESOBRun, `"split_union_join":"1:MRN"`) || !strings.Contains(sFESOBRun, `"split_union_cnt":3`) || !strings.Contains(sFESOBRun, `"split_combine_join":"MRN:1"`) || !strings.Contains(sFESOBRun, `"split_intersect_first":"MRN"`) || !strings.Contains(sFESOBRun, `"split_exclude_sort_first":"1"`) || !strings.Contains(sFESOBRun, `"split_subset":true`) || !strings.Contains(sFESOBRun, `"split_superset":true`) || !strings.Contains(sFESOBRun, `"split_all_true":true`) || !strings.Contains(sFESOBRun, `"split_any_true":true`) || !strings.Contains(sFESOBRun, `"split_all_false":true`) || !strings.Contains(sFESOBRun, `"split_any_false":true`) || !strings.Contains(sFESOBRun, `"chars_union_sort":"1M"`) || !strings.Contains(sFESOBRun, `"chars_subset":true`) || !strings.Contains(sFESOBRun, `"chars_superset":true`) {
 			err = fmt.Errorf("expected $run forEach element split/toChars set operations & boolean aggregators row evaluation, got status=%d body=%s", respFESOBRun.StatusCode, sFESOBRun)
 		} else if errFESOBSqlProto != nil || respFESOBSqlProto == nil || respFESOBSqlProto.StatusCode != http.StatusOK || !strings.Contains(respFESOBSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESOBSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESOBSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFESOBSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFESOBSqlProto, statusCodeOrZero(respFESOBSqlProto), nil)
 		} else if errFESOBRunProto != nil || respFESOBRunProto == nil || respFESOBRunProto.StatusCode != http.StatusOK || !strings.Contains(respFESOBRunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESOBRunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESOBRunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFESOBRunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFESOBRunProto, statusCodeOrZero(respFESOBRunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6854,9 +6868,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFESAPCRun != nil || respFESAPCRun.StatusCode != http.StatusOK || !strings.Contains(sFESAPCRun, `"split_agg_len_sum":8`) || !strings.Contains(sFESAPCRun, `"split_agg_cnt":2`) || !strings.Contains(sFESAPCRun, `"split_agg_join":"CERT:MRN"`) || !strings.Contains(sFESAPCRun, `"split_pipe_join":"1:MRN"`) || !strings.Contains(sFESAPCRun, `"chars_agg_cnt":8`) || !strings.Contains(sFESAPCRun, `"split_coll_arr":["CERT","MRN"]`) {
 			err = fmt.Errorf("expected $run forEach element split/toChars aggregate, pipe union & collection array row evaluation, got status=%d body=%s", respFESAPCRun.StatusCode, sFESAPCRun)
 		} else if errFESAPCSqlProto != nil || respFESAPCSqlProto == nil || respFESAPCSqlProto.StatusCode != http.StatusOK || !strings.Contains(respFESAPCSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESAPCSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESAPCSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFESAPCSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFESAPCSqlProto, statusCodeOrZero(respFESAPCSqlProto), nil)
 		} else if errFESAPCRunProto != nil || respFESAPCRunProto == nil || respFESAPCRunProto.StatusCode != http.StatusOK || !strings.Contains(respFESAPCRunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESAPCRunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESAPCRunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFESAPCRunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFESAPCRunProto, statusCodeOrZero(respFESAPCRunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6909,9 +6923,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errRSCCRun != nil || respRSCCRun.StatusCode != http.StatusOK || !strings.Contains(sRSCCRun, `"root_bd_agg_len":8`) || !strings.Contains(sRSCCRun, `"root_bd_agg_join":"04:12"`) || !strings.Contains(sRSCCRun, `"root_pipe_join":"1985:cert"`) || !strings.Contains(sRSCCRun, `"root_id_chars_cnt":8`) || !strings.Contains(sRSCCRun, `"root_bd_subset":true`) || !strings.Contains(sRSCCRun, `"root_bd_all_true":true`) || !strings.Contains(sRSCCRun, `"root_id_coll_arr":["cert","pat"]`) {
 			err = fmt.Errorf("expected $run root split/toChars chain, pipe union & collection array row evaluation, got status=%d body=%s", respRSCCRun.StatusCode, sRSCCRun)
 		} else if errRSCCSqlProto != nil || respRSCCSqlProto == nil || respRSCCSqlProto.StatusCode != http.StatusOK || !strings.Contains(respRSCCSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respRSCCSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bRSCCSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errRSCCSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errRSCCSqlProto, statusCodeOrZero(respRSCCSqlProto), nil)
 		} else if errRSCCRunProto != nil || respRSCCRunProto == nil || respRSCCRunProto.StatusCode != http.StatusOK || !strings.Contains(respRSCCRunProto.Header.Get("Content-Type"), "application/x-protobuf") || respRSCCRunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bRSCCRunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errRSCCRunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errRSCCRunProto, statusCodeOrZero(respRSCCRunProto), nil)
 		} else {
 			err = nil
 		}
@@ -6965,9 +6979,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errMVSRun != nil || respMVSRun.StatusCode != http.StatusOK || !strings.Contains(sMVSRun, `"mv_id_agg_len":8`) || !strings.Contains(sMVSRun, `"mv_id_agg_join":"CERT:MRN"`) || !strings.Contains(sMVSRun, `"mv_cross_pipe_join":"MRN:cert"`) || !strings.Contains(sMVSRun, `"mv_given_chars_cnt":8`) || !strings.Contains(sMVSRun, `"mv_id_subset":true`) || !strings.Contains(sMVSRun, `"mv_id_all_true":true`) || !strings.Contains(sMVSRun, `"mv_id_tok_coll":["CERT","MRN"]`) || !strings.Contains(sMVSRun, `"mv_given_chars_coll":["A","M","a","c","e","e","i","i","l","r"]`) {
 			err = fmt.Errorf("expected $run multi-valued root collection flattened split/toChars evaluation, got status=%d body=%s", respMVSRun.StatusCode, sMVSRun)
 		} else if errMVSSqlProto != nil || respMVSSqlProto == nil || respMVSSqlProto.StatusCode != http.StatusOK || !strings.Contains(respMVSSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respMVSSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bMVSSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errMVSSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errMVSSqlProto, statusCodeOrZero(respMVSSqlProto), nil)
 		} else if errMVSRunProto != nil || respMVSRunProto == nil || respMVSRunProto.StatusCode != http.StatusOK || !strings.Contains(respMVSRunProto.Header.Get("Content-Type"), "application/x-protobuf") || respMVSRunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bMVSRunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errMVSRunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errMVSRunProto, statusCodeOrZero(respMVSRunProto), nil)
 		} else {
 			err = nil
 		}
@@ -7021,9 +7035,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		} else if errFESURun != nil || respFESURun.StatusCode != http.StatusOK || !strings.Contains(sFESURun, `"fe_split_tok":"CERT"`) || !strings.Contains(sFESURun, `"fe_split_tag":"mrn:female"`) || !strings.Contains(sFESURun, `"fe_split_char_cnt":3`) || !strings.Contains(sFESURun, `"fe_split_chars":["M","N","R"]`) || !strings.Contains(sFESURun, `"fe_split_chars":["c","e","r","t"]`) {
 			err = fmt.Errorf("expected $run forEach split/toChars unnest row evaluation, got status=%d body=%s", respFESURun.StatusCode, sFESURun)
 		} else if errFESUSqlProto != nil || respFESUSqlProto == nil || respFESUSqlProto.StatusCode != http.StatusOK || !strings.Contains(respFESUSqlProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESUSqlProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESUSqlProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf, got %v", errFESUSqlProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$sql?_format=application/x-protobuf", errFESUSqlProto, statusCodeOrZero(respFESUSqlProto), nil)
 		} else if errFESURunProto != nil || respFESURunProto == nil || respFESURunProto.StatusCode != http.StatusOK || !strings.Contains(respFESURunProto.Header.Get("Content-Type"), "application/x-protobuf") || respFESURunProto.Header.Get("X-Flint-Wire-Format") != "google.fhir.r4.proto3" || len(bFESURunProto) == 0 {
-			err = fmt.Errorf("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf, got %v", errFESURunProto)
+			err = checkErr("expected binary proto3 200 OK from POST /ViewDefinition/$run?_format=application/x-protobuf", errFESURunProto, statusCodeOrZero(respFESURunProto), nil)
 		} else {
 			err = nil
 		}
@@ -7084,25 +7098,25 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		_, _, _ = doReq(http.MethodDelete, basePath+"/Patient/cert-xml-pat-1", "", nil, nil)
 
 		if errPutXML != nil || respPutXML == nil || (respPutXML.StatusCode != http.StatusOK && respPutXML.StatusCode != http.StatusCreated) || !strings.Contains(respPutXML.Header.Get("Content-Type"), "application/fhir+xml") || respPutXML.Header.Get("X-Flint-Wire-Format") != "hl7.fhir.r4.xml" || respPutXML.Header.Get("ETag") == "" || !strings.Contains(string(bPutXML), `<family value="XmlWireCert"/>`) {
-			err = fmt.Errorf("XML PUT /Patient/cert-xml-pat-1 failed: err=%v body=%s", errPutXML, string(bPutXML))
+			err = checkErr("XML PUT /Patient/cert-xml-pat-1 failed", errPutXML, statusCodeOrZero(respPutXML), bPutXML)
 		} else if errGetXML != nil || respGetXML == nil || respGetXML.StatusCode != http.StatusOK || !strings.Contains(respGetXML.Header.Get("Content-Type"), "application/fhir+xml") || respGetXML.Header.Get("X-Flint-Wire-Format") != "hl7.fhir.r4.xml" || !strings.Contains(string(bGetXML), `<id value="cert-xml-pat-1"/>`) || !strings.Contains(string(bGetXML), `<versionId value="`) {
-			err = fmt.Errorf("XML GET /Patient/cert-xml-pat-1 failed: err=%v body=%s", errGetXML, string(bGetXML))
+			err = checkErr("XML GET /Patient/cert-xml-pat-1 failed", errGetXML, statusCodeOrZero(respGetXML), bGetXML)
 		} else if errCasXML != nil || respCasXML == nil || respCasXML.StatusCode != http.StatusPreconditionFailed || !strings.Contains(respCasXML.Header.Get("Content-Type"), "application/fhir+xml") || !strings.Contains(string(bCasXML), "<OperationOutcome") || !strings.Contains(string(bCasXML), `<severity value="error"/>`) {
-			err = fmt.Errorf("XML If-Match conflict expected 412 XML OperationOutcome: err=%v body=%s", errCasXML, string(bCasXML))
+			err = checkErr("XML If-Match conflict expected 412 XML OperationOutcome", errCasXML, statusCodeOrZero(respCasXML), bCasXML)
 		} else if err404XML != nil || resp404XML == nil || resp404XML.StatusCode != http.StatusNotFound || !strings.Contains(resp404XML.Header.Get("Content-Type"), "application/fhir+xml") || !strings.Contains(string(b404XML), "<OperationOutcome") {
-			err = fmt.Errorf("XML 404 expected XML OperationOutcome: err=%v body=%s", err404XML, string(b404XML))
+			err = checkErr("XML 404 expected XML OperationOutcome", err404XML, statusCodeOrZero(resp404XML), b404XML)
 		} else if errSearchXML != nil || respSearchXML == nil || respSearchXML.StatusCode != http.StatusOK || !strings.Contains(respSearchXML.Header.Get("Content-Type"), "application/fhir+xml") || !strings.Contains(string(bSearchXML), `<type value="searchset"/>`) || !strings.Contains(string(bSearchXML), `<id value="cert-xml-pat-1"/>`) {
-			err = fmt.Errorf("XML Search Bundle failed: err=%v body=%s", errSearchXML, string(bSearchXML))
+			err = checkErr("XML Search Bundle failed", errSearchXML, statusCodeOrZero(respSearchXML), bSearchXML)
 		} else if errTxXML != nil || respTxXML == nil || respTxXML.StatusCode != http.StatusOK || !strings.Contains(respTxXML.Header.Get("Content-Type"), "application/fhir+xml") || !strings.Contains(string(bTxXML), `<type value="transaction-response"/>`) {
-			err = fmt.Errorf("XML Transaction Bundle failed: err=%v body=%s", errTxXML, string(bTxXML))
+			err = checkErr("XML Transaction Bundle failed", errTxXML, statusCodeOrZero(respTxXML), bTxXML)
 		} else if errValOKXML != nil || respValOKXML == nil || respValOKXML.StatusCode != http.StatusOK || !strings.Contains(respValOKXML.Header.Get("Content-Type"), "application/fhir+xml") || !strings.Contains(string(bValOKXML), "<OperationOutcome") {
-			err = fmt.Errorf("XML Patient/$validate failed: err=%v body=%s", errValOKXML, string(bValOKXML))
+			err = checkErr("XML Patient/$validate failed", errValOKXML, statusCodeOrZero(respValOKXML), bValOKXML)
 		} else if errValBadXML != nil || respValBadXML == nil || respValBadXML.StatusCode != http.StatusBadRequest || !strings.Contains(respValBadXML.Header.Get("Content-Type"), "application/fhir+xml") || !strings.Contains(string(bValBadXML), `<severity value="error"/>`) {
-			err = fmt.Errorf("XML invalid Observation/$validate expected 400 XML OperationOutcome: err=%v body=%s", errValBadXML, string(bValBadXML))
+			err = checkErr("XML invalid Observation/$validate expected 400 XML OperationOutcome", errValBadXML, statusCodeOrZero(respValBadXML), bValBadXML)
 		} else if errConvJSON != nil || respConvJSON == nil || respConvJSON.StatusCode != http.StatusOK || !strings.Contains(respConvJSON.Header.Get("Content-Type"), "application/fhir+json") || !strings.Contains(string(bConvJSON), `"XmlWireCert"`) {
-			err = fmt.Errorf("XML->JSON Patient/$convert failed: err=%v body=%s", errConvJSON, string(bConvJSON))
+			err = checkErr("XML->JSON Patient/$convert failed", errConvJSON, statusCodeOrZero(respConvJSON), bConvJSON)
 		} else if errConvXML != nil || respConvXML == nil || respConvXML.StatusCode != http.StatusOK || !strings.Contains(respConvXML.Header.Get("Content-Type"), "application/fhir+xml") || !strings.Contains(string(bConvXML), `<family value="XmlWireCert"/>`) {
-			err = fmt.Errorf("JSON->XML Patient/$convert?format=xml failed: err=%v body=%s", errConvXML, string(bConvXML))
+			err = checkErr("JSON->XML Patient/$convert?format=xml failed", errConvXML, statusCodeOrZero(respConvXML), bConvXML)
 		} else {
 			err = nil
 		}
@@ -7582,9 +7596,35 @@ func signES384ClientAssertion(clientID, tokenEndpoint, jti string) (string, erro
 	return signedData + "." + base64.RawURLEncoding.EncodeToString(rawSig), nil
 }
 
-func statusCodeOrZero(r *http.Response) int {
+type certifyResp struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func statusCodeOrZero(r *certifyResp) int {
 	if r == nil {
 		return 0
 	}
 	return r.StatusCode
+}
+
+// checkErr formats a certification failure message, wrapping cause with %w when
+// non-nil so error chains are preserved without emitting "%!w(<nil>)".
+func checkErr(msg string, cause error, status int, body []byte) error {
+	switch {
+	case cause != nil && len(body) > 0:
+		return fmt.Errorf("%s (status=%d, body=%s): %w", msg, status, string(body), cause)
+	case cause != nil && status != 0:
+		return fmt.Errorf("%s (status=%d): %w", msg, status, cause)
+	case cause != nil:
+		return fmt.Errorf("%s: %w", msg, cause)
+	case len(body) > 0 && status != 0:
+		return fmt.Errorf("%s, got %d: %s", msg, status, string(body))
+	case len(body) > 0:
+		return fmt.Errorf("%s: body=%s", msg, string(body))
+	case status != 0:
+		return fmt.Errorf("%s, got %d", msg, status)
+	default:
+		return fmt.Errorf("%s", msg)
+	}
 }

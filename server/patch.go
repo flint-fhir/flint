@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,7 +128,7 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request) {
 	)
 	for attempt := 0; ; attempt++ {
 		existingRec, err = s.store.ReadResourceWithMeta(r.Context(), tenant, resType, resID)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeOperationOutcome(w, http.StatusNotFound, "not-found",
 				fmt.Sprintf("%s/%s not found", resType, resID))
 			return
@@ -859,7 +858,7 @@ func (s *Server) handleConditionalDelete(w http.ResponseWriter, r *http.Request)
 func ApplyJSONPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 	var ops []jsonPatchOp
 	if err := json.Unmarshal(patchJSON, &ops); err != nil {
-		return nil, http.StatusBadRequest, fmt.Errorf("malformed JSON Patch array: %v", err)
+		return nil, http.StatusBadRequest, fmt.Errorf("malformed JSON Patch array: %w", err)
 	}
 	if len(ops) == 0 {
 		return nil, http.StatusBadRequest, fmt.Errorf("JSON Patch array must contain at least one operation")
@@ -867,7 +866,7 @@ func ApplyJSONPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 
 	var doc any
 	if err := json.Unmarshal(docJSON, &doc); err != nil {
-		return nil, http.StatusInternalServerError, fmt.Errorf("unmarshal target document: %v", err)
+		return nil, http.StatusInternalServerError, fmt.Errorf("unmarshal target document: %w", err)
 	}
 
 	for i, op := range ops {
@@ -886,19 +885,19 @@ func ApplyJSONPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			var val any
 			if err := json.Unmarshal(op.Value, &val); err != nil {
-				return nil, http.StatusBadRequest, fmt.Errorf("patch op[%d] (add): invalid value JSON: %v", i, err)
+				return nil, http.StatusBadRequest, fmt.Errorf("patch op[%d] (add): invalid value JSON: %w", i, err)
 			}
 			var err error
 			doc, err = jsonPointerAdd(doc, parseJSONPointer(op.Path), val)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (add %s): %v", i, op.Path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (add %s): %w", i, op.Path, err)
 			}
 
 		case "remove":
 			var err error
 			doc, _, err = jsonPointerRemove(doc, parseJSONPointer(op.Path))
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (remove %s): %v", i, op.Path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (remove %s): %w", i, op.Path, err)
 			}
 
 		case "replace":
@@ -907,12 +906,12 @@ func ApplyJSONPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			var val any
 			if err := json.Unmarshal(op.Value, &val); err != nil {
-				return nil, http.StatusBadRequest, fmt.Errorf("patch op[%d] (replace): invalid value JSON: %v", i, err)
+				return nil, http.StatusBadRequest, fmt.Errorf("patch op[%d] (replace): invalid value JSON: %w", i, err)
 			}
 			var err error
 			doc, err = jsonPointerReplace(doc, parseJSONPointer(op.Path), val)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (replace %s): %v", i, op.Path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (replace %s): %w", i, op.Path, err)
 			}
 
 		case "move":
@@ -923,11 +922,11 @@ func ApplyJSONPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			var err error
 			doc, movedVal, err = jsonPointerRemove(doc, parseJSONPointer(op.From))
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (move from %s): %v", i, op.From, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (move from %s): %w", i, op.From, err)
 			}
 			doc, err = jsonPointerAdd(doc, parseJSONPointer(op.Path), movedVal)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (move to %s): %v", i, op.Path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (move to %s): %w", i, op.Path, err)
 			}
 
 		case "copy":
@@ -936,12 +935,12 @@ func ApplyJSONPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			copiedVal, err := jsonPointerGet(doc, parseJSONPointer(op.From))
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (copy from %s): %v", i, op.From, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (copy from %s): %w", i, op.From, err)
 			}
 			cloned := deepCopyJSONValue(copiedVal)
 			doc, err = jsonPointerAdd(doc, parseJSONPointer(op.Path), cloned)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (copy to %s): %v", i, op.Path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (copy to %s): %w", i, op.Path, err)
 			}
 
 		case "test":
@@ -950,11 +949,11 @@ func ApplyJSONPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			var expectedVal any
 			if err := json.Unmarshal(op.Value, &expectedVal); err != nil {
-				return nil, http.StatusBadRequest, fmt.Errorf("patch op[%d] (test): invalid value JSON: %v", i, err)
+				return nil, http.StatusBadRequest, fmt.Errorf("patch op[%d] (test): invalid value JSON: %w", i, err)
 			}
 			actualVal, err := jsonPointerGet(doc, parseJSONPointer(op.Path))
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (test %s): %v", i, op.Path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (test %s): %w", i, op.Path, err)
 			}
 			if !reflect.DeepEqual(actualVal, expectedVal) {
 				return nil, http.StatusUnprocessableEntity, fmt.Errorf("patch op[%d] (test %s) failed: expected %v, got %v", i, op.Path, expectedVal, actualVal)
@@ -1188,11 +1187,11 @@ func deepCopyJSONValue(v any) any {
 func ApplyMergePatch(docJSON []byte, mergePatchJSON []byte) ([]byte, error) {
 	var target map[string]any
 	if err := json.Unmarshal(docJSON, &target); err != nil {
-		return nil, fmt.Errorf("unmarshal target JSON: %v", err)
+		return nil, fmt.Errorf("unmarshal target JSON: %w", err)
 	}
 	var patch map[string]any
 	if err := json.Unmarshal(mergePatchJSON, &patch); err != nil {
-		return nil, fmt.Errorf("malformed JSON Merge Patch object: %v", err)
+		return nil, fmt.Errorf("malformed JSON Merge Patch object: %w", err)
 	}
 	merged := applyMergePatchMap(target, patch)
 	return json.Marshal(merged)
@@ -1281,7 +1280,7 @@ var knownRepeatingFHIRFields = map[string]bool{
 func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 	var root map[string]any
 	if err := json.Unmarshal(patchJSON, &root); err != nil {
-		return nil, http.StatusBadRequest, fmt.Errorf("malformed FHIRPath Patch JSON: %v", err)
+		return nil, http.StatusBadRequest, fmt.Errorf("malformed FHIRPath Patch JSON: %w", err)
 	}
 	if rt, _ := root["resourceType"].(string); rt != "Parameters" {
 		return nil, http.StatusBadRequest, fmt.Errorf("FHIRPath Patch must be a Parameters resource, got %q", rt)
@@ -1299,7 +1298,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 
 	var doc any
 	if err := json.Unmarshal(docJSON, &doc); err != nil {
-		return nil, http.StatusInternalServerError, fmt.Errorf("unmarshal target document: %v", err)
+		return nil, http.StatusInternalServerError, fmt.Errorf("unmarshal target document: %w", err)
 	}
 	docMap, ok := doc.(map[string]any)
 	if !ok {
@@ -1349,7 +1348,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			tokens, err := parseFHIRPathTokens(path, rootResType)
 			if err != nil {
-				return nil, http.StatusBadRequest, fmt.Errorf("fhirpatch op[%d] (add): %v", i, err)
+				return nil, http.StatusBadRequest, fmt.Errorf("fhirpatch op[%d] (add): %w", i, err)
 			}
 			if propName == "" && len(tokens) > 0 {
 				propName = tokens[len(tokens)-1]
@@ -1370,7 +1369,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			containerRaw, err := jsonPointerGet(doc, tokens)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (add %s): %v", i, path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (add %s): %w", i, path, err)
 			}
 			container, ok := containerRaw.(map[string]any)
 			if !ok {
@@ -1407,11 +1406,11 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 				if index == 0 {
 					doc, err = jsonPointerAdd(doc, tokens, []any{val})
 					if err != nil {
-						return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (insert %s): %v", i, path, err)
+						return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (insert %s): %w", i, path, err)
 					}
 					continue
 				}
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (insert %s): %v", i, path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (insert %s): %w", i, path, err)
 			}
 			arr, ok := arrRaw.([]any)
 			if !ok {
@@ -1425,7 +1424,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			arr[index] = val
 			doc, err = jsonPointerReplace(doc, tokens, arr)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (insert %s): %v", i, path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (insert %s): %w", i, path, err)
 			}
 
 		case "delete":
@@ -1438,7 +1437,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			doc, _, err = jsonPointerRemove(doc, tokens)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (delete %s): %v", i, path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (delete %s): %w", i, path, err)
 			}
 			// If removing an array element left the parent slice empty, remove the empty slice key from its parent map
 			if len(tokens) >= 2 {
@@ -1462,7 +1461,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			curVal, err := jsonPointerGet(doc, tokens)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (replace %s): %v", i, path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (replace %s): %w", i, path, err)
 			}
 			if curSlice, isSlice := curVal.([]any); isSlice {
 				if _, valIsSlice := val.([]any); !valIsSlice && len(curSlice) == 1 {
@@ -1471,7 +1470,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			doc, err = jsonPointerReplace(doc, tokens, val)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (replace %s): %v", i, path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (replace %s): %w", i, path, err)
 			}
 
 		case "move":
@@ -1484,7 +1483,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 			}
 			arrRaw, err := jsonPointerGet(doc, tokens)
 			if err != nil {
-				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (move %s): %v", i, path, err)
+				return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (move %s): %w", i, path, err)
 			}
 			arr, ok := arrRaw.([]any)
 			if !ok {
@@ -1501,7 +1500,7 @@ func ApplyFHIRPatch(docJSON []byte, patchJSON []byte) ([]byte, int, error) {
 				arr[destination] = elem
 				doc, err = jsonPointerReplace(doc, tokens, arr)
 				if err != nil {
-					return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (move %s): %v", i, path, err)
+					return nil, http.StatusUnprocessableEntity, fmt.Errorf("fhirpatch op[%d] (move %s): %w", i, path, err)
 				}
 			}
 

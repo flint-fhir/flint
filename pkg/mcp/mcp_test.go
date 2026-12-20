@@ -264,3 +264,66 @@ func TestProperty_MCPJSONRPCFramingInvariants(t *testing.T) {
 		}
 	}, hegel.WithTestCases(100))
 }
+
+func TestMCPServer_BatchLimitOversizeBodyAndSSESanitization(t *testing.T) {
+	srv := mcp.NewServer("flint-sec", "0.10.0", &stubClinicalBackend{})
+
+	// 1. Batch exceeding MaxBatchSize is rejected with CodeInvalidRequest.
+	items := make([]map[string]any, mcp.MaxBatchSize+1)
+	for i := range items {
+		items[i] = map[string]any{"jsonrpc": "2.0", "id": i + 1, "method": "ping"}
+	}
+	batchRaw, err := json.Marshal(items)
+	require.NoError(t, err)
+	respBytes, isNotif, _, err := srv.HandlePayload(t.Context(), "demo", batchRaw)
+	require.NoError(t, err)
+	assert.False(t, isNotif)
+	var rpcResp mcp.RPCResponse
+	require.NoError(t, json.Unmarshal(respBytes, &rpcResp))
+	require.NotNil(t, rpcResp.Error)
+	assert.Equal(t, mcp.CodeInvalidRequest, rpcResp.Error.Code)
+	assert.Contains(t, rpcResp.Error.Message, "exceeds maximum")
+
+	// 2. Oversized POST body returns 413 Request Entity Too Large.
+	bigBody := bytes.NewReader(make([]byte, mcp.MaxStdioLineBytes+1))
+	bigReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/demo/$mcp", bigBody)
+	bigRec := httptest.NewRecorder()
+	srv.ServeHTTP(bigRec, bigReq, "demo")
+	assert.Equal(t, http.StatusRequestEntityTooLarge, bigRec.Code)
+
+	// 3. SSE endpoint event escapes CR/LF in tenant slug.
+	sseReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/demo/$mcp?once=true", nil)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseRec := httptest.NewRecorder()
+	srv.ServeHTTP(sseRec, sseReq, "demo\r\nevent: spoofed")
+	assert.Equal(t, http.StatusOK, sseRec.Code)
+	sseBody := sseRec.Body.String()
+	assert.Contains(t, sseBody, "%0D%0A")
+	assert.NotContains(t, sseBody, "\nevent: spoofed")
+
+	// 4. Session lifecycle: initialize -> reuse -> delete -> 404.
+	initReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/demo/$mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	initRec := httptest.NewRecorder()
+	srv.ServeHTTP(initRec, initReq, "demo")
+	require.Equal(t, http.StatusOK, initRec.Code)
+	sid := initRec.Header().Get("Mcp-Session-Id")
+	require.NotEmpty(t, sid)
+
+	pingReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/demo/$mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	pingReq.Header.Set("Mcp-Session-Id", sid)
+	pingRec := httptest.NewRecorder()
+	srv.ServeHTTP(pingRec, pingReq, "demo")
+	assert.Equal(t, http.StatusOK, pingRec.Code)
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/fhir/r4/demo/$mcp", nil)
+	delReq.Header.Set("Mcp-Session-Id", sid)
+	delRec := httptest.NewRecorder()
+	srv.ServeHTTP(delRec, delReq, "demo")
+	assert.Equal(t, http.StatusNoContent, delRec.Code)
+
+	afterDelReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/demo/$mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"ping"}`))
+	afterDelReq.Header.Set("Mcp-Session-Id", sid)
+	afterDelRec := httptest.NewRecorder()
+	srv.ServeHTTP(afterDelRec, afterDelReq, "demo")
+	assert.Equal(t, http.StatusNotFound, afterDelRec.Code)
+}

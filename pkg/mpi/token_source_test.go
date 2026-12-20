@@ -156,7 +156,7 @@ func TestZitadelTokenSource_MintCacheAndEarlyRefresh(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": makeUnsignedTestJWT(getNow().Add(120*time.Second)) + "-" + string(rune('0'+n)),
+			"access_token": makeUnsignedTestJWT(getNow().Add(120*time.Second)) + "-" + string('0'+n),
 			"expires_in":   120,
 			"token_type":   "Bearer",
 		})

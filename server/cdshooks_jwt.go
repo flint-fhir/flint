@@ -541,18 +541,18 @@ func (s *Server) fetchCDSJKU(ctx context.Context, jkuURL, kid string, now time.T
 	}
 
 	if cli == nil {
-		cli = &http.Client{
-			Timeout: 5 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 2 {
-					return errors.New("too many JKU redirects")
-				}
-				if !s.isCDSJKUAllowed(req.URL.String()) {
-					return fmt.Errorf("JKU redirect target %q is not allowlisted", req.URL.String())
-				}
-				return nil
-			},
+		safeCli, closeTransport := s.newSafeOutboundHTTPClient(5*time.Second, 0)
+		defer closeTransport()
+		safeCli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 2 {
+				return errors.New("too many JKU redirects")
+			}
+			if !s.isCDSJKUAllowed(req.URL.String()) {
+				return fmt.Errorf("JKU redirect target %q is not allowlisted", req.URL.String())
+			}
+			return ValidateSubscriptionEndpoint(req.URL.String(), s.disallowPrivateWebhooks.Load())
 		}
+		cli = safeCli
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jkuURL, nil)

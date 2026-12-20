@@ -105,14 +105,12 @@ func TestOfficialFHIRPathR4ComplianceSuite(t *testing.T) {
 	var totalExecuted, skippedCustom, skippedSemantic, verifiedHTTPEndpoint int
 
 	for _, grp := range suite.Groups {
-		grp := grp
 		if grp.Mode == "custom" {
 			skippedCustom += len(grp.Tests)
 			continue
 		}
 		t.Run(grp.Name, func(t *testing.T) {
 			for idx, tc := range grp.Tests {
-				tc := tc
 				tcName := tc.Name
 				if tcName == "" {
 					tcName = fmt.Sprintf("case_%02d", idx+1)

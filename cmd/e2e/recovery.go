@@ -116,9 +116,9 @@ func findMessageInTopic(ctx context.Context, brokers []string, topic, key string
 	if err != nil {
 		log.Fatalf("consumer: %v", err)
 	}
-	defer cl.Close()
 
 	p, off, err := findMessageFromPoll(ctx, topic, key, cl.PollFetches)
+	cl.Close()
 	if err != nil {
 		log.Fatalf("%v", err)
 	}

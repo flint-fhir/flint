@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -211,10 +212,10 @@ func TestHybridAutoSync_And_ObservationStatsPushdown(t *testing.T) {
 	hasObsProjection := false
 	hasObsStatsSQL := false
 	for _, s := range stmts {
-		if bytes.Contains([]byte(s), []byte("INSERT INTO fhir_observation")) {
+		if strings.Contains(s, "INSERT INTO fhir_observation") {
 			hasObsProjection = true
 		}
-		if bytes.Contains([]byte(s), []byte("FROM fhir_observation")) {
+		if strings.Contains(s, "FROM fhir_observation") {
 			hasObsStatsSQL = true
 		}
 	}

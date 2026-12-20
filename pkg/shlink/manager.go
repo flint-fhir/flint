@@ -16,6 +16,7 @@ import (
 const (
 	// DefaultMaxPasscodeFailures is the default retry budget before passcode lockout.
 	DefaultMaxPasscodeFailures = 5
+	maxInMemoryLinks           = 10000
 )
 
 var (
@@ -186,6 +187,24 @@ func (m *Manager) Now() time.Time {
 	return time.Now().UTC()
 }
 
+func (m *Manager) evictLinksLocked(now time.Time) {
+	var oldestID string
+	var oldestTime time.Time
+	for id, link := range m.links {
+		if link.Revoked || (!link.ExpiresAt.IsZero() && !now.Before(link.ExpiresAt)) {
+			delete(m.links, id)
+			continue
+		}
+		if oldestID == "" || link.CreatedAt.Before(oldestTime) {
+			oldestID = id
+			oldestTime = link.CreatedAt
+		}
+	}
+	if len(m.links) >= maxInMemoryLinks && oldestID != "" {
+		delete(m.links, oldestID)
+	}
+}
+
 func (m *Manager) nowLocked() time.Time {
 	if m.nowFn != nil {
 		return m.nowFn().UTC()
@@ -323,6 +342,9 @@ func (m *Manager) CreateLink(req CreateRequest) (*IssuedLink, error) {
 		}
 	} else {
 		m.mu.Lock()
+		if len(m.links) >= maxInMemoryLinks {
+			m.evictLinksLocked(now)
+		}
 		m.links[linkID] = rec
 		m.mu.Unlock()
 	}
