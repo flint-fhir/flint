@@ -5,7 +5,7 @@ All notable changes to **Flint** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.12.1] - 2026-12-21
 
 ### Added
 
@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `store.ErrNotFound` sentinel error across storage backends, decoupling `server/` from `database/sql`.
 - Wired `FLINT_DISALLOW_PRIVATE_WEBHOOKS` and `FLINT_SMART_REQUIRE_PKCE` across `flintd` and the Helm chart, and made `Server.disallowPrivateWebhooks` race-free (`atomic.Bool`) with a `DisallowPrivateWebhooks()` getter.
 - Wired `FLINT_MAX_WS_CONNS` (also exposed in Helm as `securityPolicy.maxWSConns`) and `FLINT_MLLP_MAX_CONNS` in `flintd`, and added `(*Server).NewMLLPServerWithConfig`, `(*Server).MaxWebSocketConns`, and `(*hl7v2.MLLPServer).MaxConns`.
+- Enabled SQLMesh linter, registered all external models, and added data audits and fact/dim unit tests in `analytics/` ([#251](https://github.com/flint-fhir/flint/pull/251)).
 
 ### Fixed
 
@@ -33,11 +34,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decoupled `automq.Producer` Schema Registry network locking (`registerMu`) from cached reads (`schemaMu`), URL-escaped subject names, and fixed zero-ID error formatting; enforced explicit `4 MiB` ConnectRPC response limits and CR/LF `AuthHeader` rejection in `pkg/mpi`; configured PostgreSQL connection pooling and Doris `st.Close()` cleanup in `cmd/flint-mcp`.
 - Unified PostgreSQL pool env parsing via `postgres.ParsePoolConfigFromEnv` across `cmd/flintd`, `cmd/worker`, and `cmd/flint-mcp`, and propagated `FLINT_TENANT_ISOLATION` and `FLINT_PG_*` settings into the Helm `worker` Deployment so API and worker pods stay aligned.
 - Mounted a writable `export-artifacts` `emptyDir` volume in the Helm Deployment when `store.exportArtifactDir` is configured under `readOnlyRootFilesystem: true`, added default `resources` and `activeDeadlineSeconds: 300` to the Helm `seedJob`, and hardened `cmd/seed` with `url.PathEscape(tenant)` and a `16 MiB` response size limit.
+- Hardened `fhirkit/stream` delimited Proto3 framing, fixed epoch temporal decoding, raised `fhirkit/` per-package coverage `>= 75%`, and enforced strict `fhirkit` dependency purity (`fhirkit/v0.1.1`, [#243](https://github.com/flint-fhir/flint/pull/243)).
+- Fixed 4 `exitAfterDefer` signal-cleanup bugs (`cmd/flintd`, `cmd/flint-mcp`, `cmd/loadtest`, `examples/embedded-sqlite`), 2 `appendAssign` slice-aliasing issues, and 16 `concat-loop` PostgreSQL `WHERE` builders ([#252](https://github.com/flint-fhir/flint/pull/252)).
 
 ### Changed
 
-- Split monolithic `server/plandef.go`, `server/server.go`, `server/sqlonfhir.go`, `server/terminology_tx.go`, `server/openapi.go` (extracted `server/openapi_catalog.go` and `server/docs_ui.go`), `server/ig_public_health_pacio.go` (split into `ig_public_health.go`, `ig_pacio.go`, `ig_davinci_carin_fast.go`, and `ig_oncology_research.go`), `server/ig_exchange_directory.go` (extracted `ig_member_match_adt.go`, `ig_plannet_sdoh_consent.go`, and `ig_carin_ecr_vrdr.go`), `server/ig_public_health_waves45_50.go` (extracted `ig_davinci_fast_waves46_50.go` and `ig_specialty_waves45_47.go`), `server/ig_clinical_cards_crd.go` (extracted `ig_claims_risk_schedule.go`, `ig_crd_adverse_careplan.go`, and `ig_immds_gfe_risk.go`), `server/ig_specialty_clinical.go` (extracted `ig_ihe_fast_formulary.go` and `ig_pacio_nhsn_activity.go`), `server/ig_davinci_claims.go` (extracted `ig_convert_list_charge.go` and `ig_eligibility_cdex_library.go`), `server/inferno_v070_ops.go` (extracted `inferno_uds_plus.go` and `inferno_pathology_ccrr.go`), `server/ig_cms0057_udap_waves51_54.go` (extracted `ig_waves51_52_ops.go`), `server/subscription.go` (extracted `subscription_match.go` and `subscription_delivery.go`), `store/doris/store.go`, `store/sqlite/store.go` (each extracted into `search.go`, `analytics_ops.go`, `auth_state.go`, and `load.go`), `store/doris/direct_sql.go` (extracted `direct_sql_search.go`, `direct_sql_analytics.go`, and `direct_sql_state.go`), and `store/postgres/search.go` (extracted `search_predicates.go`, `search_filter.go`, and `search_operations.go`) into focused domain files.
-- Expanded zero-exclusion `golangci-lint` enforcement to 18 linters (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errorlint`, `fatcontext`, `govet`, `ineffassign`, `makezero`, `mirror`, `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
+- Split monolithic `server/plandef.go` ([#246](https://github.com/flint-fhir/flint/pull/246)), `pkg/certify/certify.go` ([#247](https://github.com/flint-fhir/flint/pull/247)), `server/openapi.go` (extracted `openapi_catalog.go`, `docs_ui.go`, `openapi_schemas.go`, and 8 `openapi_paths_*.go` builders; [#248](https://github.com/flint-fhir/flint/pull/248)), `store/doris/core_mappers.go` (7 domain mapper files; [#249](https://github.com/flint-fhir/flint/pull/249)), `fhirkit/validation/validator.go` (5 modular profile and invariant files; [#250](https://github.com/flint-fhir/flint/pull/250)), `server/server.go`, `server/sqlonfhir.go`, `server/terminology_tx.go`, `server/ig_public_health_pacio.go`, `server/ig_exchange_directory.go`, `server/ig_public_health_waves45_50.go`, `server/ig_clinical_cards_crd.go`, `server/ig_specialty_clinical.go`, `server/ig_davinci_claims.go`, `server/inferno_v070_ops.go`, `server/ig_cms0057_udap_waves51_54.go`, `server/subscription.go`, `store/doris/store.go`, `store/sqlite/store.go`, `store/doris/direct_sql.go`, and `store/postgres/search.go` into focused domain files.
+- Expanded `golangci-lint` enforcement to **23/23** enabled linters across root and `fhirkit/` (`asciicheck`, `bidichk`, `bodyclose`, `copyloopvar`, `durationcheck`, `errcheck` ([#245](https://github.com/flint-fhir/flint/pull/245)), `errorlint`, `fatcontext`, `gocheckcompilerdirectives`, `gocritic` ([#252](https://github.com/flint-fhir/flint/pull/252)), `govet`, `ineffassign`, `makezero`, `mirror`, `noctx` ([#246](https://github.com/flint-fhir/flint/pull/246)), `perfsprint` ([#252](https://github.com/flint-fhir/flint/pull/252)), `reassign`, `rowserrcheck`, `sqlclosecheck`, `staticcheck`, `unconvert`, `unused`, `wastedassign`).
+- Synchronized runtime, container, OCI Helm chart (`deploy/helm/flint/Chart.yaml`), installer, analytics (`analytics/pyproject.toml` & `analytics/uv.lock`), Touchstone `TestScript`s, `CapabilityStatement.software.version`, documentation, and public website version reporting to `0.12.1` (and `fhirkit/v0.1.1`).
+
+## [0.12.0] - 2026-12-10
+
+### Added
+
+- Upgraded `ReassignPatientRecords` for lossless patient merge/unmerge and exposed S2S endpoints (`store/doris/`, `server/`, [#240](https://github.com/flint-fhir/flint/pull/240)).
+- Added `RefreshAnalyticsViews` RPC and FHIR `$refresh-analytics-views` operation (`store/doris/`, `server/`, [#241](https://github.com/flint-fhir/flint/pull/241)).
 
 ## [0.11.0] - 2026-12-10
 
