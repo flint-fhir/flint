@@ -13,11 +13,14 @@ linters:
     - errcheck
     - errorlint
     - fatcontext
+    - gocheckcompilerdirectives
+    - gocritic
     - govet
     - ineffassign
     - makezero
     - mirror
     - noctx
+    - perfsprint
     - reassign
     - rowserrcheck
     - sqlclosecheck
@@ -25,6 +28,17 @@ linters:
     - unconvert
     - unused
     - wastedassign
+  settings:
+    gocritic:
+      disabled-checks:
+        - ifElseChain
+    perfsprint:
+      err-error: false
+      errorf: false
+      sprintf1: true
+      strconcat: false
+      concat-loop: true
+      int-conversion: true
   exclusions:
     paths:
       - ^gen/

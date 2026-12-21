@@ -736,17 +736,11 @@ func extractSubscriptionHeartbeatPeriod(subMap map[string]any, fallback time.Dur
 				em, _ := item.(map[string]any)
 				u, _ := em["url"].(string)
 				if u == backportHeartbeatExtURL || strings.HasSuffix(u, "/backport-heartbeat-period") {
-					switch v := em["valueUnsignedInt"].(type) {
-					case float64:
-						if v > 0 {
-							return time.Duration(v * float64(time.Second))
-						}
+					if v, ok := em["valueUnsignedInt"].(float64); ok && v > 0 {
+						return time.Duration(v * float64(time.Second))
 					}
-					switch v := em["valueInteger"].(type) {
-					case float64:
-						if v > 0 {
-							return time.Duration(v * float64(time.Second))
-						}
+					if v, ok := em["valueInteger"].(float64); ok && v > 0 {
+						return time.Duration(v * float64(time.Second))
 					}
 				}
 			}
