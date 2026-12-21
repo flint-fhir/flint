@@ -33,7 +33,7 @@ func buildRecoveryMessage(id, family, given string) automq.Message {
 }
 
 func execCombinedOutput(name string, args ...string) ([]byte, error) {
-	return exec.Command(name, args...).CombinedOutput()
+	return exec.CommandContext(context.Background(), name, args...).CombinedOutput()
 }
 
 func runRecoveryWithDeps(ctx context.Context, deps e2eDeps) error {
