@@ -310,7 +310,7 @@ func (s *Server) handleCDSHooksAuthMiddleware(w http.ResponseWriter, r *http.Req
 	if isPublicEndpoint(r.Method, parts) {
 		validator := s.tokenValidator
 		if validator == nil {
-			validator = s.devAuth
+			validator = s.getDevAuth()
 		}
 		if s.isTokenRevoked(rawToken) {
 			s.recordCDSHooksAuthFailure(w, r, parts, sanitizeAuditIssuer(rawToken), "token has been revoked")

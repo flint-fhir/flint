@@ -68,6 +68,7 @@ type Server struct {
 	extractors                 map[string]store.IndexExtractorFunc
 	smartConfig                *SMARTConfig
 	tokenValidator             auth.TokenValidator
+	devAuthOnce                sync.Once
 	devAuth                    *auth.MockTokenValidator
 	oauthMu                    sync.Mutex
 	oauthCodes                 map[string]authCodeEntry
@@ -153,7 +154,6 @@ func New(st store.Store, logger *slog.Logger) *Server {
 	} else {
 		auditRec = audit.NewMemoryRecorder()
 	}
-	devAuth, _ := auth.NewMockTokenValidator("", "")
 	valEngine := validation.NewEngine(validation.DefaultOptions())
 	valEngine.SetFHIRPathEvaluator(evalFHIRPath)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
@@ -165,7 +165,6 @@ func New(st store.Store, logger *slog.Logger) *Server {
 		logger:           logger,
 		protoRegistry:    make(map[string]protoreflect.MessageDescriptor),
 		extractors:       store.DefaultIndexExtractors(),
-		devAuth:          devAuth,
 		oauthCodes:       make(map[string]authCodeEntry),
 		refreshTokens:    make(map[string]refreshTokenEntry),
 		revokedTokens:    make(map[string]time.Time),
@@ -189,7 +188,6 @@ func New(st store.Store, logger *slog.Logger) *Server {
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
 	}
-	srv.bootstrapClusterSigningKeys()
 	if st != nil {
 		srv.shlinks.SetBackendStore(&serverSHLinkStore{srv: srv})
 	}
@@ -444,8 +442,8 @@ func (s *Server) getTokenValidator() auth.TokenValidator {
 // EnableDevTokenEnforcement requires valid SMART on FHIR bearer tokens issued by Flint's
 // built-in OAuth2 server on all non-public FHIR endpoints (without requiring an external IdP).
 func (s *Server) EnableDevTokenEnforcement() {
-	if s.devAuth != nil {
-		s.SetTokenValidator(s.devAuth)
+	if da := s.getDevAuth(); da != nil {
+		s.SetTokenValidator(da)
 	}
 }
 

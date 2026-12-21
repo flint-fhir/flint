@@ -36,7 +36,7 @@ func (s *Server) ValidateBearerToken(ctx context.Context, rawToken string) (*aut
 	}
 	validator := s.tokenValidator
 	if validator == nil {
-		validator = s.devAuth
+		validator = s.getDevAuth()
 	}
 	if validator == nil {
 		return nil, errors.New("no token validator available")
@@ -46,7 +46,8 @@ func (s *Server) ValidateBearerToken(ctx context.Context, rawToken string) (*aut
 
 // IssueDevToken mints a signed RS256 SMART JWT using Flint's built-in development authority.
 func (s *Server) IssueDevToken(sub, scopes, tenantID, patientID string, ttl time.Duration) (string, error) {
-	if s.devAuth == nil {
+	da := s.getDevAuth()
+	if da == nil {
 		return "", errors.New("built-in dev token issuer unavailable")
 	}
 	if ttl <= 0 {
@@ -56,7 +57,7 @@ func (s *Server) IssueDevToken(sub, scopes, tenantID, patientID string, ttl time
 	if strings.TrimSpace(tenantID) != "" {
 		extra["tenant_id"] = strings.TrimSpace(tenantID)
 	}
-	return s.devAuth.IssueToken(sub, scopes, cleanID(patientID), ttl, extra)
+	return da.IssueToken(sub, scopes, cleanID(patientID), ttl, extra)
 }
 
 type serverMCPSessionStore struct {

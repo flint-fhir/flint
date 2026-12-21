@@ -908,3 +908,45 @@ func TestParseJWT_RejectsOversizedToken(t *testing.T) {
 	_, err = auth.ParseJWT(oversized)
 	require.ErrorIs(t, err, auth.ErrInvalidToken)
 }
+
+func TestNewMockTokenValidatorFromPEM(t *testing.T) {
+	rsaPEM, err := auth.GenerateRSAPrivateKeyPEM()
+	require.NoError(t, err)
+	ecPEM, err := auth.GenerateECP256PrivateKeyPEM()
+	require.NoError(t, err)
+
+	// Both PEMs supplied: two validators share identical JWKS and cross-verify tokens.
+	v1, err := auth.NewMockTokenValidatorFromPEM("https://iss.example", "aud", rsaPEM, ecPEM)
+	require.NoError(t, err)
+	v2, err := auth.NewMockTokenValidatorFromPEM("https://iss.example", "aud", rsaPEM, ecPEM)
+	require.NoError(t, err)
+	assert.Equal(t, v1.JWKS(), v2.JWKS())
+	assert.Equal(t, v1.ECKeyID(), v2.ECKeyID())
+
+	tok, err := v1.IssueToken("u1", "user/Patient.rs", "pat-1", time.Hour, nil)
+	require.NoError(t, err)
+	sc, err := v2.ValidateToken(t.Context(), tok)
+	require.NoError(t, err)
+	assert.Equal(t, "u1", sc.Subject)
+
+	// Only RSA supplied: EC slot is generated.
+	onlyRSA, err := auth.NewMockTokenValidatorFromPEM("https://iss.example", "aud", rsaPEM, nil)
+	require.NoError(t, err)
+	assert.NotEmpty(t, onlyRSA.ECKeyID())
+	_, err = onlyRSA.ValidateToken(t.Context(), tok)
+	require.NoError(t, err)
+
+	// Only EC supplied: RSA slot is generated, EC key matches.
+	onlyEC, err := auth.NewMockTokenValidatorFromPEM("https://iss.example", "aud", nil, ecPEM)
+	require.NoError(t, err)
+	assert.Equal(t, v1.ECKeyID(), onlyEC.ECKeyID())
+
+	// Neither supplied: fresh keys generated.
+	empty, err := auth.NewMockTokenValidatorFromPEM("https://iss.example", "aud", nil, nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, v1.ECKeyID(), empty.ECKeyID())
+
+	// Invalid PEM fails fast.
+	_, err = auth.NewMockTokenValidatorFromPEM("https://iss.example", "aud", []byte("not-pem"), nil)
+	require.Error(t, err)
+}

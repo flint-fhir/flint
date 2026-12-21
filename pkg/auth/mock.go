@@ -43,40 +43,91 @@ type MockTokenValidator struct {
 	audience string
 }
 
-// NewMockTokenValidator initializes a mock validator with an ephemeral RSA-2048 and ECDSA P-256 key pair.
-func NewMockTokenValidator(issuer, audience string) (*MockTokenValidator, error) {
+// GenerateRSAPrivateKeyPEM generates an RSA-2048 private key encoded as a PKCS#8 PEM block.
+func GenerateRSAPrivateKeyPEM() ([]byte, error) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, fmt.Errorf("generate mock rsa key: %w", err)
 	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, fmt.Errorf("marshal rsa pkcs8: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+}
+
+// GenerateECP256PrivateKeyPEM generates an ECDSA P-256 private key encoded as a PKCS#8 PEM block.
+func GenerateECP256PrivateKeyPEM() ([]byte, error) {
 	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate mock p256 key: %w", err)
 	}
+	der, err := x509.MarshalPKCS8PrivateKey(ecPriv)
+	if err != nil {
+		return nil, fmt.Errorf("marshal ecdsa pkcs8: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+}
+
+func (m *MockTokenValidator) setECKey(ecPriv *ecdsa.PrivateKey) error {
+	if ecPriv.Curve != elliptic.P256() {
+		return errors.New("ECDSA signing key must use P-256 curve")
+	}
 	uncompressed, err := ecPriv.PublicKey.Bytes()
 	if err != nil {
-		return nil, fmt.Errorf("encode mock p256 public key: %w", err)
+		return fmt.Errorf("encode ECDSA P-256 public key: %w", err)
 	}
 	ecX := base64.RawURLEncoding.EncodeToString(uncompressed[1:33])
 	ecY := base64.RawURLEncoding.EncodeToString(uncompressed[33:65])
 	// RFC 7638 JWK SHA-256 thumbprint over lexicographically ordered required EC members: crv, kty, x, y
 	thumbInput := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":%q,"y":%q}`, ecX, ecY)
 	thumbSum := sha256.Sum256([]byte(thumbInput))
-	ecKid := base64.RawURLEncoding.EncodeToString(thumbSum[:])
+	m.ecPrivateKey = ecPriv
+	m.ecPublicKey = &ecPriv.PublicKey
+	m.ecKeyID = base64.RawURLEncoding.EncodeToString(thumbSum[:])
+	m.ecX = ecX
+	m.ecY = ecY
+	return nil
+}
 
-	return &MockTokenValidator{
+// NewMockTokenValidator initializes a mock validator with an ephemeral RSA-2048 and ECDSA P-256 key pair.
+func NewMockTokenValidator(issuer, audience string) (*MockTokenValidator, error) {
+	return NewMockTokenValidatorFromPEM(issuer, audience, nil, nil)
+}
+
+// NewMockTokenValidatorFromPEM initializes a mock validator from optional PKCS#1/PKCS#8/SEC1
+// PEM-encoded RSA and ECDSA P-256 private keys, generating fresh ephemeral keys only for
+// whichever slot is empty.
+func NewMockTokenValidatorFromPEM(issuer, audience string, rsaPEM, ecPEM []byte) (*MockTokenValidator, error) {
+	m := &MockTokenValidator{
 		staticContexts: make(map[string]*authv1.SecurityContext),
-		privateKey:     priv,
-		publicKey:      &priv.PublicKey,
 		keyID:          "mock-key-1",
-		ecPrivateKey:   ecPriv,
-		ecPublicKey:    &ecPriv.PublicKey,
-		ecKeyID:        ecKid,
-		ecX:            ecX,
-		ecY:            ecY,
 		issuer:         issuer,
 		audience:       audience,
-	}, nil
+	}
+	if len(rsaPEM) > 0 || len(ecPEM) > 0 {
+		if err := m.LoadKeysPEM(rsaPEM, ecPEM); err != nil {
+			return nil, err
+		}
+	}
+	if m.privateKey == nil {
+		priv, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return nil, fmt.Errorf("generate mock rsa key: %w", err)
+		}
+		m.privateKey = priv
+		m.publicKey = &priv.PublicKey
+	}
+	if m.ecPrivateKey == nil {
+		ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, fmt.Errorf("generate mock p256 key: %w", err)
+		}
+		if err := m.setECKey(ecPriv); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
 }
 
 // RegisterStatic registers a static bearer token string that maps directly to a SecurityContext.
@@ -302,22 +353,9 @@ func (m *MockTokenValidator) LoadKeysPEM(rsaPEM []byte, ecPEM []byte) error {
 		} else {
 			return fmt.Errorf("parse ECDSA private key: %w", err)
 		}
-		if ecPriv.Curve != elliptic.P256() {
-			return errors.New("ECDSA signing key must use P-256 curve")
+		if err := m.setECKey(ecPriv); err != nil {
+			return err
 		}
-		uncompressed, err := ecPriv.PublicKey.Bytes()
-		if err != nil {
-			return fmt.Errorf("encode ECDSA P-256 public key: %w", err)
-		}
-		ecX := base64.RawURLEncoding.EncodeToString(uncompressed[1:33])
-		ecY := base64.RawURLEncoding.EncodeToString(uncompressed[33:65])
-		thumbInput := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":%q,"y":%q}`, ecX, ecY)
-		thumbSum := sha256.Sum256([]byte(thumbInput))
-		m.ecPrivateKey = ecPriv
-		m.ecPublicKey = &ecPriv.PublicKey
-		m.ecKeyID = base64.RawURLEncoding.EncodeToString(thumbSum[:])
-		m.ecX = ecX
-		m.ecY = ecY
 	}
 	return nil
 }
