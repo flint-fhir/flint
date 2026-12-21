@@ -33,6 +33,11 @@ type DSNOptions struct {
 	ReadTimeout     time.Duration
 	WriteTimeout    time.Duration
 	TLSConfig       string
+	// EnableUniqueKeyPartialUpdate sets the Doris session variable
+	// `enable_unique_key_partial_update=true` on every connection. Required for
+	// Merge-on-Write tables that receive partial-column INSERTs (such as the typed
+	// US Core projection tables), otherwise omitted columns are reset on update.
+	EnableUniqueKeyPartialUpdate bool
 }
 
 // NormalizeDSN parses and normalizes an Apache Doris MySQL DSN, enforcing single-RTT
@@ -97,6 +102,10 @@ func NormalizeDSN(rawDSN string, opts DSNOptions) (string, error) {
 
 	if cfg.Params == nil {
 		cfg.Params = make(map[string]string)
+	}
+	if opts.EnableUniqueKeyPartialUpdate {
+		// Force true even when the raw DSN explicitly set the session variable to false.
+		cfg.Params["enable_unique_key_partial_update"] = "true"
 	}
 	if opts.GroupCommit != "" {
 		gc, err := ParseGroupCommitMode(string(opts.GroupCommit))

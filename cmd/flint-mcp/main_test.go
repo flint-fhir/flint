@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/go-sql-driver/mysql"
+
 	"github.com/flint-fhir/flint/pkg/auth"
 )
 
@@ -290,6 +292,7 @@ func TestFlintMCP_StoreBackendsAndOIDCTokenAuth(t *testing.T) {
 
 	// 2. Doris backend (in-memory, stub DSN ok, database isolation, open error, migration error, invalid flags)
 	var dorisOut bytes.Buffer
+	var capturedDorisDSN string
 	err = run(
 		context.Background(),
 		[]string{"--store=doris", "--tenant=demo"},
@@ -311,10 +314,17 @@ func TestFlintMCP_StoreBackendsAndOIDCTokenAuth(t *testing.T) {
 		&dorisOut,
 		&errOut,
 		logger,
-		func(_, dsn string) (*sql.DB, error) { return sql.Open("flint_mcp_stub_ok", dsn) },
+		func(_, dsn string) (*sql.DB, error) {
+			capturedDorisDSN = dsn
+			return sql.Open("flint_mcp_stub_ok", dsn)
+		},
 	)
 	require.NoError(t, err)
 	assert.Contains(t, dorisOut.String(), `"result":{}`)
+	assert.Contains(t, capturedDorisDSN, "enable_unique_key_partial_update=true")
+	parsedDorisDSN, parseErr := mysql.ParseDSN(capturedDorisDSN)
+	require.NoError(t, parseErr)
+	assert.Equal(t, "true", parsedDorisDSN.Params["enable_unique_key_partial_update"])
 
 	err = run(
 		context.Background(),

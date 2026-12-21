@@ -208,9 +208,10 @@ func initStoreBackend(
 		)
 		if dsn := strings.TrimSpace(getenv("FLINT_DORIS_DSN")); dsn != "" {
 			normalizedDSN, err := doris.NormalizeDSN(dsn, doris.DSNOptions{
-				DefaultDatabase: dbName,
-				GroupCommit:     groupCommit,
-				RequireNonRoot:  requireNonRoot,
+				DefaultDatabase:              dbName,
+				GroupCommit:                  groupCommit,
+				RequireNonRoot:               requireNonRoot,
+				EnableUniqueKeyPartialUpdate: true,
 			})
 			if err != nil {
 				return nil, nil, err
