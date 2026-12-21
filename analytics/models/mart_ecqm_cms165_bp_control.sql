@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.mart_ecqm_cms165_bp_control,
   kind FULL,
   grain (tenant_id, patient_id),
+  audits (
+    not_null(columns := (tenant_id, patient_id)),
+    unique_combination_of_columns(columns := (tenant_id, patient_id))
+  ),
   description 'CMS165v13 eCQM Gold Mart — Controlling High Blood Pressure (<140/90 mmHg) matching Measure/$evaluate-measure'
 );
 

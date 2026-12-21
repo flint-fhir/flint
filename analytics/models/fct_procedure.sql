@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.fct_procedure,
   kind FULL,
   grain (tenant_id, procedure_id),
+  audits (
+    not_null(columns := (tenant_id, procedure_id)),
+    unique_combination_of_columns(columns := (tenant_id, procedure_id))
+  ),
   description 'Kimball Procedure fact table'
 );
 

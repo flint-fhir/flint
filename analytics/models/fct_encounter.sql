@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.fct_encounter,
   kind FULL,
   grain (tenant_id, encounter_id),
+  audits (
+    not_null(columns := (tenant_id, encounter_id)),
+    unique_combination_of_columns(columns := (tenant_id, encounter_id))
+  ),
   description 'Kimball Encounter fact table with length-of-stay metrics'
 );
 

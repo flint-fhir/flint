@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.fct_service_request,
   kind FULL,
   grain (tenant_id, service_request_id),
+  audits (
+    not_null(columns := (tenant_id, service_request_id)),
+    unique_combination_of_columns(columns := (tenant_id, service_request_id))
+  ),
   description 'Kimball ServiceRequest fact table'
 );
 

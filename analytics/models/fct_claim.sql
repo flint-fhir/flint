@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.fct_claim,
   kind FULL,
   grain (tenant_id, claim_id),
+  audits (
+    not_null(columns := (tenant_id, claim_id)),
+    unique_combination_of_columns(columns := (tenant_id, claim_id))
+  ),
   description 'Kimball Claim & Prior Authorization adjudication fact table joining Claim and ClaimResponse'
 );
 

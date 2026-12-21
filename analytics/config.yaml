@@ -9,3 +9,8 @@ default_gateway: local
 model_defaults:
   dialect: duckdb
   start: 2026-01-01
+
+linter:
+  enabled: true
+  rules:
+    - all

@@ -2,6 +2,10 @@ MODEL (
   name flint_stg.stg_claim_response,
   kind FULL,
   grain (tenant_id, claim_response_id),
+  audits (
+    not_null(columns := (tenant_id, claim_response_id)),
+    unique_combination_of_columns(columns := (tenant_id, claim_response_id))
+  ),
   description 'Deduplicated current-state ClaimResponse staging model over Iceberg Table Topic CDC events'
 );
 

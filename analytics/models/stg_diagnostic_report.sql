@@ -2,6 +2,10 @@ MODEL (
   name flint_stg.stg_diagnostic_report,
   kind FULL,
   grain (tenant_id, diagnostic_report_id),
+  audits (
+    not_null(columns := (tenant_id, diagnostic_report_id)),
+    unique_combination_of_columns(columns := (tenant_id, diagnostic_report_id))
+  ),
   description 'Deduplicated current-state DiagnosticReport staging model over Iceberg Table Topic CDC events'
 );
 

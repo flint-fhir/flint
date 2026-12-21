@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.fct_condition,
   kind FULL,
   grain (tenant_id, condition_id),
+  audits (
+    not_null(columns := (tenant_id, condition_id)),
+    unique_combination_of_columns(columns := (tenant_id, condition_id))
+  ),
   description 'Kimball Condition / Diagnosis fact table'
 );
 

@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.mart_patient_360,
   kind FULL,
   grain (tenant_id, patient_id),
+  audits (
+    not_null(columns := (tenant_id, patient_id)),
+    unique_combination_of_columns(columns := (tenant_id, patient_id))
+  ),
   description 'Longitudinal Patient 360 analytical mart combining demographics, encounters, active conditions, observations, medications, immunizations, allergies, procedures, care plans, and coverage'
 );
 
