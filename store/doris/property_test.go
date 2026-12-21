@@ -2,8 +2,6 @@ package doris_test
 
 import (
 	"fmt"
-	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +9,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"hegel.dev/go/hegel"
 
+	"github.com/flint-fhir/flint/store"
 	"github.com/flint-fhir/flint/store/doris"
 )
 
@@ -222,28 +221,9 @@ func TestProperty_NormalizeDSN_RejectsInvalidOptionsWithPartialUpdate(t *testing
 	}, hegel.WithTestCases(40))
 }
 
-var insertSQLPattern = regexp.MustCompile(`(?s)^INSERT INTO (\S+) \(([^)]*)\) VALUES \((.*)\)$`)
-
 type propertyFataler interface {
 	Helper()
 	Fatalf(format string, args ...any)
-}
-
-func parseInsertSQL(ht propertyFataler, stmt string) (table string, columns []string, valuesPart string) {
-	ht.Helper()
-	match := insertSQLPattern.FindStringSubmatch(stmt)
-	if match == nil {
-		ht.Fatalf("statement does not match INSERT shape: %q", stmt)
-	}
-	table = match[1]
-	for _, rawCol := range strings.Split(match[2], ",") {
-		col := strings.TrimSpace(rawCol)
-		if col == "" {
-			ht.Fatalf("empty column in INSERT statement %q", stmt)
-		}
-		columns = append(columns, col)
-	}
-	return table, columns, match[3]
 }
 
 func parseDDLColumns(ht propertyFataler, ddl string) []string {
@@ -268,39 +248,78 @@ func parseDDLColumns(ht propertyFataler, ddl string) []string {
 		if len(fields) == 0 {
 			continue
 		}
-		cols = append(cols, fields[0])
+		cols = append(cols, strings.Trim(fields[0], "`"))
 	}
 	return cols
 }
 
-var coreTokenColumns = map[string]bool{
-	"string_tokens":    true,
-	"code_tokens":      true,
-	"reference_tokens": true,
-	"uri_tokens":       true,
-}
-
-// TestProperty_CoreResourceProjectionOmitsColumns verifies that every typed US Core table
-// projection INSERT uses a valid 14-column subset with aligned arguments and leaves the
-// token arrays (and any other non-inserted columns) omitted, proving session-level
-// enable_unique_key_partial_update is required to avoid clobbering existing MoW rows.
-func TestProperty_CoreResourceProjectionOmitsColumns(t *testing.T) {
-	shapes := make(map[string]map[string]bool, len(doris.USCoreResourceTypes))
-	for _, resType := range doris.USCoreResourceTypes {
-		ddl, ok := doris.CoreResourceTableDDLWithOptions(resType, doris.SchemaOptions{ReplicationNum: 1})
+func loadCoreTableDDLShapes(t *testing.T) ([]*doris.CoreTableSpec, map[string]map[string]bool) {
+	t.Helper()
+	specs := doris.AllCoreTableSpecs()
+	if len(specs) != 29 {
+		t.Fatalf("expected 29 core table specs, got %d", len(specs))
+	}
+	shapes := make(map[string]map[string]bool, len(specs))
+	for _, spec := range specs {
+		ddl, ok := doris.CoreResourceTableDDLWithOptions(spec.ResType, doris.SchemaOptions{ReplicationNum: 1})
 		if !ok {
-			t.Fatalf("missing DDL for US Core resource type %q", resType)
+			t.Fatalf("missing DDL for core resource type %q", spec.ResType)
 		}
 		ddlCols := parseDDLColumns(t, ddl)
 		if len(ddlCols) == 0 {
-			t.Fatalf("failed to parse DDL columns for %q", resType)
+			t.Fatalf("failed to parse DDL columns for %q", spec.ResType)
 		}
 		colSet := make(map[string]bool, len(ddlCols))
 		for _, c := range ddlCols {
 			colSet[c] = true
 		}
-		shapes[resType] = colSet
+		shapes[spec.ResType] = colSet
 	}
+	return specs, shapes
+}
+
+func assertCoreRowMatchesDDL(ht propertyFataler, spec *doris.CoreTableSpec, ddlColumns map[string]bool, enc *doris.EncodedResource) {
+	ht.Helper()
+	if !enc.IsCore {
+		ht.Fatalf("%s: expected enc.IsCore=true", spec.ResType)
+	}
+	if enc.TableName != spec.TableName {
+		ht.Fatalf("%s: enc.TableName = %q, want %q", spec.ResType, enc.TableName, spec.TableName)
+	}
+	if enc.CoreRow == nil {
+		ht.Fatalf("%s: expected non-nil CoreRow", spec.ResType)
+	}
+	if got := enc.CoreRow.TableName(); got != spec.TableName {
+		ht.Fatalf("%s: CoreRow.TableName() = %q, want %q", spec.ResType, got, spec.TableName)
+	}
+	cols := enc.CoreRow.Columns()
+	vals := enc.CoreRow.Values()
+	if len(cols) == 0 {
+		ht.Fatalf("%s: expected non-empty CoreRow columns", spec.ResType)
+	}
+	if len(cols) != len(vals) {
+		ht.Fatalf("%s: CoreRow column/value mismatch: %d cols vs %d vals", spec.ResType, len(cols), len(vals))
+	}
+	seen := make(map[string]bool, len(cols))
+	for _, c := range cols {
+		if seen[c] {
+			ht.Fatalf("%s: duplicate CoreRow column %q", spec.ResType, c)
+		}
+		seen[c] = true
+		if !ddlColumns[c] {
+			ht.Fatalf("%s: CoreRow column %q not present in DDL columns", spec.ResType, c)
+		}
+	}
+	if len(cols) != len(ddlColumns) {
+		ht.Fatalf("%s: CoreRow column count = %d, want exact DDL count %d", spec.ResType, len(cols), len(ddlColumns))
+	}
+}
+
+// TestProperty_CoreResourceEncodingMatchesDDL verifies that EncodeResourceToDoris emits
+// full-column CoreRow writes aligned 1-for-1 with the generated table DDL across all 29
+// strongly-typed Apache Doris core tables.
+func TestProperty_CoreResourceEncodingMatchesDDL(t *testing.T) {
+	specs, shapes := loadCoreTableDDLShapes(t)
 
 	hegel.Test(t, func(ht *hegel.T) {
 		tenantID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9_-]{1,20}`, true))
@@ -312,112 +331,38 @@ func TestProperty_CoreResourceProjectionOmitsColumns(t *testing.T) {
 			int64(hegel.Draw(ht, hegel.Integers(0, 999999999))),
 		).UTC()
 		patientID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,16}`, true))
-		encounterID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,16}`, true))
-		codeSys := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,20}`, true))
-		code := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,16}`, true))
-		unitSys := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,16}`, true))
-		unitCode := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,12}`, true))
+		originID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,16}`, true))
+		pubGen := int64(hegel.Draw(ht, hegel.Integers(1, 2000000000)))
 
-		var dateLow, dateHigh *time.Time
-		if hegel.Draw(ht, hegel.Booleans()) {
-			v := time.Unix(int64(hegel.Draw(ht, hegel.Integers(0, 2000000000))), 0).UTC()
-			dateLow = &v
+		for _, spec := range specs {
+			enc, err := doris.EncodeResourceToDoris(
+				store.ResourceInput{
+					TenantID:             tenantID,
+					ResType:              spec.ResType,
+					ResID:                resID,
+					OriginSourceRecordID: originID,
+				},
+				resVersion,
+				lastUpdated,
+				isDeleted,
+				"",
+				patientID,
+				originID,
+				pubGen,
+			)
+			if err != nil {
+				ht.Fatalf("%s: EncodeResourceToDoris failed: %v", spec.ResType, err)
+			}
+			assertCoreRowMatchesDDL(ht, spec, shapes[spec.ResType], enc)
 		}
-		if hegel.Draw(ht, hegel.Booleans()) {
-			v := time.Unix(int64(hegel.Draw(ht, hegel.Integers(0, 2000000000))), 0).UTC()
-			dateHigh = &v
-		}
-		var quantity *float64
-		if hegel.Draw(ht, hegel.Booleans()) {
-			v := hegel.Draw(ht, hegel.SampledFrom([]float64{0, 1.5, -2.25, 98.6}))
-			quantity = &v
-		}
-
-		for _, resType := range doris.USCoreResourceTypes {
-			ddlColumns := shapes[resType]
-			row := doris.DorisResourceRow{
-				TenantID:        tenantID,
-				ResType:         resType,
-				ResID:           resID,
-				ResVersion:      resVersion,
-				IsDeleted:       isDeleted,
-				LastUpdated:     lastUpdated,
-				PatientID:       patientID,
-				EncounterID:     encounterID,
-				PrimaryCodeSys:  codeSys,
-				PrimaryCode:     code,
-				PrimaryDateLow:  dateLow,
-				PrimaryDateHigh: dateHigh,
-				PrimaryQuantity: quantity,
-				PrimaryUnitSys:  unitSys,
-				PrimaryUnitCode: unitCode,
-			}
-
-			stmt, args, ok := doris.ProjectCoreResourceUpsertSQL(row)
-			if !ok {
-				ht.Fatalf("ProjectCoreResourceUpsertSQL returned ok=false for %q", resType)
-			}
-			wantTable, _ := doris.CoreResourceTableName(resType)
-			table, cols, valuesPart := parseInsertSQL(ht, stmt)
-			if table != wantTable {
-				ht.Fatalf("table = %q, want %q", table, wantTable)
-			}
-			if len(cols) != 14 {
-				ht.Fatalf("%s: expected 14 insert columns, got %d (%v)", resType, len(cols), cols)
-			}
-			seen := make(map[string]bool, len(cols))
-			for _, c := range cols {
-				if seen[c] {
-					ht.Fatalf("%s: duplicate insert column %q", resType, c)
-				}
-				seen[c] = true
-				if !ddlColumns[c] {
-					ht.Fatalf("%s: insert column %q not present in DDL columns %v", resType, c, ddlColumns)
-				}
-			}
-			if placeholders := strings.Count(valuesPart, "?"); placeholders != 14 {
-				ht.Fatalf("%s: placeholder count = %d, want 14 (%q)", resType, placeholders, stmt)
-			}
-			if len(args) != 14 {
-				ht.Fatalf("%s: args len = %d, want 14", resType, len(args))
-			}
-			wantArgs := []any{
-				tenantID, resID, resVersion, isDeleted, lastUpdated,
-				patientID, encounterID, codeSys, code,
-				dateLow, dateHigh, quantity, unitSys, unitCode,
-			}
-			if !reflect.DeepEqual(args, wantArgs) {
-				ht.Fatalf("%s: args mismatch:\n got  %#v\n want %#v", resType, args, wantArgs)
-			}
-
-			var omitted []string
-			for ddlCol := range ddlColumns {
-				if !seen[ddlCol] {
-					omitted = append(omitted, ddlCol)
-				}
-			}
-			if len(omitted) == 0 {
-				ht.Fatalf("%s: expected omitted columns, got none", resType)
-			}
-			for tokenCol := range coreTokenColumns {
-				if seen[tokenCol] {
-					ht.Fatalf("%s: token column %q must be omitted by projection INSERT", resType, tokenCol)
-				}
-				if !ddlColumns[tokenCol] {
-					ht.Fatalf("%s: token column %q missing from DDL", resType, tokenCol)
-				}
-			}
-			if len(omitted) != len(coreTokenColumns) {
-				ht.Fatalf("%s: omitted columns = %v, expected exactly the 4 token columns", resType, omitted)
-			}
-		}
-	})
+	}, hegel.WithTestCases(25))
 }
 
-// TestProperty_CoreResourceDeleteTombstoneOmitsColumns verifies the Merge-on-Write tombstone
-// INSERT only supplies keys+is_deleted+last_updated and therefore also relies on session-level
-// partial update to preserve sibling columns.
-func TestProperty_CoreResourceDeleteTombstoneOmitsColumns(t *testing.T) {
+// TestProperty_CoreResourceDeleteTombstoneMatchesDDL verifies that deleted tombstones
+// encoded across all 29 strongly-typed core tables carry full DDL-aligned CoreRow columns.
+func TestProperty_CoreResourceDeleteTombstoneMatchesDDL(t *testing.T) {
+	specs, shapes := loadCoreTableDDLShapes(t)
+
 	hegel.Test(t, func(ht *hegel.T) {
 		tenantID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9_-]{1,20}`, true))
 		resID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9._-]{1,20}`, true))
@@ -426,57 +371,36 @@ func TestProperty_CoreResourceDeleteTombstoneOmitsColumns(t *testing.T) {
 			int64(hegel.Draw(ht, hegel.Integers(0, 2000000000))),
 			int64(hegel.Draw(ht, hegel.Integers(0, 999999999))),
 		).UTC()
+		patientID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,16}`, true))
+		originID := hegel.Draw(ht, hegel.FromRegex(`[a-zA-Z0-9/._:-]{0,16}`, true))
+		pubGen := int64(hegel.Draw(ht, hegel.Integers(1, 2000000000)))
 
-		for _, resType := range doris.USCoreResourceTypes {
-			stmt, args, ok := doris.ProjectCoreResourceDeleteSQL(tenantID, resType, resID, version, now)
-			if !ok {
-				ht.Fatalf("ProjectCoreResourceDeleteSQL returned ok=false for %q", resType)
+		for _, spec := range specs {
+			enc, err := doris.EncodeResourceToDoris(
+				store.ResourceInput{
+					TenantID:             tenantID,
+					ResType:              spec.ResType,
+					ResID:                resID,
+					OriginSourceRecordID: originID,
+				},
+				version,
+				now,
+				true,
+				"DELETED",
+				patientID,
+				originID,
+				pubGen,
+			)
+			if err != nil {
+				ht.Fatalf("%s: EncodeResourceToDoris delete tombstone failed: %v", spec.ResType, err)
 			}
-			wantTable, _ := doris.CoreResourceTableName(resType)
-			table, cols, valuesPart := parseInsertSQL(ht, stmt)
-			if table != wantTable {
-				ht.Fatalf("delete table = %q, want %q", table, wantTable)
+			if !enc.IsDeleted {
+				ht.Fatalf("%s: expected enc.IsDeleted=true", spec.ResType)
 			}
-			ddl, ddlOK := doris.CoreResourceTableDDLWithOptions(resType, doris.SchemaOptions{ReplicationNum: 1})
-			if !ddlOK {
-				ht.Fatalf("missing DDL for %q", resType)
+			if enc.RecordStatus != "DELETED" {
+				ht.Fatalf("%s: enc.RecordStatus = %q, want DELETED", spec.ResType, enc.RecordStatus)
 			}
-			ddlCols := parseDDLColumns(ht, ddl)
-			ddlSet := make(map[string]bool, len(ddlCols))
-			for _, c := range ddlCols {
-				ddlSet[c] = true
-			}
-			if len(cols) != 5 {
-				ht.Fatalf("%s: delete insert columns = %v, want 5", resType, cols)
-			}
-			seen := make(map[string]bool, len(cols))
-			for _, c := range cols {
-				if seen[c] {
-					ht.Fatalf("%s: duplicate delete insert column %q", resType, c)
-				}
-				seen[c] = true
-				if !ddlSet[c] {
-					ht.Fatalf("%s: delete column %q not in DDL columns", resType, c)
-				}
-			}
-			if placeholders := strings.Count(valuesPart, "?"); placeholders != 4 {
-				ht.Fatalf("%s: delete placeholder count = %d, want 4 (%q)", resType, placeholders, stmt)
-			}
-			if len(args) != 4 {
-				ht.Fatalf("%s: delete args len = %d, want 4", resType, len(args))
-			}
-			wantArgs := []any{tenantID, resID, version, now}
-			if !reflect.DeepEqual(args, wantArgs) {
-				ht.Fatalf("%s: delete args mismatch: got %#v want %#v", resType, args, wantArgs)
-			}
-			if len(seen) >= len(ddlSet) {
-				ht.Fatalf("%s: delete tombstone must omit columns to exercise partial update", resType)
-			}
-			for tokenCol := range coreTokenColumns {
-				if seen[tokenCol] {
-					ht.Fatalf("%s: delete tombstone unexpectedly includes token column %q", resType, tokenCol)
-				}
-			}
+			assertCoreRowMatchesDDL(ht, spec, shapes[spec.ResType], enc)
 		}
-	})
+	}, hegel.WithTestCases(25))
 }
