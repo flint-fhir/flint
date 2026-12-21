@@ -712,19 +712,20 @@ func (s *Store) ListHistoryWithParams(ctx context.Context, params HistoryParams)
 		offset = 0
 	}
 
-	where := "WHERE h.tenant_id = $1"
+	var whereBuf strings.Builder
+	whereBuf.WriteString("WHERE h.tenant_id = $1")
 	args := []any{params.TenantID}
 	if params.ResType != "" {
 		args = append(args, params.ResType)
-		where += fmt.Sprintf(" AND h.res_type = $%d", len(args))
+		fmt.Fprintf(&whereBuf, " AND h.res_type = $%d", len(args))
 	}
 	if params.ResID != "" {
 		args = append(args, params.ResID)
-		where += fmt.Sprintf(" AND h.res_id = $%d", len(args))
+		fmt.Fprintf(&whereBuf, " AND h.res_id = $%d", len(args))
 	}
 	if params.Since != nil && !params.Since.IsZero() {
 		args = append(args, *params.Since)
-		where += fmt.Sprintf(" AND h.last_updated >= $%d", len(args))
+		fmt.Fprintf(&whereBuf, " AND h.last_updated >= $%d", len(args))
 	}
 	for _, atOp := range params.At {
 		if atOp.Prefix == "" || atOp.Prefix == "eq" {
@@ -734,21 +735,22 @@ func (s *Store) ListHistoryWithParams(ctx context.Context, params HistoryParams)
 				lowIdx := len(args) + 1
 				highIdx := len(args) + 2
 				args = append(args, low, high)
-				where += fmt.Sprintf(
+				fmt.Fprintf(&whereBuf,
 					" AND h.last_updated < $%d AND NOT EXISTS (SELECT 1 FROM fhir_resource_history h2 WHERE h2.tenant_id = h.tenant_id AND h2.res_type = h.res_type AND h2.res_id = h.res_id AND h2.res_version > h.res_version AND h2.last_updated <= $%d)",
 					highIdx, lowIdx,
 				)
 			} else {
 				tIdx := len(args) + 1
 				args = append(args, low)
-				where += fmt.Sprintf(
+				fmt.Fprintf(&whereBuf,
 					" AND h.last_updated <= $%d AND NOT EXISTS (SELECT 1 FROM fhir_resource_history h2 WHERE h2.tenant_id = h.tenant_id AND h2.res_type = h.res_type AND h2.res_id = h.res_id AND h2.res_version > h.res_version AND h2.last_updated <= $%d)",
 					tIdx, tIdx,
 				)
 			}
 		} else {
 			cond, atArgs := buildTimestampColumnCondition("h.last_updated", atOp, len(args))
-			where += " AND " + cond
+			whereBuf.WriteString(" AND ")
+			whereBuf.WriteString(cond)
 			args = append(args, atArgs...)
 		}
 	}
@@ -769,11 +771,12 @@ func (s *Store) ListHistoryWithParams(ctx context.Context, params HistoryParams)
 		}
 		listIdx := len(args) + 1
 		args = append(args, pq.Array(listIDs))
-		where += fmt.Sprintf(
+		fmt.Fprintf(&whereBuf,
 			" AND EXISTS (SELECT 1 FROM spidx_reference lrf JOIN fhir_resource lr ON lr.tenant_id = lrf.tenant_id AND lr.res_type = lrf.res_type AND lr.res_id = lrf.res_id AND lr.is_deleted = FALSE WHERE lrf.tenant_id = h.tenant_id AND lrf.res_type IN ('List', 'Group') AND lrf.res_id = ANY($%d) AND lrf.sp_name IN ('item', 'member', 'entity') AND lrf.target_id = h.res_id AND (lrf.target_type = h.res_type OR lrf.target_type = ''))",
 			listIdx,
 		)
 	}
+	where := whereBuf.String()
 
 	var total int
 	var records []ResourceRecord

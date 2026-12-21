@@ -235,7 +235,9 @@ func (s *Server) handleAppointmentFind(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	entries := append(proposedEntries, includeEntries...)
+	entries := make([]any, 0, len(proposedEntries)+len(includeEntries))
+	entries = append(entries, proposedEntries...)
+	entries = append(entries, includeEntries...)
 	s.writeOperationResponse(w, r, http.StatusOK, "Bundle", map[string]any{
 		"resourceType": "Bundle",
 		"id":           fmt.Sprintf("appointment-find-%d", time.Now().UTC().UnixNano()),

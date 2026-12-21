@@ -496,11 +496,9 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 								}
 							}
 						}
-					} else {
+					} else if !s.enforceSearchScopeAndCompartment(w, r, secCtx, resType) {
 						// Search: GET /{tenant}/{resourceType}
-						if !s.enforceSearchScopeAndCompartment(w, r, secCtx, resType) {
-							return
-						}
+						return
 					}
 
 				case http.MethodPost:

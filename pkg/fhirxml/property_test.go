@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,7 +230,7 @@ func TestProperty_FHIRXMLProto3FourWayIsomorphism(t *testing.T) {
 		case "bool":
 			patMap["multipleBirthBoolean"] = false
 		case "integer":
-			patMap["multipleBirthInteger"] = json.Number(fmt.Sprintf("%d", hegel.Draw(ht, hegel.Integers(1, 4))))
+			patMap["multipleBirthInteger"] = json.Number(strconv.Itoa(hegel.Draw(ht, hegel.Integers(1, 4))))
 		}
 
 		assertFourWayIsomorphism(ht, "Patient", patMD, patMap)

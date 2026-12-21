@@ -1031,7 +1031,7 @@ func (s *Server) dispatchSubscriptionsWithAction(ctx context.Context, tenant, re
 				"resourceType": resType,
 				"id":           resID,
 				"meta": map[string]any{
-					"versionId":   fmt.Sprintf("%d", resVersion),
+					"versionId":   strconv.Itoa(resVersion),
 					"lastUpdated": ev.Timestamp.UTC().Format(time.RFC3339),
 				},
 			})

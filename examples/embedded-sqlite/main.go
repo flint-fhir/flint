@@ -193,11 +193,11 @@ func run(
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	err := run(ctx, os.Args[1:], os.Stdout, func(ctx context.Context, addr string, handler http.Handler) error {
 		return serveHTTP(ctx, addr, handler, nil)
 	})
+	stop()
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "embedded-sqlite error: %v\n", err)
 		os.Exit(1)

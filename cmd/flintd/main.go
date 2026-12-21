@@ -113,7 +113,6 @@ type cliOptions struct {
 func main() {
 	logger := slog.New(telemetry.WrapSlogHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	err := runWithContext(
 		ctx,
 		os.Args[1:],
@@ -123,6 +122,7 @@ func main() {
 		sql.Open,
 		http.ListenAndServe,
 	)
+	stop()
 	if err != nil {
 		logger.Error("flintd failed", "error", err)
 		os.Exit(1)

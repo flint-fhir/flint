@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
-	"strings"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -412,7 +412,7 @@ func TestConcurrency_TransactionDeadlockFreeCrossOrder(t *testing.T) {
 					t.Fatalf("GET %s status=%d", id, stCode)
 				}
 				meta, _ := got["meta"].(map[string]any)
-				wantVer := fmt.Sprintf("%d", 1+workers)
+				wantVer := strconv.Itoa(1 + workers)
 				if meta["versionId"] != wantVer {
 					t.Fatalf("Patient/%s expected versionId=%s, got %v", id, wantVer, meta["versionId"])
 				}
@@ -985,7 +985,7 @@ func TestServer_GracefulShutdownAndCloseZeroGoroutineLeaks(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	finalGoroutines := runtime.NumGoroutine()
-	if strings.Contains(fmt.Sprintf("%d", finalGoroutines), "") && finalGoroutines > baselineGoroutines+2 {
+	if finalGoroutines > baselineGoroutines+2 {
 		t.Fatalf("goroutine leak detected after Server.Close(): baseline=%d final=%d", baselineGoroutines, finalGoroutines)
 	}
 }

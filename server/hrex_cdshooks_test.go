@@ -975,10 +975,8 @@ func TestProperty_HRexAndCDSHooksInvariants(t *testing.T) {
 				if !strings.Contains(string(b), `"Patient/m-1"`) {
 					ht.Fatalf("expected Patient/m-1 in unique match output, got %s", string(b))
 				}
-			} else {
-				if resp.StatusCode != http.StatusUnprocessableEntity {
-					ht.Fatalf("expected 422 Unprocessable Entity for %d matches, got %d: %s", numIdentical, resp.StatusCode, string(b))
-				}
+			} else if resp.StatusCode != http.StatusUnprocessableEntity {
+				ht.Fatalf("expected 422 Unprocessable Entity for %d matches, got %d: %s", numIdentical, resp.StatusCode, string(b))
 			}
 		})
 	})

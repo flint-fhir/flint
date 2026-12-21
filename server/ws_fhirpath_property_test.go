@@ -10,6 +10,7 @@ import (
 	"net"
 	"reflect"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -378,7 +379,7 @@ func TestProperty_FHIRPathKleeneThreeValuedAndCollectionLaws(t *testing.T) {
 		isEmpty := evalFHIRPath(colDoc, "name.given.empty()")
 		exists := evalFHIRPath(colDoc, "name.given.exists()")
 		totalItems := len(g1) + len(g2)
-		if len(cnt) != 1 || fmt.Sprint(cnt[0]) != fmt.Sprint(totalItems) {
+		if len(cnt) != 1 || fmt.Sprint(cnt[0]) != strconv.Itoa(totalItems) {
 			ht.Fatalf("count() mismatch: got %v, want [%d]", cnt, totalItems)
 		}
 		if len(isEmpty) != 1 || isEmpty[0] != (totalItems == 0) {

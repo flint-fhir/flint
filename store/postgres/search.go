@@ -60,11 +60,11 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 
 	args := []any{params.TenantID, resTypeArg}
 	joins := []string{}
-	whereExtra := ""
+	var whereExtraBuf strings.Builder
 	joinIdx := 0
 
 	if params.ResType != "" && len(params.ResTypes) > 0 {
-		whereExtra += fmt.Sprintf(" AND r.res_type = ANY($%d)", len(args)+1)
+		fmt.Fprintf(&whereExtraBuf, " AND r.res_type = ANY($%d)", len(args)+1)
 		args = append(args, pq.Array(params.ResTypes))
 	}
 
@@ -78,7 +78,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 			ctIdx := len(args) + 1
 			cidIdx := len(args) + 2
 			args = append(args, compType, compID)
-			whereExtra += fmt.Sprintf(
+			fmt.Fprintf(&whereExtraBuf,
 				` AND ((r.res_type = $%d AND r.res_id = $%d) OR EXISTS (SELECT 1 FROM spidx_reference crf WHERE crf.tenant_id = r.tenant_id AND crf.res_type = r.res_type AND crf.res_id = r.res_id AND crf.target_id = $%d AND (crf.target_type = $%d OR crf.target_type = '')) OR (r.res_type = 'Provenance' AND EXISTS (SELECT 1 FROM spidx_reference rf_prov JOIN spidx_reference rf_comp ON rf_comp.tenant_id = rf_prov.tenant_id AND rf_comp.res_type = rf_prov.target_type AND rf_comp.res_id = rf_prov.target_id WHERE rf_prov.tenant_id = r.tenant_id AND rf_prov.res_type = 'Provenance' AND rf_prov.res_id = r.res_id AND rf_prov.sp_name = 'target' AND rf_comp.target_id = $%d AND (rf_comp.target_type = $%d OR rf_comp.target_type = ''))))`,
 				ctIdx, cidIdx, cidIdx, ctIdx, cidIdx, ctIdx,
 			)
@@ -201,7 +201,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 				continue
 			}
 			if modifier == "not" {
-				whereExtra += fmt.Sprintf(
+				fmt.Fprintf(&whereExtraBuf,
 					" AND NOT EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s))",
 					alias, alias, alias, alias, alias, spIdx, strings.Join(orConds, " OR "),
 				)
@@ -323,7 +323,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 					}
 				}
 				if len(rtConds) > 0 {
-					whereExtra += fmt.Sprintf(
+					fmt.Fprintf(&whereExtraBuf,
 						" AND (EXISTS (SELECT 1 FROM spidx_reference %s JOIN spidx_token %s ON %s.tenant_id = %s.tenant_id AND (%s.res_type = %s.target_type OR %s.target_type = '') AND %s.res_id = %s.target_id AND %s.sp_name = 'identifier' WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)))",
 						rfAlias, rtAlias, rtAlias, rfAlias, rtAlias, rfAlias, rfAlias, rtAlias, rfAlias, rtAlias,
 						rfAlias, rfAlias, rfAlias, rfAlias, baseIdx, strings.Join(rtConds, " OR "),
@@ -411,7 +411,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 				}
 			}
 			if len(uConds) > 0 {
-				whereExtra += fmt.Sprintf(
+				fmt.Fprintf(&whereExtraBuf,
 					" AND (EXISTS (SELECT 1 FROM spidx_uri %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)))",
 					uAlias, uAlias, uAlias, uAlias, uAlias, spIdx, strings.Join(uConds, " OR "),
 					utAlias, utAlias, utAlias, utAlias, utAlias, spIdx, strings.Join(utConds, " OR "),
@@ -578,7 +578,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 				continue
 			}
 			if targetMod == "not" {
-				whereExtra += fmt.Sprintf(
+				fmt.Fprintf(&whereExtraBuf,
 					" AND NOT EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s))",
 					targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, targetAlias, spIdx, strings.Join(orConds, " OR "),
 				)
@@ -671,7 +671,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 				}
 			}
 			if len(uConds) > 0 {
-				whereExtra += fmt.Sprintf(
+				fmt.Fprintf(&whereExtraBuf,
 					" AND (EXISTS (SELECT 1 FROM spidx_uri %s WHERE %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)))",
 					targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, targetAlias, spIdx, strings.Join(uConds, " OR "),
 					utAlias, utAlias, utTargetTypeCond, utAlias, refAlias, utAlias, spIdx, strings.Join(utConds, " OR "),
@@ -720,7 +720,8 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 	for _, hp := range params.Has {
 		cond, hasArgs := buildHasExistsCondition(hp, len(args))
 		if cond != "" {
-			whereExtra += " AND " + cond
+			whereExtraBuf.WriteString(" AND ")
+			whereExtraBuf.WriteString(cond)
 			args = append(args, hasArgs...)
 		}
 	}
@@ -743,7 +744,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 		}
 		listIdx := len(args) + 1
 		args = append(args, pq.Array(listIDs))
-		whereExtra += fmt.Sprintf(
+		fmt.Fprintf(&whereExtraBuf,
 			" AND EXISTS (SELECT 1 FROM spidx_reference lrf JOIN fhir_resource lr ON lr.tenant_id = lrf.tenant_id AND lr.res_type = lrf.res_type AND lr.res_id = lrf.res_id AND lr.is_deleted = FALSE WHERE lrf.tenant_id = r.tenant_id AND lrf.res_type IN ('List', 'Group') AND lrf.res_id = ANY($%d) AND lrf.sp_name IN ('item', 'member', 'entity') AND lrf.target_id = r.res_id AND (lrf.target_type = r.res_type OR lrf.target_type = ''))",
 			listIdx,
 		)
@@ -809,7 +810,9 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 			}
 		}
 		if len(orParts) > 0 {
-			whereExtra += " AND (" + strings.Join(orParts, " OR ") + ")"
+			whereExtraBuf.WriteString(" AND (")
+			whereExtraBuf.WriteString(strings.Join(orParts, " OR "))
+			whereExtraBuf.WriteByte(')')
 		}
 	}
 
@@ -874,7 +877,9 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 			}
 		}
 		if len(orParts) > 0 {
-			whereExtra += " AND (" + strings.Join(orParts, " OR ") + ")"
+			whereExtraBuf.WriteString(" AND (")
+			whereExtraBuf.WriteString(strings.Join(orParts, " OR "))
+			whereExtraBuf.WriteByte(')')
 		}
 	}
 
@@ -897,7 +902,9 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 			))
 		}
 		if len(orParts) > 0 {
-			whereExtra += " AND (" + strings.Join(orParts, " OR ") + ")"
+			whereExtraBuf.WriteString(" AND (")
+			whereExtraBuf.WriteString(strings.Join(orParts, " OR "))
+			whereExtraBuf.WriteByte(')')
 		}
 	}
 
@@ -920,7 +927,9 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 			))
 		}
 		if len(orParts) > 0 {
-			whereExtra += " AND (" + strings.Join(orParts, " OR ") + ")"
+			whereExtraBuf.WriteString(" AND (")
+			whereExtraBuf.WriteString(strings.Join(orParts, " OR "))
+			whereExtraBuf.WriteByte(')')
 		}
 	}
 
@@ -939,10 +948,10 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 			ids = append(ids, trimmed)
 		}
 		if len(ids) == 1 {
-			whereExtra += fmt.Sprintf(" AND r.res_id = $%d", len(args)+1)
+			fmt.Fprintf(&whereExtraBuf, " AND r.res_id = $%d", len(args)+1)
 			args = append(args, ids[0])
 		} else if len(ids) > 1 {
-			whereExtra += fmt.Sprintf(" AND r.res_id = ANY($%d)", len(args)+1)
+			fmt.Fprintf(&whereExtraBuf, " AND r.res_id = ANY($%d)", len(args)+1)
 			args = append(args, pq.Array(ids))
 		}
 	}
@@ -959,34 +968,41 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 		}
 		combinedExists := "(" + strings.Join(existsParts, " OR ") + ")"
 		if isMissing {
-			whereExtra += " AND NOT " + combinedExists
+			whereExtraBuf.WriteString(" AND NOT ")
+			whereExtraBuf.WriteString(combinedExists)
 		} else {
-			whereExtra += " AND " + combinedExists
+			whereExtraBuf.WriteString(" AND ")
+			whereExtraBuf.WriteString(combinedExists)
 		}
 	}
 	for _, luOp := range params.LastUpdated {
 		cond, luArgs := buildTimestampColumnCondition("r.last_updated", luOp, len(args))
-		whereExtra += " AND " + cond
+		whereExtraBuf.WriteString(" AND ")
+		whereExtraBuf.WriteString(cond)
 		args = append(args, luArgs...)
 	}
 	for _, contentVal := range params.Content {
 		if cond, cArgs := buildContentCondition(contentVal, len(args)); cond != "" {
-			whereExtra += " AND " + cond
+			whereExtraBuf.WriteString(" AND ")
+			whereExtraBuf.WriteString(cond)
 			args = append(args, cArgs...)
 		}
 	}
 	for _, textVal := range params.Text {
 		if cond, tArgs := buildTextCondition(textVal, len(args)); cond != "" {
-			whereExtra += " AND " + cond
+			whereExtraBuf.WriteString(" AND ")
+			whereExtraBuf.WriteString(cond)
 			args = append(args, tArgs...)
 		}
 	}
 	for _, filterExpr := range params.Filters {
 		if cond, fArgs := buildFilterExprCondition(filterExpr, len(args)); cond != "" {
-			whereExtra += " AND " + cond
+			whereExtraBuf.WriteString(" AND ")
+			whereExtraBuf.WriteString(cond)
 			args = append(args, fArgs...)
 		}
 	}
+	whereExtra := whereExtraBuf.String()
 
 	// Count query
 	var total int

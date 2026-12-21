@@ -1355,8 +1355,7 @@ func (s *Server) handleDaVinciPCTWave44(w http.ResponseWriter, r *http.Request) 
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if body, err := s.decodeOperationBodyMap(r, raw, "Parameters"); err == nil {
 				rt, _ := body["resourceType"].(string)
-				switch rt {
-				case "Parameters":
+				if rt == "Parameters" {
 					if params, ok := body["parameter"].([]any); ok {
 						for _, p := range params {
 							if pm, ok := p.(map[string]any); ok {

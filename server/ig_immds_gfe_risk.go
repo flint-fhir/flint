@@ -266,7 +266,9 @@ func (s *Server) handlePatientImmDSForecast(w http.ResponseWriter, r *http.Reque
 		"recommendation": recommendations,
 	}
 
-	outParams := append(evalParams, map[string]any{
+	outParams := make([]map[string]any, 0, len(evalParams)+1)
+	outParams = append(outParams, evalParams...)
+	outParams = append(outParams, map[string]any{
 		"name":     "recommendation",
 		"resource": recRes,
 	})

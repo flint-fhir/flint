@@ -4,8 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -346,7 +346,7 @@ func TestProperty_UpstreamErrorClassificationPartition(t *testing.T) {
 		}
 
 		errStr := ue.Error()
-		if code > 0 && !strings.Contains(errStr, fmt.Sprintf("%d", code)) {
+		if code > 0 && !strings.Contains(errStr, strconv.Itoa(code)) {
 			ht.Fatalf("UpstreamError.Error() %q missing status code %d", errStr, code)
 		}
 	}, hegel.WithTestCases(300))
