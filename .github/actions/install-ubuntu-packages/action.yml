@@ -1,0 +1,63 @@
+name: Install Ubuntu packages
+description: Install official Ubuntu archive packages without flaking on unrelated third-party APT repositories
+
+inputs:
+  packages:
+    description: Space-separated list of Ubuntu package names to ensure are installed
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure Ubuntu packages are installed
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+
+        read -r -a requested <<< "${PACKAGES}"
+        if [ "${#requested[@]}" -eq 0 ]; then
+          echo "No packages requested."
+          exit 0
+        fi
+
+        missing=()
+        for pkg in "${requested[@]}"; do
+          if ! [[ "${pkg}" =~ ^[a-z0-9][a-z0-9+.-]+$ ]]; then
+            echo "Invalid Ubuntu package name: ${pkg}" >&2
+            exit 1
+          fi
+          if ! dpkg-query -W -f='${Status}\n' "${pkg}" 2>/dev/null | grep -qx 'install ok installed'; then
+            missing+=("${pkg}")
+          fi
+        done
+
+        if [ "${#missing[@]}" -eq 0 ]; then
+          echo "Already installed: ${requested[*]}"
+          exit 0
+        fi
+
+        echo "Installing missing Ubuntu packages: ${missing[*]}"
+        apt_opts=(-o Acquire::Retries=3)
+        apt_sources_dir=""
+        cleanup() {
+          if [ -n "${apt_sources_dir}" ] && [ -d "${apt_sources_dir}" ]; then
+            rm -rf "${apt_sources_dir}"
+          fi
+        }
+        trap cleanup EXIT
+
+        # Restrict APT strictly to official Ubuntu archive sources so unrelated
+        # pre-installed third-party repos (e.g. packages.microsoft.com) cannot
+        # break package installation with transient signature/mirror errors.
+        if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+          apt_sources_dir="$(mktemp -d)"
+          cp /etc/apt/sources.list.d/ubuntu.sources "${apt_sources_dir}/"
+          apt_opts+=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=${apt_sources_dir}")
+        else
+          apt_opts+=(-o Dir::Etc::sourceparts=-)
+        fi
+
+        sudo apt-get "${apt_opts[@]}" update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y --no-install-recommends "${missing[@]}"
