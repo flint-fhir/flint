@@ -240,7 +240,7 @@ func (s *Store) scanRowStubsFromTableSQL(ctx context.Context, tenantID, tableRef
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []rowStub
 	for rows.Next() {
@@ -454,7 +454,7 @@ func (s *Store) fetchExtensionsBatchSQL(ctx context.Context, tenantID string, re
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var r dorisschema.FhirExtensionRowDoris
 				if err := r.ScanRow(rows); err != nil {
@@ -486,7 +486,7 @@ func (s *Store) fetchElementsBatchSQL(ctx context.Context, tenantID string, resI
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var r dorisschema.FhirResourceElementRowDoris
 				if err := r.ScanRow(rows); err != nil {
@@ -518,7 +518,7 @@ func (s *Store) fetchPatientIdentifiersBatchSQL(ctx context.Context, tenantID st
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var r dorisschema.FhirPatientIdentifierRowDoris
 				if err := r.ScanRow(rows); err != nil {
@@ -550,7 +550,7 @@ func (s *Store) fetchObservationComponentsBatchSQL(ctx context.Context, tenantID
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var r dorisschema.FhirObservationComponentRowDoris
 				if err := r.ScanRow(rows); err != nil {
@@ -617,7 +617,7 @@ func (s *Store) resolveCanonicalPatientIDForInputSQL(
 	if err != nil {
 		return fhirPatRefID, fhirPatRefID
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var apid string
 	if rows.Next() {
 		if err := rows.Scan(&apid); err != nil {

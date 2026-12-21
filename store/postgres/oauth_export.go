@@ -460,7 +460,7 @@ func (s *Store) ListClusterStates(ctx context.Context, namespace, tenantID strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []ClusterStateRecord
 	for rows.Next() {

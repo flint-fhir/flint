@@ -198,7 +198,7 @@ func (s *Store) evaluateObservationStatsSQL(ctx context.Context, params store.Ob
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type bucket struct {
 		sys    string
@@ -284,7 +284,7 @@ func (s *Store) evaluateCohortCountsSQL(ctx context.Context, tenantID string, re
 				if err != nil {
 					return err
 				}
-				defer rows.Close()
+				defer func() { _ = rows.Close() }()
 				if rows.Next() {
 					if err := rows.Scan(&cnt); err != nil {
 						return err
@@ -316,7 +316,7 @@ func (s *Store) evaluateCohortCountsSQL(ctx context.Context, tenantID string, re
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var rt string
 				var cnt int
@@ -505,7 +505,7 @@ func (s *Store) expungeResourcesSQL(ctx context.Context, params store.ExpungePar
 			if err != nil {
 				return err
 			}
-			defer cRows.Close()
+			defer func() { _ = cRows.Close() }()
 			if cRows.Next() {
 				_ = cRows.Scan(&hCount, &maxVer)
 			}

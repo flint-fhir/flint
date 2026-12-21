@@ -213,7 +213,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			return nil, nil, err
 		}
 		b, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return &certifyResp{StatusCode: resp.StatusCode, Header: resp.Header}, b, err
 	}
 
@@ -968,7 +968,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			if doErr != nil {
 				err = doErr
 			} else {
-				respAuth.Body.Close()
+				_ = respAuth.Body.Close()
 				if respAuth.StatusCode != http.StatusFound {
 					err = fmt.Errorf("expected 302 Found from /oauth2/authorize, got %d", respAuth.StatusCode)
 				} else {
@@ -1295,13 +1295,13 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					if respAuth != nil {
 						authStatus = respAuth.StatusCode
 						if respAuth.Body != nil {
-							respAuth.Body.Close()
+							_ = respAuth.Body.Close()
 						}
 					}
 					err = checkErr("expected 302 Found from /oauth2/authorize with EHR launch", errAuth, authStatus, nil)
 				} else {
 					loc := respAuth.Header.Get("Location")
-					respAuth.Body.Close()
+					_ = respAuth.Body.Close()
 					locURL, _ := url.Parse(loc)
 					authCode := ""
 					if locURL != nil {

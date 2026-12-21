@@ -546,7 +546,7 @@ func (s *Server) protoToJSONWithMeta(resType string, protoBytes []byte, version 
 func writeOperationOutcome(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/fhir+json; charset=utf-8")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"resourceType": "OperationOutcome",
 		"issue": []map[string]any{
 			{

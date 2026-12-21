@@ -1437,7 +1437,7 @@ func (s *Server) handleCDSServicesDiscovery(w http.ResponseWriter, _ *http.Reque
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(resp)
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // handleCDSServiceInvoke implements POST /cds-services/{serviceId} and
@@ -1709,7 +1709,7 @@ func (s *Server) handleCDSServiceInvoke(w http.ResponseWriter, r *http.Request) 
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"cards": cards,
 	})
 }
@@ -1830,7 +1830,7 @@ func (s *Server) handleCDSServiceDSIAttributes(w http.ResponseWriter, r *http.Re
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(attrs)
+	_ = json.NewEncoder(w).Encode(attrs)
 }
 
 // handleCDSServiceFeedback implements POST /cds-services/{serviceId}/feedback
@@ -1902,7 +1902,7 @@ func (s *Server) handleCDSServiceFeedback(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":              "recorded",
 		"serviceId":           serviceID,
 		"regulatoryCriterion": "45 CFR §170.315(b)(11)",

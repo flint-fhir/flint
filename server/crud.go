@@ -85,7 +85,7 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
-			w.Write(stamped)
+			_, _ = w.Write(stamped)
 		}
 		return
 	}
@@ -332,7 +332,7 @@ func (s *Server) handleVRead(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
-			w.Write(stamped)
+			_, _ = w.Write(stamped)
 		}
 		return
 	}

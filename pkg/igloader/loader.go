@@ -260,7 +260,7 @@ func LoadTGZFile(filePath string, opts Options) (*Package, error) {
 	if err != nil {
 		return nil, fmt.Errorf("igloader: open %q: %w", filePath, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	pkg, err := LoadTGZReader(f, opts)
 	if err != nil {
@@ -299,7 +299,7 @@ func LoadTGZReader(r io.Reader, opts Options) (*Package, error) {
 		}
 		return nil, fmt.Errorf("igloader: open gzip stream: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
 	var files []rawFileEntry

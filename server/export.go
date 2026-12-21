@@ -1396,7 +1396,7 @@ func (s *Server) handleExportFile(w http.ResponseWriter, r *http.Request) {
 	if artifactStore := s.ExportArtifactStore(); artifactStore != nil {
 		rc, err := artifactStore.OpenReader(r.Context(), tenant, jobID, resType)
 		if err == nil {
-			defer rc.Close()
+			defer func() { _ = rc.Close() }()
 			setExportFileHeaders()
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.Copy(w, rc)

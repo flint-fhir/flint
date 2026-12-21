@@ -1026,7 +1026,7 @@ func (s *Store) searchWithExecutor(ctx context.Context, exec queryExecer, params
 	if err != nil {
 		return nil, fmt.Errorf("search query: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var matches []SearchResult
 	for rows.Next() {
@@ -1417,7 +1417,7 @@ func (s *Store) resolveIncludesWithExecutor(ctx context.Context, exec queryExece
 				if err != nil {
 					return fmt.Errorf("query include %s:%s: %w", inc.SourceType, inc.ParamName, err)
 				}
-				defer rows.Close()
+				defer func() { _ = rows.Close() }()
 				for rows.Next() {
 					var r SearchResult
 					if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
@@ -1475,7 +1475,7 @@ func (s *Store) resolveIncludesWithExecutor(ctx context.Context, exec queryExece
 				if err != nil {
 					return fmt.Errorf("query revinclude %s:%s: %w", rev.SourceType, rev.ParamName, err)
 				}
-				defer rows.Close()
+				defer func() { _ = rows.Close() }()
 				for rows.Next() {
 					var r SearchResult
 					if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {

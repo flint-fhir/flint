@@ -143,7 +143,7 @@ func runWorker(
 	if err != nil {
 		return fmt.Errorf("postgres open: %w", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	postgres.ConfigurePool(db, cfg.PGPool)
 	if err := db.Ping(); err != nil {
 		return fmt.Errorf("postgres ping: %w", err)

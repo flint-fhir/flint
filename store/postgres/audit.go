@@ -133,7 +133,7 @@ func (s *Store) QueryAuditEvents(ctx context.Context, params AuditQueryParams) (
 		if err != nil {
 			return fmt.Errorf("query audit events: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		for rows.Next() {
 			var rec AuditRecord

@@ -84,7 +84,7 @@ func (s *Server) deliverRestHookWithStatus(ctx context.Context, tenant, subID, e
 			lastErr = err
 			continue
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		lastStatus = resp.StatusCode
 		lastErr = nil
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {

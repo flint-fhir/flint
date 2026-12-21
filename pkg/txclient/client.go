@@ -601,7 +601,7 @@ func (c *Client) doFHIRRequest(ctx context.Context, method, endpoint string, bod
 	if err != nil {
 		return nil, &UpstreamError{Message: err.Error(), Err: err}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {

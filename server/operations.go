@@ -531,7 +531,7 @@ func (s *Server) handlePatientMatch(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/fhir+json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(bundle)
+	_ = json.NewEncoder(w).Encode(bundle)
 }
 
 // handleMeta implements GET /{tenant}/$meta, GET /{tenant}/{resourceType}/$meta,
@@ -1391,7 +1391,7 @@ func (s *Server) handleResourceGraph(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/fhir+json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
-		json.NewEncoder(w).Encode(bundle)
+		_ = json.NewEncoder(w).Encode(bundle)
 	}
 }
 

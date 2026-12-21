@@ -205,7 +205,7 @@ func DecryptCompactJWE(key []byte, compactJWE string) ([]byte, string, error) {
 
 	if hdr.Zip == "DEF" {
 		fr := flate.NewReader(bytes.NewReader(decrypted))
-		defer fr.Close()
+		defer func() { _ = fr.Close() }()
 		limited := io.LimitReader(fr, MaxInflatedBytes+1)
 		inflated, err := io.ReadAll(limited)
 		if err != nil {
