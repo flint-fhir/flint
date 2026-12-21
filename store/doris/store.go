@@ -627,7 +627,7 @@ func (s *Store) execDorisSQL(ctx context.Context, stmt string, args ...any) erro
 			if err != nil {
 				return err
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET group_commit = '%s'", s.groupCommit)); err != nil {
 				return err
 			}

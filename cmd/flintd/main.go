@@ -1262,7 +1262,7 @@ func runWithContext(
 			return err
 		}
 		if sqliteDB != nil {
-			defer sqliteDB.Close()
+			defer func() { _ = sqliteDB.Close() }()
 		}
 		primaryStore = ss
 		analyticalStore = ss
@@ -1291,7 +1291,7 @@ func runWithContext(
 		if err != nil {
 			return fmt.Errorf("open db: %w", err)
 		}
-		defer db.Close()
+		defer func() { _ = db.Close() }()
 		postgres.ConfigurePool(db, pgPoolCfg)
 
 		if err := db.Ping(); err != nil {
@@ -1327,7 +1327,7 @@ func runWithContext(
 				return err
 			}
 			if sqliteDB != nil {
-				defer sqliteDB.Close()
+				defer func() { _ = sqliteDB.Close() }()
 			}
 			analyticalStore = ss
 			logger.Info("Hybrid OLTP+OLAP mode enabled: SQLite analytical store attached", "journal_mode", string(ss.JournalMode()), "dsn", ss.DSN())

@@ -28,7 +28,7 @@ func (s *Store) queryAuditsFromDB(ctx context.Context) (map[string][]store.Audit
 	if err != nil {
 		return nil, fmt.Errorf("sqlite load fhir_audit_event: %w", err)
 	}
-	defer auditRows.Close()
+	defer func() { _ = auditRows.Close() }()
 	for auditRows.Next() {
 		var rec store.AuditRecord
 		var recStr string
@@ -61,7 +61,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load fhir_resource: %w", err)
 		}
-		defer resRows.Close()
+		defer func() { _ = resRows.Close() }()
 		for resRows.Next() {
 			var (
 				tenantID, resType, resID, lastUpdStr, idemKey string
@@ -103,7 +103,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load fhir_resource_history: %w", err)
 		}
-		defer histRows.Close()
+		defer func() { _ = histRows.Close() }()
 		for histRows.Next() {
 			var (
 				tenantID, resType, resID, lastUpdStr string
@@ -138,7 +138,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load spidx_string: %w", err)
 		}
-		defer strRows.Close()
+		defer func() { _ = strRows.Close() }()
 		for strRows.Next() {
 			var tenantID, resType, resID, spName, spValue string
 			if err := strRows.Scan(&tenantID, &resType, &resID, &spName, &spValue); err != nil {
@@ -162,7 +162,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load spidx_token: %w", err)
 		}
-		defer tokRows.Close()
+		defer func() { _ = tokRows.Close() }()
 		for tokRows.Next() {
 			var tenantID, resType, resID, spName, spSystem, spValue string
 			if err := tokRows.Scan(&tenantID, &resType, &resID, &spName, &spSystem, &spValue); err != nil {
@@ -186,7 +186,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load spidx_date: %w", err)
 		}
-		defer dateRows.Close()
+		defer func() { _ = dateRows.Close() }()
 		for dateRows.Next() {
 			var tenantID, resType, resID, spName, spLowStr, spHighStr string
 			if err := dateRows.Scan(&tenantID, &resType, &resID, &spName, &spLowStr, &spHighStr); err != nil {
@@ -212,7 +212,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load spidx_reference: %w", err)
 		}
-		defer refRows.Close()
+		defer func() { _ = refRows.Close() }()
 		for refRows.Next() {
 			var tenantID, resType, resID, spName, targetType, targetID string
 			if err := refRows.Scan(&tenantID, &resType, &resID, &spName, &targetType, &targetID); err != nil {
@@ -236,7 +236,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load spidx_quantity: %w", err)
 		}
-		defer qtyRows.Close()
+		defer func() { _ = qtyRows.Close() }()
 		for qtyRows.Next() {
 			var tenantID, resType, resID, spName, spSystem, spCode string
 			var spValue float64
@@ -261,7 +261,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load spidx_uri: %w", err)
 		}
-		defer uriRows.Close()
+		defer func() { _ = uriRows.Close() }()
 		for uriRows.Next() {
 			var tenantID, resType, resID, spName, spValue string
 			if err := uriRows.Scan(&tenantID, &resType, &resID, &spName, &spValue); err != nil {
@@ -300,7 +300,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if err != nil {
 			return fmt.Errorf("sqlite load fhir_export_job: %w", err)
 		}
-		defer jobRows.Close()
+		defer func() { _ = jobRows.Close() }()
 		for jobRows.Next() {
 			var job store.ExportJobRecord
 			var createdStr, typesRaw, countsRaw, filesRaw string
@@ -346,7 +346,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if sErr != nil {
 			return nil
 		}
-		defer secRows.Close()
+		defer func() { _ = secRows.Close() }()
 		for secRows.Next() {
 			var k string
 			var b []byte
@@ -368,7 +368,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if stErr != nil {
 			return nil
 		}
-		defer stRows.Close()
+		defer func() { _ = stRows.Close() }()
 		for stRows.Next() {
 			var rec store.ClusterStateRecord
 			var expStr, updStr string
@@ -396,7 +396,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if acErr != nil {
 			return nil
 		}
-		defer acRows.Close()
+		defer func() { _ = acRows.Close() }()
 		for acRows.Next() {
 			var h, expStr string
 			var rec store.OAuthAuthCodeRecord
@@ -422,7 +422,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if rtErr != nil {
 			return nil
 		}
-		defer rtRows.Close()
+		defer func() { _ = rtRows.Close() }()
 		for rtRows.Next() {
 			var h, expStr string
 			var rec store.OAuthRefreshTokenRecord
@@ -448,7 +448,7 @@ func (s *Store) loadFromDBInternal(ctx context.Context, includeAudits bool) erro
 		if rvErr != nil {
 			return nil
 		}
-		defer rvRows.Close()
+		defer func() { _ = rvRows.Close() }()
 		for rvRows.Next() {
 			var h, expStr string
 			if rvRows.Scan(&h, &expStr) == nil {

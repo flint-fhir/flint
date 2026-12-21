@@ -440,7 +440,7 @@ func (s *Server) resolveImportInputURL(ctx context.Context, rawURL string) (stri
 	if err != nil {
 		return "", fmt.Errorf("fetch $import input.url %q: %w", rawURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("fetch $import input.url %q returned HTTP %d", rawURL, resp.StatusCode)
 	}

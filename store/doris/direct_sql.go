@@ -69,7 +69,7 @@ func (s *Store) readResourceVersionSQL(ctx context.Context, tenantID, resType, r
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -260,7 +260,7 @@ func (s *Store) listHistoryWithParamsSQL(ctx context.Context, params store.Histo
 		if err != nil {
 			return err
 		}
-		defer countRows.Close()
+		defer func() { _ = countRows.Close() }()
 		if countRows.Next() {
 			if err := countRows.Scan(&total); err != nil {
 				return err
@@ -288,7 +288,7 @@ func (s *Store) listHistoryWithParamsSQL(ctx context.Context, params store.Histo
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	histItems := make([]dorisschema.FhirResourceHistoryRowDoris, 0, min(limit, total-offset))
 	for rows.Next() {

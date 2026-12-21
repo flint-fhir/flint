@@ -108,12 +108,12 @@ func runCertifyCLI(
 		}
 		postgres.ConfigurePool(db, postgres.PoolConfig{})
 		if err := db.PingContext(ctx); err != nil {
-			db.Close()
+			_ = db.Close()
 			_, _ = fmt.Fprintf(stderr, "certify failed: ping postgres (%s): %v\n", opts.DSN, err)
 			return 1
 		}
 		if err := postgres.RunMigrations(ctx, db); err != nil {
-			db.Close()
+			_ = db.Close()
 			_, _ = fmt.Fprintf(stderr, "certify failed: run migrations: %v\n", err)
 			return 1
 		}
@@ -129,7 +129,7 @@ func runCertifyCLI(
 			ts.Close()
 			_ = srv.Close()
 			_ = postgres.PurgeTenant(context.Background(), db, opts.Tenant)
-			db.Close()
+			_ = db.Close()
 		}
 	}
 	if cleanup != nil {

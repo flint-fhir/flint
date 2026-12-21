@@ -157,7 +157,7 @@ func (s *Store) PatientEverything(ctx context.Context, params PatientEverythingP
 		if err != nil {
 			return fmt.Errorf("patient everything query: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		var includes []SearchResult
 		for rows.Next() {
@@ -328,7 +328,7 @@ func (s *Store) EncounterEverything(ctx context.Context, params EncounterEveryth
 		if err != nil {
 			return fmt.Errorf("encounter everything query: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		var includes []SearchResult
 		for rows.Next() {
@@ -558,7 +558,7 @@ func (s *Store) GroupEverything(ctx context.Context, params GroupEverythingParam
 		if err != nil {
 			return fmt.Errorf("group everything query: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		var includes []SearchResult
 		for rows.Next() {
@@ -766,7 +766,7 @@ func (s *Store) SearchPatientMatchCandidates(ctx context.Context, params Patient
 		if err != nil {
 			return fmt.Errorf("patient match candidate query: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		for rows.Next() {
 			var r SearchResult
@@ -895,7 +895,7 @@ func (s *Store) traverseGraphLinks(
 						if err != nil {
 							return fmt.Errorf("graph reverse wildcard query: %w", err)
 						}
-						defer rows.Close()
+						defer func() { _ = rows.Close() }()
 						for rows.Next() {
 							var r SearchResult
 							if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
@@ -953,7 +953,7 @@ func (s *Store) traverseGraphLinks(
 						if err != nil {
 							return fmt.Errorf("graph forward reference query: %w", err)
 						}
-						defer rows.Close()
+						defer func() { _ = rows.Close() }()
 						for rows.Next() {
 							var r SearchResult
 							if err := rows.Scan(&r.ResType, &r.ResID, &r.ResVersion, &r.LastUpdated, &r.ResourceProto); err != nil {
@@ -1068,7 +1068,7 @@ func (s *Store) AggregateMeta(ctx context.Context, tenantID, resType string) (*A
 			if err != nil {
 				return fmt.Errorf("aggregate _profile: %w", err)
 			}
-			defer pRows.Close()
+			defer func() { _ = pRows.Close() }()
 			for pRows.Next() {
 				var p string
 				if err := pRows.Scan(&p); err != nil {
@@ -1093,7 +1093,7 @@ func (s *Store) AggregateMeta(ctx context.Context, tenantID, resType string) (*A
 			if err != nil {
 				return fmt.Errorf("aggregate _tag/_security: %w", err)
 			}
-			defer tRows.Close()
+			defer func() { _ = tRows.Close() }()
 			for tRows.Next() {
 				var spName, sys, code string
 				if err := tRows.Scan(&spName, &sys, &code); err != nil {

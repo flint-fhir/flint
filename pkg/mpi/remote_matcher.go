@@ -244,7 +244,7 @@ func (m *RemoteMatcher) matchConnect(ctx context.Context, req *mpiv1.MatchPatien
 	if err != nil {
 		return nil, fmt.Errorf("mpi connect: request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxMPIResponseBytes+1))
 	if err != nil {

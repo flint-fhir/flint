@@ -254,7 +254,7 @@ func (s *Store) StreamExportResources(ctx context.Context, params ExportParams, 
 			if err != nil {
 				return fmt.Errorf("export resources query: %w", err)
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 
 			for rows.Next() {
 				var r SearchResult
@@ -401,7 +401,7 @@ func (s *Store) PurgePatientCompartment(ctx context.Context, tenantID, patientID
 			if err != nil {
 				return fmt.Errorf("find compartment resources for purge: %w", err)
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var t targetRef
 				if err := rows.Scan(&t.resType, &t.resID, &t.resVersion); err != nil {
@@ -494,7 +494,7 @@ func (s *Store) ExpungeResources(ctx context.Context, params ExpungeParams) (int
 				if err != nil {
 					return fmt.Errorf("select resources for expunge: %w", err)
 				}
-				defer rows.Close()
+				defer func() { _ = rows.Close() }()
 				for rows.Next() {
 					var tk targetKey
 					if err := rows.Scan(&tk.resType, &tk.resID); err != nil {

@@ -113,5 +113,5 @@ func (o *Outcome) WriteHTTP(w http.ResponseWriter, defaultStatus int) {
 	}
 	w.Header().Set("Content-Type", "application/fhir+json; charset=utf-8")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(o.ToOperationOutcomeMap())
+	_ = json.NewEncoder(w).Encode(o.ToOperationOutcomeMap())
 }

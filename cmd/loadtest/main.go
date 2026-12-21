@@ -212,8 +212,8 @@ func runHTTPLoad(ctx context.Context, cfg Config, m *Metrics) {
 						}
 						continue
 					}
-					io.Copy(io.Discard, resp.Body)
-					resp.Body.Close()
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
 
 					m.recordLatency(lat)
 					m.totalBundles.Add(1)

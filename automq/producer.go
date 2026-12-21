@@ -221,7 +221,7 @@ func (p *Producer) EnsureSchemaID(ctx context.Context, topic string) (uint32, er
 	if err != nil {
 		return 0, fmt.Errorf("automq.EnsureSchemaID post %s: %w", endpoint, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

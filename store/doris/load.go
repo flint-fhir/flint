@@ -87,7 +87,7 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("doris load %s: %w", spec.TableName, err)
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				cr := spec.NewRow()
 				if err := cr.ScanRow(rows); err != nil {
@@ -111,7 +111,7 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("doris load fhir_resource_index: %w", err)
 		}
-		defer idxRows.Close()
+		defer func() { _ = idxRows.Close() }()
 		for idxRows.Next() {
 			var ir dorisschema.FhirResourceIndexRowDoris
 			if err := ir.ScanRow(idxRows); err != nil {
@@ -154,7 +154,7 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("doris load fhir_resource_history: %w", err)
 		}
-		defer histRows.Close()
+		defer func() { _ = histRows.Close() }()
 		for histRows.Next() {
 			var hr dorisschema.FhirResourceHistoryRowDoris
 			if err := hr.ScanRow(histRows); err != nil {
@@ -184,7 +184,7 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("doris load fhir_audit_event: %w", err)
 		}
-		defer auditRows.Close()
+		defer func() { _ = auditRows.Close() }()
 		for auditRows.Next() {
 			var rec store.AuditRecord
 			var rawRecorded any
@@ -212,7 +212,7 @@ func (s *Store) LoadFromDB(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("doris load fhir_export_job: %w", err)
 	}
-	defer jobRows.Close()
+	defer func() { _ = jobRows.Close() }()
 	for jobRows.Next() {
 		var (
 			job                              store.ExportJobRecord

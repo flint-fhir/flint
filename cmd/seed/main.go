@@ -148,7 +148,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("POST %s: %w", endpoint, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxSeedResponseBytes+1))
 	if err != nil {
@@ -178,20 +178,20 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("decode transaction-response: %w", err)
 	}
 
-	fmt.Fprintf(out, "🔥 Seeded %d FHIR R4 resources (all 26 US Core v6.1.0 & v7.0.0 + HL7 IPA profiles) into tenant %q (%s)\n\n", len(txResp.Entry), tenant, endpoint)
+	_, _ = fmt.Fprintf(out, "🔥 Seeded %d FHIR R4 resources (all 26 US Core v6.1.0 & v7.0.0 + HL7 IPA profiles) into tenant %q (%s)\n\n", len(txResp.Entry), tenant, endpoint)
 	for _, e := range txResp.Entry {
-		fmt.Fprintf(out, "  • %-42s  %-12s  ETag: %s\n", e.FullURL, e.Response.Status, e.Response.ETag)
+		_, _ = fmt.Fprintf(out, "  • %-42s  %-12s  ETag: %s\n", e.FullURL, e.Response.Status, e.Response.ETag)
 	}
 
-	fmt.Fprintf(out, "\nTry these queries:\n")
-	fmt.Fprintf(out, "  # 1. Full longitudinal patient chart ($everything)\n")
-	fmt.Fprintf(out, "  curl -s %s/Patient/pat-alice-001/$everything | jq .\n\n", endpoint)
-	fmt.Fprintf(out, "  # 2. Search Observations by LOINC code + quantity + _include patient\n")
-	fmt.Fprintf(out, "  curl -s '%s/Observation?code=8867-4&value-quantity=gt70&_include=Observation:patient' | jq .\n\n", endpoint)
-	fmt.Fprintf(out, "  # 3. Search active MedicationRequests for Alice\n")
-	fmt.Fprintf(out, "  curl -s '%s/MedicationRequest?patient=Patient/pat-alice-001&intent=order' | jq .\n\n", endpoint)
-	fmt.Fprintf(out, "  # 4. Run ONC (g)(10) & US Core v6.1.0 / v7.0.0 Conformance Certification ($certify)\n")
-	fmt.Fprintf(out, "  curl -s -X POST %s/$certify | jq .\n", endpoint)
+	_, _ = fmt.Fprintf(out, "\nTry these queries:\n")
+	_, _ = fmt.Fprintf(out, "  # 1. Full longitudinal patient chart ($everything)\n")
+	_, _ = fmt.Fprintf(out, "  curl -s %s/Patient/pat-alice-001/$everything | jq .\n\n", endpoint)
+	_, _ = fmt.Fprintf(out, "  # 2. Search Observations by LOINC code + quantity + _include patient\n")
+	_, _ = fmt.Fprintf(out, "  curl -s '%s/Observation?code=8867-4&value-quantity=gt70&_include=Observation:patient' | jq .\n\n", endpoint)
+	_, _ = fmt.Fprintf(out, "  # 3. Search active MedicationRequests for Alice\n")
+	_, _ = fmt.Fprintf(out, "  curl -s '%s/MedicationRequest?patient=Patient/pat-alice-001&intent=order' | jq .\n\n", endpoint)
+	_, _ = fmt.Fprintf(out, "  # 4. Run ONC (g)(10) & US Core v6.1.0 / v7.0.0 Conformance Certification ($certify)\n")
+	_, _ = fmt.Fprintf(out, "  curl -s -X POST %s/$certify | jq .\n", endpoint)
 
 	return nil
 }

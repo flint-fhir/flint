@@ -364,7 +364,7 @@ ORDER BY state_key ASC`,
 	if err != nil {
 		return nil, fmt.Errorf("list postgres cluster states %s: %w", namespace, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	now := time.Now().UTC()
 	var out []store.ClusterStateRecord

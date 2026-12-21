@@ -10,6 +10,7 @@ linters:
     - bodyclose
     - copyloopvar
     - durationcheck
+    - errcheck
     - errorlint
     - fatcontext
     - govet
@@ -23,9 +24,11 @@ linters:
     - unconvert
     - unused
     - wastedassign
-  disable:
-    - errcheck
   exclusions:
     paths:
       - ^gen/
       - ^spike/
+    rules:
+      - path: _test\.go$
+        linters:
+          - errcheck

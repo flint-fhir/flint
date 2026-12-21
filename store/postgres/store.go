@@ -797,7 +797,7 @@ func (s *Store) ListHistoryWithParams(ctx context.Context, params HistoryParams)
 		if err != nil {
 			return fmt.Errorf("query resource history: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		for rows.Next() {
 			rec := ResourceRecord{
@@ -960,7 +960,7 @@ func (s *Store) Reindex(ctx context.Context, params ReindexParams) (*ReindexResu
 			if err != nil {
 				return fmt.Errorf("query resources for reindex: %w", err)
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var it item
 				if err := rows.Scan(&it.resType, &it.resID, &it.proto); err != nil {

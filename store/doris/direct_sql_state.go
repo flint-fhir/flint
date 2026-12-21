@@ -47,7 +47,7 @@ func (s *Store) readAuditEventSQL(ctx context.Context, tenantID, auditID string)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -104,7 +104,7 @@ func (s *Store) queryAuditEventsSQL(ctx context.Context, params store.AuditQuery
 		if err != nil {
 			return err
 		}
-		defer cRows.Close()
+		defer func() { _ = cRows.Close() }()
 		if cRows.Next() {
 			if err := cRows.Scan(&total); err != nil {
 				return err
@@ -131,7 +131,7 @@ func (s *Store) queryAuditEventsSQL(ctx context.Context, params store.AuditQuery
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]store.AuditRecord, 0, min(count, total-offset))
 	for rows.Next() {
@@ -198,7 +198,7 @@ func (s *Store) getExportJobSQL(ctx context.Context, tenantID, jobID string) (*s
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -233,7 +233,7 @@ func (s *Store) deleteExportJobSQL(ctx context.Context, tenantID, jobID string) 
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		existed = rows.Next()
 		return rows.Err()
 	}(); err != nil {
@@ -255,7 +255,7 @@ func (s *Store) getOrCreateClusterSecretSQL(ctx context.Context, key string, gen
 		if qErr != nil {
 			return nil, false, qErr
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		if !rows.Next() {
 			return nil, false, rows.Err()
 		}
@@ -312,7 +312,7 @@ func (s *Store) readClusterStateRawSQL(ctx context.Context, csTbl, namespace, ke
 	if err != nil {
 		return store.ClusterStateRecord{}, false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		return store.ClusterStateRecord{}, false, rows.Err()
 	}
@@ -401,7 +401,7 @@ func (s *Store) getClusterStateBySecondarySQL(ctx context.Context, namespace, se
 	if err != nil {
 		return nil, false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	now := time.Now().UTC()
 	var best *store.ClusterStateRecord
@@ -545,7 +545,7 @@ func (s *Store) listClusterStatesSQL(ctx context.Context, namespace, tenantID st
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	now := time.Now().UTC()
 	var out []store.ClusterStateRecord

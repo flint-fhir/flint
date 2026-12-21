@@ -566,7 +566,7 @@ func (s *Server) fetchCDSJKU(ctx context.Context, jkuURL, kid string, now time.T
 	if err != nil {
 		return auth.JWKSet{}, fmt.Errorf("fetch CDS client JKU %q: %w", jkuURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return auth.JWKSet{}, fmt.Errorf("CDS client JKU %q returned HTTP %d", jkuURL, resp.StatusCode)

@@ -1421,7 +1421,7 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/fhir+json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(responseBundle)
+	_ = json.NewEncoder(w).Encode(responseBundle)
 }
 
 // conditionalMatchID returns the id of the single stored resource matched by a conditional
