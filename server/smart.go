@@ -772,8 +772,8 @@ func (s *Server) handleJWKS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	if s.devAuth != nil {
-		_ = json.NewEncoder(w).Encode(s.devAuth.JWKS())
+	if da := s.getDevAuth(); da != nil {
+		_ = json.NewEncoder(w).Encode(da.JWKS())
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{}})
@@ -1076,8 +1076,8 @@ func (s *Server) authenticateOAuthClient(w http.ResponseWriter, r *http.Request)
 				writeOAuthError(w, http.StatusBadRequest, "invalid_client", "client_assertion signature verification failed")
 				return "", false
 			}
-		} else if s.devAuth != nil {
-			if jwk, err := s.devAuth.JWKS().FindKey(parsed.Header.Kid); err == nil {
+		} else if da := s.getDevAuth(); da != nil {
+			if jwk, err := da.JWKS().FindKey(parsed.Header.Kid); err == nil {
 				if pubKey, err := jwk.PublicKey(); err == nil {
 					if err := parsed.VerifySignature(pubKey); err != nil {
 						writeOAuthError(w, http.StatusBadRequest, "invalid_client", "client_assertion signature verification failed")
@@ -1150,7 +1150,8 @@ func (s *Server) authenticateOAuthClient(w http.ResponseWriter, r *http.Request)
 
 // handleOAuthToken implements POST /oauth2/token for SMART App Launch v2.0.0 and Backend Services.
 func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
-	if s.devAuth == nil {
+	da := s.getDevAuth()
+	if da == nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "OAuth signer not initialized")
 		return
 	}
@@ -1235,7 +1236,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		if entry.Tenant != "" {
 			extra["tenant_id"] = entry.Tenant
 		}
-		accessToken, err := s.devAuth.IssueToken(sub, scope, entry.PatientID, time.Hour, extra)
+		accessToken, err := da.IssueToken(sub, scope, entry.PatientID, time.Hour, extra)
 		if err != nil {
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
@@ -1251,7 +1252,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		if entry.Nonce != "" {
 			idTokenExtra["nonce"] = entry.Nonce
 		}
-		idToken, err := s.devAuth.IssueToken(sub, scope, entry.PatientID, time.Hour, idTokenExtra)
+		idToken, err := da.IssueToken(sub, scope, entry.PatientID, time.Hour, idTokenExtra)
 		if err != nil {
 			idToken = accessToken
 		}
@@ -1323,7 +1324,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		}
 		patientID := strings.TrimSpace(r.FormValue("patient"))
 		cfg := s.resolveSMARTConfig(r)
-		accessToken, err := s.devAuth.IssueToken(subject, scope, patientID, time.Hour, map[string]any{
+		accessToken, err := da.IssueToken(subject, scope, patientID, time.Hour, map[string]any{
 			"iss":       cfg.Issuer,
 			"client_id": subject,
 			"jti":       uuid.NewString(),
@@ -1413,7 +1414,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		if rtEntry.Tenant != "" {
 			extra["tenant_id"] = rtEntry.Tenant
 		}
-		accessToken, err := s.devAuth.IssueToken(rtEntry.Subject, effectiveScope, rtEntry.PatientID, time.Hour, extra)
+		accessToken, err := da.IssueToken(rtEntry.Subject, effectiveScope, rtEntry.PatientID, time.Hour, extra)
 		if err != nil {
 			writeOAuthError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
@@ -1429,7 +1430,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		if rtEntry.Nonce != "" {
 			idTokenExtra["nonce"] = rtEntry.Nonce
 		}
-		idToken, err := s.devAuth.IssueToken(rtEntry.Subject, effectiveScope, rtEntry.PatientID, time.Hour, idTokenExtra)
+		idToken, err := da.IssueToken(rtEntry.Subject, effectiveScope, rtEntry.PatientID, time.Hour, idTokenExtra)
 		if err != nil {
 			idToken = accessToken
 		}
@@ -1479,7 +1480,7 @@ func (s *Server) handleOAuthIntrospect(w http.ResponseWriter, r *http.Request) {
 		rsToken := strings.TrimSpace(authHeader[7:])
 		validator := s.tokenValidator
 		if validator == nil {
-			validator = s.devAuth
+			validator = s.getDevAuth()
 		}
 		if rsToken == "" || s.isTokenRevoked(rsToken) || validator == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="Flint OAuth2"`)
@@ -1508,7 +1509,7 @@ func (s *Server) handleOAuthIntrospect(w http.ResponseWriter, r *http.Request) {
 
 	validator := s.tokenValidator
 	if validator == nil {
-		validator = s.devAuth
+		validator = s.getDevAuth()
 	}
 	if validator == nil {
 		w.WriteHeader(http.StatusOK)

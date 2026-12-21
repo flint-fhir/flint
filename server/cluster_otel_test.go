@@ -920,3 +920,100 @@ func TestServer_OpenTelemetryEndToEndTracingSlogAndAuditCorrelation(t *testing.T
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestLazyDevAuth_ConcurrentAndEnvPEM(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("concurrent JWKS requests are race-free and converge", func(t *testing.T) {
+		srv := server.New(nil, logger)
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		const workers = 12
+		results := make([]string, workers)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := range workers {
+			go func(idx int) {
+				defer wg.Done()
+				resp, err := http.Get(ts.URL + "/.well-known/jwks.json")
+				if err != nil {
+					t.Errorf("worker %d GET jwks: %v", idx, err)
+					return
+				}
+				defer resp.Body.Close()
+				body, _ := io.ReadAll(resp.Body)
+				results[idx] = string(body)
+			}(i)
+		}
+		wg.Wait()
+		require.NotEmpty(t, results[0])
+		for i := 1; i < workers; i++ {
+			assert.JSONEq(t, results[0], results[i])
+		}
+	})
+
+	t.Run("valid env PEMs load directly across servers", func(t *testing.T) {
+		rsaPEM, err := auth.GenerateRSAPrivateKeyPEM()
+		require.NoError(t, err)
+		ecPEM, err := auth.GenerateECP256PrivateKeyPEM()
+		require.NoError(t, err)
+
+		t.Setenv("FLINT_SIGNING_KEY_PEM", string(rsaPEM))
+		t.Setenv("FLINT_SHC_SIGNING_KEY_PEM", string(ecPEM))
+
+		s1 := server.New(nil, logger)
+		s2 := server.New(nil, logger)
+		s1.EnableDevTokenEnforcement()
+		s2.EnableDevTokenEnforcement()
+
+		ts1 := httptest.NewServer(s1.Handler())
+		defer ts1.Close()
+		ts2 := httptest.NewServer(s2.Handler())
+		defer ts2.Close()
+
+		resp1, err := http.Get(ts1.URL + "/.well-known/jwks.json")
+		require.NoError(t, err)
+		j1, _ := io.ReadAll(resp1.Body)
+		resp1.Body.Close()
+
+		resp2, err := http.Get(ts2.URL + "/.well-known/jwks.json")
+		require.NoError(t, err)
+		j2, _ := io.ReadAll(resp2.Body)
+		resp2.Body.Close()
+		assert.JSONEq(t, string(j1), string(j2))
+
+		tok, err := s1.IssueDevToken("doc-1", "system/Patient.rs", "demo", "", time.Hour)
+		require.NoError(t, err)
+
+		unauthResp, err := http.Get(ts2.URL + "/fhir/r4/demo/Patient")
+		require.NoError(t, err)
+		unauthResp.Body.Close()
+		assert.Equal(t, http.StatusUnauthorized, unauthResp.StatusCode)
+
+		authReq, err := http.NewRequest(http.MethodGet, ts2.URL+"/fhir/r4/demo/Patient", nil)
+		require.NoError(t, err)
+		authReq.Header.Set("Authorization", "Bearer "+tok)
+		authResp, err := http.DefaultClient.Do(authReq)
+		require.NoError(t, err)
+		authResp.Body.Close()
+		assert.NotEqual(t, http.StatusUnauthorized, authResp.StatusCode)
+		assert.NotEqual(t, http.StatusForbidden, authResp.StatusCode)
+	})
+
+	t.Run("malformed env PEM falls back gracefully", func(t *testing.T) {
+		t.Setenv("FLINT_SIGNING_KEY_PEM", "not-a-valid-pem")
+		t.Setenv("FLINT_SHC_SIGNING_KEY_PEM", "")
+
+		srv := server.New(nil, logger)
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		resp, err := http.Get(ts.URL + "/.well-known/jwks.json")
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		body, _ := io.ReadAll(resp.Body)
+		assert.Contains(t, string(body), `"keys"`)
+	})
+}

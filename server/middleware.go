@@ -131,7 +131,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 					next.ServeHTTP(w, r)
 					return
 				}
-				validator = s.devAuth
+				validator = s.getDevAuth()
 			}
 
 			// Allow RFC 6455 WebSocket upgrade requests without an HTTP Authorization header

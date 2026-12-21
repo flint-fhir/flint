@@ -262,9 +262,10 @@ func (s *Server) buildSignedSmartHealthCard(
 		},
 	}
 
+	da := s.getDevAuth()
 	kid := "flint-shc-ec-key"
-	if s.devAuth != nil && s.devAuth.ECKeyID() != "" {
-		kid = s.devAuth.ECKeyID()
+	if da != nil && da.ECKeyID() != "" {
+		kid = da.ECKeyID()
 	}
 	headerBytes, _ := json.Marshal(shcJWSHeader{
 		Alg: "ES256",
@@ -279,8 +280,8 @@ func (s *Server) buildSignedSmartHealthCard(
 
 	signingInput := base64.RawURLEncoding.EncodeToString(headerBytes) + "." + base64.RawURLEncoding.EncodeToString(defBuf.Bytes())
 	var sigB64 string
-	if s.devAuth != nil {
-		if sig, sErr := s.devAuth.SignRawES256(signingInput); sErr == nil {
+	if da != nil {
+		if sig, sErr := da.SignRawES256(signingInput); sErr == nil {
 			sigB64 = sig
 		}
 	}

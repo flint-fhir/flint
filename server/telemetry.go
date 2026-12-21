@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/flint-fhir/flint/pkg/audit"
+	"github.com/flint-fhir/flint/pkg/auth"
 	"github.com/flint-fhir/flint/pkg/telemetry"
 	"github.com/flint-fhir/flint/store"
 )
@@ -17,46 +18,54 @@ const (
 	clusterSecretUDAPCAPEM   = "flint_udap_ca_bundle_pem"
 )
 
-// bootstrapClusterSigningKeys synchronizes devAuth RS256 (SMART OAuth2 JWT) and ES256
-// (SMART Health Cards) signing keys across stateless replicas using explicit environment
-// PEMs (FLINT_SIGNING_KEY_PEM / FLINT_SHC_SIGNING_KEY_PEM) or automatic cluster-store
-// secret convergence when s.primaryStore != nil.
-func (s *Server) bootstrapClusterSigningKeys() {
-	if s == nil || s.devAuth == nil {
-		return
+// getDevAuth lazily initializes and returns Flint's built-in RS256/ES256 signing authority,
+// synchronizing keys across stateless replicas via environment PEMs or cluster-store secrets
+// without generating throwaway RSA-2048 keys when persisted PEMs already exist.
+func (s *Server) getDevAuth() *auth.MockTokenValidator {
+	if s == nil {
+		return nil
 	}
+	s.devAuthOnce.Do(func() {
+		if s.devAuth == nil {
+			s.devAuth = s.initClusterSigningKeys()
+		}
+	})
+	return s.devAuth
+}
+
+func (s *Server) initClusterSigningKeys() *auth.MockTokenValidator {
 	envRSA := strings.TrimSpace(os.Getenv("FLINT_SIGNING_KEY_PEM"))
 	envEC := strings.TrimSpace(os.Getenv("FLINT_SHC_SIGNING_KEY_PEM"))
-	if envRSA != "" || envEC != "" {
-		if err := s.devAuth.LoadKeysPEM([]byte(envRSA), []byte(envEC)); err != nil && s.logger != nil {
-			s.logger.Warn("failed to load signing key PEM from environment", "error", err)
+	rsaPEM := []byte(envRSA)
+	ecPEM := []byte(envEC)
+	var storeRSA, storeEC []byte
+
+	if s.primaryStore != nil {
+		ctx := context.Background()
+		if len(rsaPEM) == 0 {
+			storeRSA, _ = s.primaryStore.GetOrCreateClusterSecret(ctx, clusterSecretOAuthRSAPEM, auth.GenerateRSAPrivateKeyPEM)
+			rsaPEM = storeRSA
 		}
-		if envRSA != "" && envEC != "" {
-			return
+		if len(ecPEM) == 0 {
+			storeEC, _ = s.primaryStore.GetOrCreateClusterSecret(ctx, clusterSecretSHCECPEM, auth.GenerateECP256PrivateKeyPEM)
+			ecPEM = storeEC
 		}
 	}
-	if s.primaryStore == nil {
-		return
+
+	da, err := auth.NewMockTokenValidatorFromPEM("", "", rsaPEM, ecPEM)
+	if err == nil {
+		return da
 	}
-	genRSA, genEC, err := s.devAuth.ExportKeysPEM()
-	if err != nil {
-		return
+	if s.logger != nil {
+		s.logger.Warn("failed to load signing key PEM from environment", "error", err)
 	}
-	ctx := context.Background()
-	var rsaPEM, ecPEM []byte
-	if envRSA == "" {
-		rsaPEM, _ = s.primaryStore.GetOrCreateClusterSecret(ctx, clusterSecretOAuthRSAPEM, func() ([]byte, error) {
-			return genRSA, nil
-		})
+	if len(storeRSA) > 0 || len(storeEC) > 0 {
+		if daFallback, fErr := auth.NewMockTokenValidatorFromPEM("", "", storeRSA, storeEC); fErr == nil {
+			return daFallback
+		}
 	}
-	if envEC == "" {
-		ecPEM, _ = s.primaryStore.GetOrCreateClusterSecret(ctx, clusterSecretSHCECPEM, func() ([]byte, error) {
-			return genEC, nil
-		})
-	}
-	if len(rsaPEM) > 0 || len(ecPEM) > 0 {
-		_ = s.devAuth.LoadKeysPEM(rsaPEM, ecPEM)
-	}
+	daFallback, _ := auth.NewMockTokenValidator("", "")
+	return daFallback
 }
 
 func (s *Server) refreshStoreWiring() {
