@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	_ "github.com/lib/pq"
 	"go.temporal.io/sdk/client"
@@ -145,7 +146,10 @@ func runWorker(
 	}
 	defer func() { _ = db.Close() }()
 	postgres.ConfigurePool(db, cfg.PGPool)
-	if err := db.Ping(); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	err = db.PingContext(pingCtx)
+	pingCancel()
+	if err != nil {
 		return fmt.Errorf("postgres ping: %w", err)
 	}
 	if err := postgres.RunMigrations(context.Background(), db); err != nil {

@@ -115,7 +115,7 @@ func NewEmbeddedServer(ctx context.Context, cfg Config) (*server.Server, func() 
 }
 
 func serveHTTP(ctx context.Context, addr string, handler http.Handler, ready chan<- string) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}

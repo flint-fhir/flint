@@ -1019,7 +1019,7 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 			return nil, nil, fmt.Errorf("open doris db: %w", err)
 		}
 		doris.ConfigurePool(dorisDB, 0, 0, 0, 0)
-		if err := dorisDB.Ping(); err != nil {
+		if err := pingDBWithTimeout(dorisDB, 15*time.Second); err != nil {
 			closeDBs()
 			return nil, nil, fmt.Errorf("ping doris db: %w", err)
 		}
@@ -1086,7 +1086,7 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 			return nil, nil, fmt.Errorf("open doris lock postgres db: %w", err)
 		}
 		postgres.ConfigurePool(lockDB, pgPoolCfg)
-		if err := lockDB.Ping(); err != nil {
+		if err := pingDBWithTimeout(lockDB, 15*time.Second); err != nil {
 			closeDBs()
 			return nil, nil, fmt.Errorf("ping doris lock postgres db: %w", err)
 		}
@@ -1115,6 +1115,12 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 	return ds, closeDBs, nil
 }
 
+func pingDBWithTimeout(db *sql.DB, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return db.PingContext(ctx)
+}
+
 func openSQLiteStore(cliDSN string, getenv func(string) string, openDB func(driverName, dsn string) (*sql.DB, error)) (*sqlite.Store, *sql.DB, error) {
 	journalMode, err := sqlite.ParseJournalMode(getenv("FLINT_SQLITE_JOURNAL_MODE"))
 	if err != nil {
@@ -1131,7 +1137,7 @@ func openSQLiteStore(cliDSN string, getenv func(string) string, openDB func(driv
 			return nil, nil, fmt.Errorf("open sqlite db: %w", err)
 		}
 		sqliteDB.SetMaxOpenConns(1)
-		if err := sqliteDB.Ping(); err != nil {
+		if err := pingDBWithTimeout(sqliteDB, 15*time.Second); err != nil {
 			_ = sqliteDB.Close()
 			return nil, nil, fmt.Errorf("ping sqlite db: %w", err)
 		}
@@ -1294,7 +1300,7 @@ func runWithContext(
 		defer func() { _ = db.Close() }()
 		postgres.ConfigurePool(db, pgPoolCfg)
 
-		if err := db.Ping(); err != nil {
+		if err := pingDBWithTimeout(db, 15*time.Second); err != nil {
 			return fmt.Errorf("ping db: %w", err)
 		}
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -685,9 +686,12 @@ func (s *Server) executeTestScriptOperation(
 		reqReader = bytes.NewReader(rawReq)
 	}
 
-	req := httptest.NewRequest(method, targetPath, reqReader)
+	reqCtx := context.Background()
 	if origReq != nil {
-		req = req.WithContext(origReq.Context())
+		reqCtx = origReq.Context()
+	}
+	req := httptest.NewRequestWithContext(reqCtx, method, targetPath, reqReader)
+	if origReq != nil {
 		if authHdr := origReq.Header.Get("Authorization"); authHdr != "" {
 			req.Header.Set("Authorization", authHdr)
 		}
