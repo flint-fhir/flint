@@ -2,6 +2,10 @@ MODEL (
   name flint_stg.stg_medication_request,
   kind FULL,
   grain (tenant_id, medication_request_id),
+  audits (
+    not_null(columns := (tenant_id, medication_request_id)),
+    unique_combination_of_columns(columns := (tenant_id, medication_request_id))
+  ),
   description 'Deduplicated current-state MedicationRequest staging model over Iceberg Table Topic CDC events'
 );
 

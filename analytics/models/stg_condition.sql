@@ -2,6 +2,10 @@ MODEL (
   name flint_stg.stg_condition,
   kind FULL,
   grain (tenant_id, condition_id),
+  audits (
+    not_null(columns := (tenant_id, condition_id)),
+    unique_combination_of_columns(columns := (tenant_id, condition_id))
+  ),
   description 'Deduplicated current-state Condition staging model over Iceberg Table Topic CDC events'
 );
 

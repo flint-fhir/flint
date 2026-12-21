@@ -53,3 +53,124 @@
     _kafka_offset: BIGINT
     _kafka_timestamp: TIMESTAMPTZ
     _kafka_value: VARCHAR
+- name: fhir_raw.allergy_intolerance
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.care_plan
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.claim
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.claim_response
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.coverage
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.diagnostic_report
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.document_reference
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.immunization
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.organization
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.procedure
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR
+- name: fhir_raw.service_request
+  columns:
+    tenant_id: VARCHAR
+    res_id: VARCHAR
+    res_type: VARCHAR
+    payload: VARCHAR
+    op: VARCHAR
+    _kafka_key: VARCHAR
+    _kafka_offset: BIGINT
+    _kafka_timestamp: TIMESTAMPTZ
+    _kafka_value: VARCHAR

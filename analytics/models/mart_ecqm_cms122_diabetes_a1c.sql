@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.mart_ecqm_cms122_diabetes_a1c,
   kind FULL,
   grain (tenant_id, patient_id),
+  audits (
+    not_null(columns := (tenant_id, patient_id)),
+    unique_combination_of_columns(columns := (tenant_id, patient_id))
+  ),
   description 'CMS122v12 eCQM Gold Mart — Diabetes: Hemoglobin A1c (HbA1c) Poor Control (>9.0%) matching Measure/$evaluate-measure'
 );
 

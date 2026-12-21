@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.dim_patient,
   kind FULL,
   grain (tenant_id, patient_id),
+  audits (
+    not_null(columns := (tenant_id, patient_id)),
+    unique_combination_of_columns(columns := (tenant_id, patient_id))
+  ),
   description 'Kimball Patient dimension table enriched with normalized demographics'
 );
 

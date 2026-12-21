@@ -2,6 +2,10 @@ MODEL (
   name flint_stg.stg_document_reference,
   kind FULL,
   grain (tenant_id, document_reference_id),
+  audits (
+    not_null(columns := (tenant_id, document_reference_id)),
+    unique_combination_of_columns(columns := (tenant_id, document_reference_id))
+  ),
   description 'Deduplicated current-state DocumentReference staging model over Iceberg Table Topic CDC events'
 );
 

@@ -2,6 +2,10 @@ MODEL (
   name flint_marts.mart_claims_utilization,
   kind FULL,
   grain (tenant_id, patient_id),
+  audits (
+    not_null(columns := (tenant_id, patient_id)),
+    unique_combination_of_columns(columns := (tenant_id, patient_id))
+  ),
   description 'Gold Financial & Prior Authorization Utilization Mart combining patient demographics, active coverage, submitted claims, adjudicated benefits, and Da Vinci PAS prior authorizations'
 );
 

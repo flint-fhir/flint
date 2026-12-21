@@ -2,6 +2,10 @@ MODEL (
   name flint_stg.stg_allergy_intolerance,
   kind FULL,
   grain (tenant_id, allergy_intolerance_id),
+  audits (
+    not_null(columns := (tenant_id, allergy_intolerance_id)),
+    unique_combination_of_columns(columns := (tenant_id, allergy_intolerance_id))
+  ),
   description 'Deduplicated current-state AllergyIntolerance staging model over Iceberg Table Topic CDC events'
 );
 

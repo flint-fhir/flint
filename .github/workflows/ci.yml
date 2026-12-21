@@ -208,6 +208,9 @@ jobs:
         with:
           enable-cache: true
 
+      - name: SQLMesh Lakehouse Lint (All Builtin Rules)
+        run: uv run --project analytics sqlmesh --paths analytics lint
+
       - name: SQLMesh Lakehouse Unit Tests (DuckDB)
         run: uv run --project analytics sqlmesh --paths analytics test
 
