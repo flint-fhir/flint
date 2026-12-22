@@ -14,7 +14,7 @@ pre-commit:
       run: go vet ./...
     golangci-lint:
       glob: "*.go"
-      run: golangci-lint run
+      run: golangci-lint run --allow-serial-runners
     buf-lint:
       glob: "*.proto"
       run: buf lint
@@ -23,7 +23,7 @@ pre-commit:
       run: sh -c 'cd fhirkit && go vet ./...'
     fhirkit-golangci-lint:
       glob: "fhirkit/**/*.go"
-      run: sh -c 'cd fhirkit && golangci-lint run --config ../.golangci.yml'
+      run: sh -c 'cd fhirkit && golangci-lint run --allow-serial-runners --config ../.golangci.yml'
 
 pre-push:
   commands:
