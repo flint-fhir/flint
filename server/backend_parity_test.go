@@ -29,6 +29,7 @@ func TestAllBackends_82CheckCertifyParity(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow integration/conformance test in -short mode")
 	}
+	t.Parallel()
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -92,6 +93,7 @@ func TestAllBackends_82CheckCertifyParity(t *testing.T) {
 
 	for _, tc := range backends {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			srv, cleanup := tc.setup(t)
 			defer cleanup()
 

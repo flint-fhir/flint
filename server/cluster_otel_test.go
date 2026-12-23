@@ -733,7 +733,9 @@ func TestCluster_RoundRobinLoadBalancerFull144CheckCertify(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow integration/conformance test in -short mode")
 	}
+	t.Parallel()
 	t.Run("SQLiteWAL_RoundRobin144Checks", func(t *testing.T) {
+		t.Parallel()
 		stA, stB := newSQLiteClusterStores(t)
 		rig := newClusterRig(t, stA, stB)
 
@@ -752,6 +754,7 @@ func TestCluster_RoundRobinLoadBalancerFull144CheckCertify(t *testing.T) {
 	})
 
 	t.Run("PostgreSQL_RoundRobin144Checks", func(t *testing.T) {
+		t.Parallel()
 		db := openTestPostgres(t)
 		defer db.Close()
 		require.NoError(t, postgres.RunMigrations(t.Context(), db))
