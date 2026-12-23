@@ -189,11 +189,11 @@ func ParseFilterExpr(raw string) (FilterExpr, error) {
 			if lower != "true" && lower != "false" {
 				return FilterExpr{}, fmt.Errorf("invalid 'pr' value %q for %s in _filter: expected true or false", valStr, paramTok.val)
 			}
-		} else if paramTok.val == "_lastUpdated" || knownDateSearchParams[baseParam] {
+		} else if paramTok.val == "_lastUpdated" || knownDateSearchParams.has(baseParam) {
 			if _, err := ParseDateOp(valStr); err != nil {
 				return FilterExpr{}, fmt.Errorf("invalid date value %q for %s in _filter: %w", valStr, paramTok.val, err)
 			}
-		} else if knownQuantitySearchParams[baseParam] {
+		} else if knownQuantitySearchParams.has(baseParam) {
 			if _, err := ParseQuantityOp(valStr); err != nil {
 				return FilterExpr{}, fmt.Errorf("invalid quantity value %q for %s in _filter: %w", valStr, paramTok.val, err)
 			}

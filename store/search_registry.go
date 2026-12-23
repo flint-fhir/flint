@@ -3,18 +3,47 @@ package store
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
+// atomicParamSet stores an immutable copy-on-write map[string]bool snapshot
+// published via atomic.Pointer so hot-path readers stay lock-free and race-free
+// during runtime RegisterCustomSearchParam calls.
+type atomicParamSet struct {
+	p atomic.Pointer[map[string]bool]
+}
+
+func newAtomicParamSet(initial map[string]bool) *atomicParamSet {
+	s := &atomicParamSet{}
+	s.p.Store(&initial)
+	return s
+}
+
+func (s *atomicParamSet) has(code string) bool {
+	m := s.p.Load()
+	return m != nil && (*m)[code]
+}
+
+// add publishes a copy of the map containing code. Callers must hold customSearchParamMu.
+func (s *atomicParamSet) add(code string) {
+	cur := *s.p.Load()
+	if cur[code] {
+		return
+	}
+	next := cloneBoolMapWithKey(cur, code)
+	s.p.Store(&next)
+}
+
 var (
-	knownStringSearchParams = map[string]bool{
+	knownStringSearchParams = newAtomicParamSet(map[string]bool{
 		"family": true, "given": true, "name": true,
 		"address": true, "address-city": true, "address-state": true,
 		"address-postalcode": true, "address-country": true,
 		"phonetic": true, "lot-number": true, "series": true,
 		"title": true, "description": true, "udi-carrier": true, "device-name": true,
 		"value-string": true, "drug-name": true,
-	}
-	knownTokenSearchParams = map[string]bool{
+	})
+	knownTokenSearchParams = newAtomicParamSet(map[string]bool{
 		"identifier": true, "gender": true, "active": true,
 		"email": true, "phone": true, "telecom": true, "language": true,
 		"deceased": true, "status": true, "code": true,
@@ -40,8 +69,8 @@ var (
 		"do-not-perform": true, "event": true, "topic": true,
 		"contenttype": true,
 		"_tag":        true, "_security": true,
-	}
-	knownRefSearchParams = map[string]bool{
+	})
+	knownRefSearchParams = newAtomicParamSet(map[string]bool{
 		"organization": true, "general-practitioner": true,
 		"subject": true, "patient": true, "beneficiary": true, "encounter": true,
 		"performer": true, "asserter": true, "recorder": true,
@@ -63,8 +92,8 @@ var (
 		"formulary": true, "formulary-coverage": true,
 		"provider": true, "insurer": true, "payee": true, "coverage": true,
 		"enterer": true, "facility": true, "claim": true, "request": true, "requestor": true,
-	}
-	knownDateSearchParams = map[string]bool{
+	})
+	knownDateSearchParams = newAtomicParamSet(map[string]bool{
 		"birthdate": true, "date": true, "onset-date": true,
 		"authoredon": true, "authored": true, "issued": true, "last-date": true,
 		"collected": true, "period": true, "recorded": true, "created": true,
@@ -73,12 +102,12 @@ var (
 		"value-date":   true,
 		"service-date": true, "service-start-date": true, "billable-period-start": true,
 		"recorded-date": true, "effective-time": true, "effective": true,
-	}
-	knownQuantitySearchParams = map[string]bool{
+	})
+	knownQuantitySearchParams = newAtomicParamSet(map[string]bool{
 		"value-quantity":           true,
 		"component-value-quantity": true,
 		"combo-value-quantity":     true,
-	}
+	})
 	knownCompositeTokenQuantityParams = map[string]bool{
 		"code-value-quantity":           true,
 		"component-code-value-quantity": true,
@@ -95,7 +124,7 @@ var (
 	knownCompositeTokenStringParams = map[string]bool{
 		"code-value-string": true,
 	}
-	knownURISearchParams = map[string]bool{
+	knownURISearchParams = newAtomicParamSet(map[string]bool{
 		"url":              true,
 		"system":           true,
 		"source-uri":       true,
@@ -104,7 +133,7 @@ var (
 		"definition":       true,
 		"_profile":         true,
 		"_source":          true,
-	}
+	})
 	knownControlUnderscoreParams = map[string]bool{
 		"_id": true, "_lastUpdated": true, "_tag": true, "_profile": true,
 		"_security": true, "_source": true, "_text": true, "_content": true,
@@ -298,29 +327,17 @@ func RegisterCustomSearchParam(def CustomSearchParamDef) {
 
 	switch def.Type {
 	case "string":
-		if !knownStringSearchParams[def.Code] {
-			knownStringSearchParams = cloneBoolMapWithKey(knownStringSearchParams, def.Code)
-		}
+		knownStringSearchParams.add(def.Code)
 	case "token":
-		if !knownTokenSearchParams[def.Code] {
-			knownTokenSearchParams = cloneBoolMapWithKey(knownTokenSearchParams, def.Code)
-		}
+		knownTokenSearchParams.add(def.Code)
 	case "date":
-		if !knownDateSearchParams[def.Code] {
-			knownDateSearchParams = cloneBoolMapWithKey(knownDateSearchParams, def.Code)
-		}
+		knownDateSearchParams.add(def.Code)
 	case "quantity":
-		if !knownQuantitySearchParams[def.Code] {
-			knownQuantitySearchParams = cloneBoolMapWithKey(knownQuantitySearchParams, def.Code)
-		}
+		knownQuantitySearchParams.add(def.Code)
 	case "reference":
-		if !knownRefSearchParams[def.Code] {
-			knownRefSearchParams = cloneBoolMapWithKey(knownRefSearchParams, def.Code)
-		}
+		knownRefSearchParams.add(def.Code)
 	case "uri":
-		if !knownURISearchParams[def.Code] {
-			knownURISearchParams = cloneBoolMapWithKey(knownURISearchParams, def.Code)
-		}
+		knownURISearchParams.add(def.Code)
 	}
 }
 

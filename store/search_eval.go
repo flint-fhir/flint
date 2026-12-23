@@ -432,17 +432,17 @@ func SearchParamCategory(spName string) string {
 	customSearchParamMu.RLock()
 	defer customSearchParamMu.RUnlock()
 	switch {
-	case knownURISearchParams[base]:
+	case knownURISearchParams.has(base):
 		return "uri"
-	case knownStringSearchParams[base]:
+	case knownStringSearchParams.has(base):
 		return "string"
-	case knownDateSearchParams[base]:
+	case knownDateSearchParams.has(base):
 		return "date"
-	case knownQuantitySearchParams[base]:
+	case knownQuantitySearchParams.has(base):
 		return "quantity"
-	case knownRefSearchParams[base]:
+	case knownRefSearchParams.has(base):
 		return "reference"
-	case knownTokenSearchParams[base]:
+	case knownTokenSearchParams.has(base):
 		return "token"
 	default:
 		return ""
