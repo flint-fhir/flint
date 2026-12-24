@@ -21,6 +21,7 @@ func TestServer_CertifyEndpointAndRunner(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow integration/conformance test in -short mode")
 	}
+	t.Parallel()
 	db := openTestPostgres(t)
 	defer db.Close()
 

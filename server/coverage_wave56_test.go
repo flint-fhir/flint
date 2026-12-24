@@ -63,8 +63,12 @@ func TestWave56ServerCoverageHardening(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow integration/conformance test in -short mode")
 	}
+	t.Parallel()
 	db := openTestPostgres(t)
 	defer db.Close()
+	if err := postgres.RunMigrations(t.Context(), db); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
 	store := postgres.New(db)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := server.New(store, logger)

@@ -81,15 +81,15 @@ func ParseChainedParam(key, value string) (*ChainedParam, bool) {
 	switch {
 	case targetParam == "_id":
 		paramType = "id"
-	case targetMod == "text" || knownStringSearchParams[targetParam]:
+	case targetMod == "text" || knownStringSearchParams.has(targetParam):
 		paramType = "string"
-	case knownDateSearchParams[targetParam]:
+	case knownDateSearchParams.has(targetParam):
 		paramType = "date"
-	case knownQuantitySearchParams[targetParam]:
+	case knownQuantitySearchParams.has(targetParam):
 		paramType = "quantity"
-	case knownRefSearchParams[targetParam]:
+	case knownRefSearchParams.has(targetParam):
 		paramType = "reference"
-	case knownURISearchParams[targetParam] || ((targetMod == "below" || targetMod == "above") && !knownTokenSearchParams[targetParam] && !strings.Contains(value, "|")):
+	case knownURISearchParams.has(targetParam) || ((targetMod == "below" || targetMod == "above") && !knownTokenSearchParams.has(targetParam) && !strings.Contains(value, "|")):
 		paramType = "uri"
 	}
 
@@ -185,21 +185,21 @@ func ParseHasParam(key, value string) (*HasParam, bool, error) {
 	switch {
 	case searchBase == "_id":
 		paramType = "id"
-	case searchMod == "text" || knownStringSearchParams[searchBase]:
+	case searchMod == "text" || knownStringSearchParams.has(searchBase):
 		paramType = "string"
-	case knownDateSearchParams[searchBase]:
+	case knownDateSearchParams.has(searchBase):
 		paramType = "date"
 		if _, err := ParseDateOp(value); err != nil {
 			return nil, true, fmt.Errorf("invalid _has date value %s=%q: %w", key, value, err)
 		}
-	case knownQuantitySearchParams[searchBase]:
+	case knownQuantitySearchParams.has(searchBase):
 		paramType = "quantity"
 		if _, err := ParseQuantityOp(value); err != nil {
 			return nil, true, fmt.Errorf("invalid _has quantity value %s=%q: %w", key, value, err)
 		}
-	case knownRefSearchParams[searchBase]:
+	case knownRefSearchParams.has(searchBase):
 		paramType = "reference"
-	case knownURISearchParams[searchBase]:
+	case knownURISearchParams.has(searchBase):
 		paramType = "uri"
 	}
 

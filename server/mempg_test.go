@@ -19,11 +19,6 @@ import (
 	"github.com/flint-fhir/flint/store"
 )
 
-var (
-	memPGOnce   sync.Once
-	globalMemPG = newMemPGStore()
-)
-
 func canUseMemPGFallback(testName string) bool {
 	for _, skipPrefix := range []string{
 		"TestServer_Integration",
@@ -38,16 +33,21 @@ func canUseMemPGFallback(testName string) bool {
 	return true
 }
 
+type memPGConnector struct {
+	store *memPGStore
+}
+
+func (c *memPGConnector) Connect(_ context.Context) (driver.Conn, error) {
+	return &memPGConn{store: c.store}, nil
+}
+
+func (c *memPGConnector) Driver() driver.Driver {
+	return &memPGDriver{store: c.store}
+}
+
 func openMemPostgres(t *testing.T) *sql.DB {
 	t.Helper()
-	memPGOnce.Do(func() {
-		sql.Register("flintmempg", &memPGDriver{store: globalMemPG})
-	})
-	db, err := sql.Open("flintmempg", "mem")
-	if err != nil {
-		t.Fatalf("open flintmempg: %v", err)
-	}
-	return db
+	return sql.OpenDB(&memPGConnector{store: newMemPGStore()})
 }
 
 type memResRecord struct {

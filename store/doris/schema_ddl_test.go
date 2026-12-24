@@ -1,6 +1,7 @@
 package doris_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/flint-fhir/flint/gen/go/dorisschema"
 	"github.com/flint-fhir/flint/store/doris"
 )
 
@@ -419,12 +421,31 @@ func TestDoris4xDDLHardConstraints(t *testing.T) {
 	assert.Equal(t, len(ddls), qualifiedCount)
 	assert.Greater(t, booleanColChecks, 0, "expected boolean columns across Doris schemas to be verified")
 
-	// Also verify generated Iceberg v2 DDL files are zero-blob / zero-JSON / zero-STRUCT.
+	// Verify generated Iceberg v2 DDL directly from tracked dorisschema descriptors
+	// is zero-blob / zero-JSON / zero-STRUCT (always enforced, even when gen/doris/ is absent in CI).
+	allIcebergTables := make([]dorisschema.DorisTableDescriptor, 0, len(dorisschema.CoreTablesDorisTables)+len(dorisschema.ChildAndSharedDorisTables))
+	allIcebergTables = append(allIcebergTables, dorisschema.CoreTablesDorisTables...)
+	allIcebergTables = append(allIcebergTables, dorisschema.ChildAndSharedDorisTables...)
+	icebergCount := 0
+	for _, tbl := range allIcebergTables {
+		iceDDL := tbl.BuildIcebergCreateTableSQL("tenant_test")
+		if iceDDL == "" {
+			continue
+		}
+		icebergCount++
+		assert.False(t, reForbiddenZeroBlob.MatchString(iceDDL), "iceberg DDL for %s contains forbidden blob/JSON/STRUCT token", tbl.TableName)
+	}
+	assert.Greater(t, icebergCount, 0, "expected generated Iceberg v2 DDL statements to be verified")
+
+	// Also verify gitignored buf-generated Iceberg v2 SQL files when present locally.
 	for _, rel := range []string{
 		filepath.Join("..", "..", "gen", "doris", "proto", "flint", "doris", "v1", "core_tables_iceberg.sql"),
 		filepath.Join("..", "..", "gen", "doris", "proto", "flint", "doris", "v1", "child_and_shared_iceberg.sql"),
 	} {
 		raw, err := os.ReadFile(rel)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		require.NoError(t, err, "read %s", rel)
 		assert.False(t, reForbiddenZeroBlob.Match(raw), "iceberg DDL %s contains forbidden blob/JSON/STRUCT token", rel)
 	}

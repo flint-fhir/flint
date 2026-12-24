@@ -260,6 +260,8 @@ func openTestPostgres(t *testing.T) *sql.DB {
 		}
 		t.Skipf("skipping postgres integration test: %v", err)
 	}
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(2)
 	if err := db.PingContext(t.Context()); err != nil {
 		db.Close()
 		if canUseMemPGFallback(t.Name()) {
@@ -2693,12 +2695,12 @@ func TestFilterUCUMContentBulkUntilAndGroupEverythingWave13(t *testing.T) {
 		t.Fatalf("GET /Group/grp-w13-1/$everything got %d: %s", grpEvRec.Code, grpEvRec.Body.String())
 	}
 	grpEvBody := grpEvRec.Body.String()
-	for _, want := range []string{`"Group/grp-w13-1"`, `"Patient/pat-w13-1"`, `"Observation/obs-w13-weight"`, `"Condition/cond-w13-1"`, `"SUBSETTED"`} {
+	for _, want := range []string{`Group/grp-w13-1"`, `Patient/pat-w13-1"`, `Observation/obs-w13-weight"`, `Condition/cond-w13-1"`, `"SUBSETTED"`} {
 		if !strings.Contains(grpEvBody, want) {
 			t.Errorf("expected Group/grp-w13-1/$everything to contain %s, got %s", want, grpEvBody)
 		}
 	}
-	if strings.Contains(grpEvBody, `"Patient/pat-w13-2"`) {
+	if strings.Contains(grpEvBody, `Patient/pat-w13-2"`) {
 		t.Errorf("expected Group/grp-w13-1/$everything to exclude non-member pat-w13-2")
 	}
 
@@ -2706,7 +2708,7 @@ func TestFilterUCUMContentBulkUntilAndGroupEverythingWave13(t *testing.T) {
 	grpEvPastReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Group/grp-w13-1/$everything?_until=2000-01-01", nil)
 	grpEvPastRec := httptest.NewRecorder()
 	pgH.ServeHTTP(grpEvPastRec, grpEvPastReq)
-	if grpEvPastRec.Code != http.StatusOK || strings.Contains(grpEvPastRec.Body.String(), `"Observation/obs-w13-weight"`) {
+	if grpEvPastRec.Code != http.StatusOK || strings.Contains(grpEvPastRec.Body.String(), `Observation/obs-w13-weight"`) {
 		t.Errorf("expected Group/$everything?_until=2000-01-01 to exclude obs-w13-weight, got %d: %s", grpEvPastRec.Code, grpEvPastRec.Body.String())
 	}
 

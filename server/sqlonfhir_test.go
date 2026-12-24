@@ -380,6 +380,7 @@ func TestProto3WireHTTPTransport_CreateUpdateReadVReadAndSearch(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow integration/conformance test in -short mode")
 	}
+	t.Parallel()
 	db := openMemPostgres(t)
 	defer db.Close()
 

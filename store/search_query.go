@@ -33,16 +33,16 @@ func IsKnownSearchParam(key string) bool {
 			}
 		}
 	}
-	return knownStringSearchParams[base] ||
-		knownTokenSearchParams[base] ||
-		knownRefSearchParams[base] ||
-		knownDateSearchParams[base] ||
-		knownQuantitySearchParams[base] ||
+	return knownStringSearchParams.has(base) ||
+		knownTokenSearchParams.has(base) ||
+		knownRefSearchParams.has(base) ||
+		knownDateSearchParams.has(base) ||
+		knownQuantitySearchParams.has(base) ||
 		knownCompositeTokenQuantityParams[base] ||
 		knownCompositeTokenTokenParams[base] ||
 		knownCompositeTokenDateParams[base] ||
 		knownCompositeTokenStringParams[base] ||
-		knownURISearchParams[base]
+		knownURISearchParams.has(base)
 }
 
 // isSearchableUnderscoreParam returns true for standard FHIR R4 Resource.meta search
@@ -235,13 +235,13 @@ func ValidateSearchQuery(q url.Values) error {
 				}
 				continue
 			}
-			if knownDateSearchParams[baseKey] {
+			if knownDateSearchParams.has(baseKey) {
 				for part := range strings.SplitSeq(val, ",") {
 					if _, err := ParseDateOp(part); err != nil {
 						return fmt.Errorf("invalid date parameter %s=%q: %w", key, val, err)
 					}
 				}
-			} else if knownQuantitySearchParams[baseKey] {
+			} else if knownQuantitySearchParams.has(baseKey) {
 				for part := range strings.SplitSeq(val, ",") {
 					if _, err := ParseQuantityOp(part); err != nil {
 						return fmt.Errorf("invalid quantity parameter %s=%q: %w", key, val, err)
@@ -457,22 +457,22 @@ func BuildSearchParamsFromQuery(tenant, resType string, q url.Values) SearchPara
 					params.CompositeTokenStrings = append(params.CompositeTokenStrings, orGroup)
 				}
 			}
-		case knownURISearchParams[baseKey]:
+		case knownURISearchParams.has(baseKey):
 			params.URIs[key] = value
 			params.URIFilters[key] = append(params.URIFilters[key], values...)
-		case knownStringSearchParams[baseKey]:
+		case knownStringSearchParams.has(baseKey):
 			params.Strings[key] = value
 			params.StringFilters[key] = append(params.StringFilters[key], values...)
-		case knownTokenSearchParams[baseKey]:
+		case knownTokenSearchParams.has(baseKey):
 			params.Tokens[key] = value
 			params.TokenFilters[key] = append(params.TokenFilters[key], values...)
-		case knownRefSearchParams[baseKey]:
+		case knownRefSearchParams.has(baseKey):
 			params.References[key] = value
 			params.ReferenceFilters[key] = append(params.ReferenceFilters[key], values...)
 		case (mod == "below" || mod == "above") && !strings.Contains(value, "|"):
 			params.URIs[key] = value
 			params.URIFilters[key] = append(params.URIFilters[key], values...)
-		case knownDateSearchParams[baseKey]:
+		case knownDateSearchParams.has(baseKey):
 			for _, rawVal := range values {
 				for part := range strings.SplitSeq(rawVal, ",") {
 					if dOp, err := ParseDateOp(part); err == nil {
@@ -483,7 +483,7 @@ func BuildSearchParamsFromQuery(tenant, resType string, q url.Values) SearchPara
 					}
 				}
 			}
-		case knownQuantitySearchParams[baseKey]:
+		case knownQuantitySearchParams.has(baseKey):
 			for _, rawVal := range values {
 				for part := range strings.SplitSeq(rawVal, ",") {
 					if qOp, err := ParseQuantityOp(part); err == nil {
@@ -539,12 +539,12 @@ func ParseIfNoneExist(tenant, resType, rawHeader string) (SearchParams, error) {
 				return SearchParams{}, fmt.Errorf("If-None-Exist query %q contains empty parameter value for %q", rawHeader, k)
 			}
 		}
-		if len(vals) > 1 && k != "_lastUpdated" && !knownDateSearchParams[k] && !knownQuantitySearchParams[k] && !knownCompositeTokenQuantityParams[k] {
+		if len(vals) > 1 && k != "_lastUpdated" && !knownDateSearchParams.has(k) && !knownQuantitySearchParams.has(k) && !knownCompositeTokenQuantityParams[k] {
 			if ch, ok := ParseChainedParam(k, vals[0]); !ok || (ch.ParamType != "date" && ch.ParamType != "quantity") {
 				return SearchParams{}, fmt.Errorf("If-None-Exist query %q contains multiple values for non-range parameter %q", rawHeader, k)
 			}
 		}
-		if (k == "_id" || knownRefSearchParams[k]) && strings.Contains(vals[0], ",") {
+		if (k == "_id" || knownRefSearchParams.has(k)) && strings.Contains(vals[0], ",") {
 			return SearchParams{}, fmt.Errorf("If-None-Exist query %q cannot contain comma-separated values for %q", rawHeader, k)
 		}
 	}

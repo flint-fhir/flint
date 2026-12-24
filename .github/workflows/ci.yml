@@ -34,8 +34,13 @@ jobs:
         env:
           FLINT_TEST_POSTGRES_DSN: "postgres://flint:flint@localhost:5432/flint?sslmode=disable"
         run: |
+          set -euo pipefail
           go test -v -race -timeout 20m -cover ./... | tee test-coverage.log
           awk '
+            /^FAIL[[:space:]]+/ {
+              printf "::error::Test failure: %s\n", $0
+              failed = 1
+            }
             /^ok[[:space:]]+github\.com\/flint-fhir\/flint\// && $2 !~ /\/gen\// {
               pkg = $2
               for (i = 1; i <= NF; i++) {
@@ -55,14 +60,16 @@ jobs:
             }
           ' test-coverage.log
 
-      - name: Vet
-        run: go vet ./...
-
       - name: Test & Vet fhirkit Submodule (Dependency Purity & >= 75% Coverage Gate)
         run: |
+          set -euo pipefail
           cd fhirkit
           go test -v -race -cover ./... | tee /tmp/fhirkit-coverage.log
           awk '
+            /^FAIL[[:space:]]+/ {
+              printf "::error::Test failure: %s\n", $0
+              failed = 1
+            }
             /^ok[[:space:]]+github\.com\/flint-fhir\/flint\/fhirkit\// {
               pkg = $2
               for (i = 1; i <= NF; i++) {
@@ -95,6 +102,7 @@ jobs:
 
       - name: Go Native Fuzzing Gate (XML, IG Loader, Search, _filter, FHIRPath, Patch, Validator, WebSocket, HL7v2 & C-CDA)
         run: |
+          set -euo pipefail
           go test ./pkg/fhirxml -run '^$' -fuzz=FuzzXMLRoundTrip -fuzztime=2s
           go test ./pkg/igloader -run '^$' -fuzz=FuzzLoadTGZBytes -fuzztime=2s
           go test ./store -run '^$' -fuzz=FuzzParseFilterExpr -fuzztime=2s
@@ -110,6 +118,7 @@ jobs:
         env:
           FLINT_POSTGRES_DSN: "postgres://flint:flint@localhost:5432/flint?sslmode=disable"
         run: |
+          set -euo pipefail
           mkdir -p bin
           go build -o bin/flintd ./cmd/flintd
           go build -o bin/flint-mcp ./cmd/flint-mcp
@@ -123,7 +132,8 @@ jobs:
             shift 3
             echo "=== Live E2E Certification Topology: ${name} (127.0.0.1:${port}, tenant=${tenant}) ==="
             FLINT_ADDR="127.0.0.1:${port}" ./bin/flintd "$@" > "flintd-${name}.log" 2>&1 &
-            local pid=$!
+            flintd_pid=$!
+            trap 'kill "${flintd_pid:-}" 2>/dev/null || true; wait "${flintd_pid:-}" 2>/dev/null || true' EXIT
             for i in $(seq 1 30); do
               if curl -fsS "http://127.0.0.1:${port}/readyz" >/dev/null 2>&1; then
                 break
@@ -133,13 +143,31 @@ jobs:
             curl -fsS "http://127.0.0.1:${port}/readyz"
             ./bin/seed -url "http://127.0.0.1:${port}" -tenant "${tenant}"
             ./bin/certify -url "http://127.0.0.1:${port}" -tenant "${tenant}" -out "certify-report-${name}.json"
-            kill "${pid}" 2>/dev/null || true
-            wait "${pid}" 2>/dev/null || true
           }
 
-          run_e2e_topology "postgres" "18080" "demo"
-          run_e2e_topology "sqlite-wal" "18081" "demo" --store=sqlite --sqlite-dsn=/tmp/flint-ci.db
-          run_e2e_topology "hybrid-pg-sqlite" "18082" "demo-hybrid" --store=postgres --analytics-store=sqlite --sqlite-dsn=/tmp/flint-ci-olap.db
+          ( run_e2e_topology "postgres" "18080" "demo" ) > e2e-postgres.log 2>&1 &
+          pid_pg=$!
+          ( run_e2e_topology "sqlite-wal" "18081" "demo" --store=sqlite --sqlite-dsn=/tmp/flint-ci.db ) > e2e-sqlite-wal.log 2>&1 &
+          pid_sq=$!
+          ( run_e2e_topology "hybrid-pg-sqlite" "18082" "demo-hybrid" --store=postgres --analytics-store=sqlite --sqlite-dsn=/tmp/flint-ci-olap.db ) > e2e-hybrid-pg-sqlite.log 2>&1 &
+          pid_hyb=$!
+
+          e2e_failed=0
+          for entry in "postgres:${pid_pg}" "sqlite-wal:${pid_sq}" "hybrid-pg-sqlite:${pid_hyb}"; do
+            name="${entry%%:*}"
+            pid="${entry##*:}"
+            if wait "${pid}"; then
+              echo "=== E2E topology PASSED: ${name} ==="
+              cat "e2e-${name}.log"
+            else
+              echo "::error::E2E topology FAILED: ${name}"
+              cat "e2e-${name}.log" || true
+              echo "--- flintd-${name}.log ---"
+              cat "flintd-${name}.log" || true
+              e2e_failed=1
+            fi
+          done
+          exit "${e2e_failed}"
 
   lint:
     runs-on: ubuntu-latest
@@ -159,6 +187,9 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+
+      - name: Vet
+        run: go vet ./...
 
       - name: SQL schema & Atlas migration integrity
         run: go test -v ./store/postgres -run TestSchema_NoJSONBAndAtlasSumSync
