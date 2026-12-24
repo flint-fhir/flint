@@ -21,6 +21,7 @@ func (b *searchQueryBuilder) appendStringFilters(params SearchParams) {
 	for spKey, filterVals := range stringFilters {
 		baseName, modifier := store.SplitParamModifier(spKey)
 		for _, rawVal := range filterVals {
+			savedArgsLen := len(b.args)
 			var orConds []string
 			b.joinIdx++
 			alias := fmt.Sprintf("s%d", b.joinIdx)
@@ -52,12 +53,14 @@ func (b *searchQueryBuilder) appendStringFilters(params SearchParams) {
 					b.args = append(b.args, escapeLikePattern(v)+"%")
 				}
 			}
-			if len(orConds) > 0 {
-				b.joins = append(b.joins, fmt.Sprintf(
-					"JOIN spidx_string %s ON %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s AND (%s)",
-					alias, alias, alias, alias, spNameCond, strings.Join(orConds, " OR "),
-				))
+			if len(orConds) == 0 {
+				b.args = b.args[:savedArgsLen]
+				continue
 			}
+			b.joins = append(b.joins, fmt.Sprintf(
+				"JOIN spidx_string %s ON %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s AND (%s)",
+				alias, alias, alias, alias, spNameCond, strings.Join(orConds, " OR "),
+			))
 		}
 	}
 }
@@ -78,6 +81,7 @@ func (b *searchQueryBuilder) appendTokenFilters(params SearchParams) {
 			spColName = baseName + ":of-type"
 		}
 		for _, rawVal := range filterVals {
+			savedArgsLen := len(b.args)
 			b.joinIdx++
 			alias := fmt.Sprintf("t%d", b.joinIdx)
 			spIdx := len(b.args) + 1
@@ -125,6 +129,7 @@ func (b *searchQueryBuilder) appendTokenFilters(params SearchParams) {
 				}
 			}
 			if len(orConds) == 0 {
+				b.args = b.args[:savedArgsLen]
 				continue
 			}
 			if modifier == "not" {
@@ -215,6 +220,7 @@ func (b *searchQueryBuilder) appendReferenceFilters(params SearchParams) {
 		baseName, modType := store.SplitParamModifier(spKey)
 		if strings.EqualFold(modType, "identifier") {
 			for _, rawVal := range filterVals {
+				savedArgsLen := len(b.args)
 				b.joinIdx++
 				rfAlias := fmt.Sprintf("rf%d", b.joinIdx)
 				rtAlias := fmt.Sprintf("rt%d", b.joinIdx)
@@ -255,18 +261,21 @@ func (b *searchQueryBuilder) appendReferenceFilters(params SearchParams) {
 						ltConds = append(ltConds, fmt.Sprintf("(%s.sp_value = $%d)", ltAlias, cIdx))
 					}
 				}
-				if len(rtConds) > 0 {
-					fmt.Fprintf(&b.whereExtraBuf,
-						" AND (EXISTS (SELECT 1 FROM spidx_reference %s JOIN spidx_token %s ON %s.tenant_id = %s.tenant_id AND (%s.res_type = %s.target_type OR %s.target_type = '') AND %s.res_id = %s.target_id AND %s.sp_name = 'identifier' WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)))",
-						rfAlias, rtAlias, rtAlias, rfAlias, rtAlias, rfAlias, rfAlias, rtAlias, rfAlias, rtAlias,
-						rfAlias, rfAlias, rfAlias, rfAlias, baseIdx, strings.Join(rtConds, " OR "),
-						ltAlias, ltAlias, ltAlias, ltAlias, ltAlias, logicalIdx, strings.Join(ltConds, " OR "),
-					)
+				if len(rtConds) == 0 {
+					b.args = b.args[:savedArgsLen]
+					continue
 				}
+				fmt.Fprintf(&b.whereExtraBuf,
+					" AND (EXISTS (SELECT 1 FROM spidx_reference %s JOIN spidx_token %s ON %s.tenant_id = %s.tenant_id AND (%s.res_type = %s.target_type OR %s.target_type = '') AND %s.res_id = %s.target_id AND %s.sp_name = 'identifier' WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)))",
+					rfAlias, rtAlias, rtAlias, rfAlias, rtAlias, rfAlias, rfAlias, rtAlias, rfAlias, rtAlias,
+					rfAlias, rfAlias, rfAlias, rfAlias, baseIdx, strings.Join(rtConds, " OR "),
+					ltAlias, ltAlias, ltAlias, ltAlias, ltAlias, logicalIdx, strings.Join(ltConds, " OR "),
+				)
 			}
 			continue
 		}
 		for _, rawVal := range filterVals {
+			savedArgsLen := len(b.args)
 			b.joinIdx++
 			alias := fmt.Sprintf("rf%d", b.joinIdx)
 			spIdx := len(b.args) + 1
@@ -289,12 +298,14 @@ func (b *searchQueryBuilder) appendReferenceFilters(params SearchParams) {
 					b.args = append(b.args, item)
 				}
 			}
-			if len(orConds) > 0 {
-				b.joins = append(b.joins, fmt.Sprintf(
-					"JOIN spidx_reference %s ON %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)",
-					alias, alias, alias, alias, alias, spIdx, strings.Join(orConds, " OR "),
-				))
+			if len(orConds) == 0 {
+				b.args = b.args[:savedArgsLen]
+				continue
 			}
+			b.joins = append(b.joins, fmt.Sprintf(
+				"JOIN spidx_reference %s ON %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)",
+				alias, alias, alias, alias, alias, spIdx, strings.Join(orConds, " OR "),
+			))
 		}
 	}
 }
@@ -311,6 +322,7 @@ func (b *searchQueryBuilder) appendURIFilters(params SearchParams) {
 	for spKey, filterVals := range uriFilters {
 		baseName, modifier := store.SplitParamModifier(spKey)
 		for _, rawVal := range filterVals {
+			savedArgsLen := len(b.args)
 			b.joinIdx++
 			uAlias := fmt.Sprintf("u%d", b.joinIdx)
 			utAlias := fmt.Sprintf("ut%d", b.joinIdx)
@@ -345,13 +357,15 @@ func (b *searchQueryBuilder) appendURIFilters(params SearchParams) {
 					utConds = append(utConds, fmt.Sprintf("(%s.sp_value = $%d)", utAlias, p1))
 				}
 			}
-			if len(uConds) > 0 {
-				fmt.Fprintf(&b.whereExtraBuf,
-					" AND (EXISTS (SELECT 1 FROM spidx_uri %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)))",
-					uAlias, uAlias, uAlias, uAlias, uAlias, spIdx, strings.Join(uConds, " OR "),
-					utAlias, utAlias, utAlias, utAlias, utAlias, spIdx, strings.Join(utConds, " OR "),
-				)
+			if len(uConds) == 0 {
+				b.args = b.args[:savedArgsLen]
+				continue
 			}
+			fmt.Fprintf(&b.whereExtraBuf,
+				" AND (EXISTS (SELECT 1 FROM spidx_uri %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s.res_type = r.res_type AND %s.res_id = r.res_id AND %s.sp_name = $%d AND (%s)))",
+				uAlias, uAlias, uAlias, uAlias, uAlias, spIdx, strings.Join(uConds, " OR "),
+				utAlias, utAlias, utAlias, utAlias, utAlias, spIdx, strings.Join(utConds, " OR "),
+			)
 		}
 	}
 }

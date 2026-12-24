@@ -1428,6 +1428,61 @@ func TestStore_Integration(t *testing.T) {
 		}
 	})
 
+	t.Run("SearchAndConditionalDeleteEmptyFilterValues", func(t *testing.T) {
+		searchCases := []postgres.SearchParams{
+			{TenantID: "test-tenant", ResType: "Patient", StringFilters: map[string][]string{"family": {"", ","}}},
+			{TenantID: "test-tenant", ResType: "Observation", StringFilters: map[string][]string{"code:text": {""}}},
+			{TenantID: "test-tenant", ResType: "Patient", TokenFilters: map[string][]string{"identifier": {""}, "status": {" , "}}},
+			{TenantID: "test-tenant", ResType: "Patient", TokenFilters: map[string][]string{"identifier:of-type": {"invalid-no-pipes"}}},
+			{TenantID: "test-tenant", ResType: "Observation", ReferenceFilters: map[string][]string{"subject": {""}}},
+			{TenantID: "test-tenant", ResType: "Observation", ReferenceFilters: map[string][]string{"subject:identifier": {""}}},
+			{TenantID: "test-tenant", ResType: "ValueSet", URIFilters: map[string][]string{"url": {""}}},
+			{
+				TenantID: "test-tenant",
+				ResType:  "Observation",
+				Chained: []postgres.ChainedParam{
+					{Hops: []postgres.ChainedHop{{RefParam: "patient", TargetType: "Patient"}}, TargetParam: "identifier", ParamType: "token", Value: " , "},
+					{Hops: []postgres.ChainedHop{{RefParam: "patient", TargetType: "Patient"}}, TargetParam: "organization", ParamType: "reference", Value: ""},
+					{Hops: []postgres.ChainedHop{{RefParam: "patient", TargetType: "Patient"}}, TargetParam: "url", ParamType: "uri", Value: ""},
+					{Hops: []postgres.ChainedHop{{RefParam: "patient", TargetType: "Patient"}}, TargetParam: "family", ParamType: "string", Value: ""},
+				},
+			},
+			{
+				TenantID:         "test-tenant",
+				ResType:          "Patient",
+				StringFilters:    map[string][]string{"family": {"", "smith"}},
+				TokenFilters:     map[string][]string{"identifier:of-type": {"bad"}, "status": {"active"}},
+				ReferenceFilters: map[string][]string{"organization": {""}, "organization:identifier": {""}},
+				URIFilters:       map[string][]string{"url": {""}},
+			},
+		}
+		for i, sp := range searchCases {
+			if _, err := store.Search(ctx, sp); err != nil {
+				t.Fatalf("search case %d failed: %v", i, err)
+			}
+		}
+
+		delCases := []postgres.SearchParams{
+			{
+				TenantID:      "test-tenant",
+				ResType:       "Patient",
+				ID:            "nonexistent-id",
+				StringFilters: map[string][]string{"family": {"", "smith"}},
+			},
+			{
+				TenantID:     "test-tenant",
+				ResType:      "Patient",
+				ID:           "nonexistent-id",
+				TokenFilters: map[string][]string{"identifier:of-type": {"bad"}},
+			},
+		}
+		for i, dp := range delCases {
+			if _, err := store.ConditionalDeleteResources(ctx, "test-tenant", "Patient", dp, 1, nil); err != nil {
+				t.Fatalf("conditional delete case %d failed: %v", i, err)
+			}
+		}
+	})
+
 	// Clean up
 	_ = postgres.PurgeTenant(ctx, db, "test-tenant")
 	db.ExecContext(ctx, "DELETE FROM fhir_oauth_refresh_token WHERE subject = 'inferno-client'")
