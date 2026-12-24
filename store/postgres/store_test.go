@@ -32,6 +32,7 @@ func TestStore_Integration(t *testing.T) {
 		t.Skipf("skipping Postgres integration test (open failed): %v", err)
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(8)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -1344,6 +1345,86 @@ func TestStore_Integration(t *testing.T) {
 		}
 		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM public.fhir_resource WHERE tenant_id = $1 AND res_id = 'pat-schema-1'", tenantID).Scan(&inPublicSchema); err != nil || inPublicSchema != 0 {
 			t.Fatalf("expected 0 rows in public.fhir_resource for schema-isolated tenant, got %d (err=%v)", inPublicSchema, err)
+		}
+	})
+
+	t.Run("RunMigrationsConcurrentTenantDrop", func(t *testing.T) {
+		const schemaName = "tenant_mig006_race_test"
+		defer func() {
+			_, _ = db.ExecContext(ctx, "DROP SCHEMA IF EXISTS "+schemaName+" CASCADE")
+		}()
+
+		var wg sync.WaitGroup
+		errCh := make(chan error, 2)
+
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				stmts := []string{
+					"CREATE SCHEMA IF NOT EXISTS " + schemaName,
+					"CREATE TABLE IF NOT EXISTS " + schemaName + ".fhir_audit_event (id TEXT)",
+					"CREATE TABLE IF NOT EXISTS " + schemaName + ".fhir_export_job (id TEXT)",
+					"DROP SCHEMA IF EXISTS " + schemaName + " CASCADE",
+				}
+				for _, stmt := range stmts {
+					if _, err := db.ExecContext(ctx, stmt); err != nil {
+						errCh <- fmt.Errorf("tenant schema cycle iter %d (%s): %w", i, stmt, err)
+						return
+					}
+				}
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				if err := postgres.RunMigrations(ctx, db); err != nil {
+					errCh <- fmt.Errorf("RunMigrations iter %d: %w", i, err)
+					return
+				}
+			}
+		}()
+
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("concurrent migration/tenant-drop failed: %v", err)
+		}
+
+		// Verify migration 006 still backfills missing columns for a surviving legacy tenant schema.
+		for _, stmt := range []string{
+			"DROP SCHEMA IF EXISTS " + schemaName + " CASCADE",
+			"CREATE SCHEMA " + schemaName,
+			"CREATE TABLE " + schemaName + ".fhir_audit_event (id TEXT)",
+			"CREATE TABLE " + schemaName + ".fhir_export_job (id TEXT)",
+		} {
+			if _, err := db.ExecContext(ctx, stmt); err != nil {
+				t.Fatalf("setup legacy tenant schema (%s): %v", stmt, err)
+			}
+		}
+		if err := postgres.RunMigrations(ctx, db); err != nil {
+			t.Fatalf("RunMigrations on legacy tenant schema: %v", err)
+		}
+
+		var auditCols, exportCols int
+		if err := db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = $1 AND table_name = 'fhir_audit_event' AND column_name IN ('trace_id', 'span_id')
+		`, schemaName).Scan(&auditCols); err != nil {
+			t.Fatalf("count audit columns: %v", err)
+		}
+		if auditCols != 2 {
+			t.Fatalf("expected 2 migrated columns on %s.fhir_audit_event, got %d", schemaName, auditCols)
+		}
+		if err := db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = $1 AND table_name = 'fhir_export_job' AND column_name IN ('status', 'err_msg', 'output_format', 'cancel_requested')
+		`, schemaName).Scan(&exportCols); err != nil {
+			t.Fatalf("count export job columns: %v", err)
+		}
+		if exportCols != 4 {
+			t.Fatalf("expected 4 migrated columns on %s.fhir_export_job, got %d", schemaName, exportCols)
 		}
 	})
 
