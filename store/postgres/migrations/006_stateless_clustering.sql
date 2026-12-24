@@ -65,21 +65,39 @@ BEGIN
         IF EXISTS (
             SELECT 1 FROM information_schema.tables
             WHERE table_schema = s.schema_name AND table_name = 'fhir_audit_event'
-        ) THEN
-            EXECUTE format(
-                'ALTER TABLE %I.fhir_audit_event ADD COLUMN IF NOT EXISTS trace_id TEXT NOT NULL DEFAULT '''', ADD COLUMN IF NOT EXISTS span_id TEXT NOT NULL DEFAULT ''''',
-                s.schema_name
-            );
+        ) AND (
+            SELECT COUNT(*) FROM information_schema.columns
+            WHERE table_schema = s.schema_name
+              AND table_name = 'fhir_audit_event'
+              AND column_name IN ('trace_id', 'span_id')
+        ) < 2 THEN
+            BEGIN
+                EXECUTE format(
+                    'ALTER TABLE %I.fhir_audit_event ADD COLUMN IF NOT EXISTS trace_id TEXT NOT NULL DEFAULT '''', ADD COLUMN IF NOT EXISTS span_id TEXT NOT NULL DEFAULT ''''',
+                    s.schema_name
+                );
+            EXCEPTION WHEN invalid_schema_name OR undefined_table THEN
+                NULL;
+            END;
         END IF;
 
         IF EXISTS (
             SELECT 1 FROM information_schema.tables
             WHERE table_schema = s.schema_name AND table_name = 'fhir_export_job'
-        ) THEN
-            EXECUTE format(
-                'ALTER TABLE %I.fhir_export_job ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT ''complete'', ADD COLUMN IF NOT EXISTS err_msg TEXT NOT NULL DEFAULT '''', ADD COLUMN IF NOT EXISTS output_format TEXT NOT NULL DEFAULT '''', ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE',
-                s.schema_name
-            );
+        ) AND (
+            SELECT COUNT(*) FROM information_schema.columns
+            WHERE table_schema = s.schema_name
+              AND table_name = 'fhir_export_job'
+              AND column_name IN ('status', 'err_msg', 'output_format', 'cancel_requested')
+        ) < 4 THEN
+            BEGIN
+                EXECUTE format(
+                    'ALTER TABLE %I.fhir_export_job ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT ''complete'', ADD COLUMN IF NOT EXISTS err_msg TEXT NOT NULL DEFAULT '''', ADD COLUMN IF NOT EXISTS output_format TEXT NOT NULL DEFAULT '''', ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE',
+                    s.schema_name
+                );
+            EXCEPTION WHEN invalid_schema_name OR undefined_table THEN
+                NULL;
+            END;
         END IF;
     END LOOP;
 END;
