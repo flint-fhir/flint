@@ -801,6 +801,8 @@ func TestProperty_StatefulStoreDifferentialMachine(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)
 		}
+		db.SetMaxOpenConns(4)
+		db.SetMaxIdleConns(2)
 		t.Cleanup(func() { _ = db.Close() })
 		if err := postgres.RunMigrations(ctx, db); err != nil {
 			t.Fatalf("postgres migrations: %v", err)

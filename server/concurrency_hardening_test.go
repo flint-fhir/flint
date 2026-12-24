@@ -273,6 +273,8 @@ func TestConcurrency_IfNoneExistConditionalCreateContention(t *testing.T) {
 			start := make(chan struct{})
 			var wg sync.WaitGroup
 			var c201, c200, cOther atomic.Int32
+			var otherMu sync.Mutex
+			var otherDetails []string
 
 			for range workers {
 				wg.Add(1)
@@ -282,6 +284,9 @@ func TestConcurrency_IfNoneExistConditionalCreateContention(t *testing.T) {
 					req, err := http.NewRequest(http.MethodPost, ts.URL+"/fhir/r4/"+tenant+"/Patient", bytes.NewReader(bodyBytes))
 					if err != nil {
 						cOther.Add(1)
+						otherMu.Lock()
+						otherDetails = append(otherDetails, fmt.Sprintf("newreq err=%v", err))
+						otherMu.Unlock()
 						return
 					}
 					req.Header.Set("Content-Type", "application/fhir+json")
@@ -289,9 +294,12 @@ func TestConcurrency_IfNoneExistConditionalCreateContention(t *testing.T) {
 					resp, err := ts.Client().Do(req)
 					if err != nil {
 						cOther.Add(1)
+						otherMu.Lock()
+						otherDetails = append(otherDetails, fmt.Sprintf("http err=%v", err))
+						otherMu.Unlock()
 						return
 					}
-					_, _ = io.Copy(io.Discard, resp.Body)
+					rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 					resp.Body.Close()
 
 					switch resp.StatusCode {
@@ -301,6 +309,9 @@ func TestConcurrency_IfNoneExistConditionalCreateContention(t *testing.T) {
 						c200.Add(1)
 					default:
 						cOther.Add(1)
+						otherMu.Lock()
+						otherDetails = append(otherDetails, fmt.Sprintf("status=%d body=%s", resp.StatusCode, string(rawResp)))
+						otherMu.Unlock()
 					}
 				}()
 			}
@@ -309,8 +320,8 @@ func TestConcurrency_IfNoneExistConditionalCreateContention(t *testing.T) {
 			wg.Wait()
 
 			if c201.Load() != 1 || c200.Load() != workers-1 || cOther.Load() != 0 {
-				t.Fatalf("If-None-Exist contention expected 1x201 + %dx200, got 201=%d 200=%d other=%d",
-					workers-1, c201.Load(), c200.Load(), cOther.Load())
+				t.Fatalf("If-None-Exist contention expected 1x201 + %dx200, got 201=%d 200=%d other=%d details=%v",
+					workers-1, c201.Load(), c200.Load(), cOther.Load(), otherDetails)
 			}
 
 			sStatus, sr := doJSONReq(t, http.MethodGet, ts.URL+"/fhir/r4/"+tenant+"/Patient?identifier=http://hospital.example.org/mrn|MRN-COND-999", "", nil)

@@ -260,6 +260,8 @@ func openTestPostgres(t *testing.T) *sql.DB {
 		}
 		t.Skipf("skipping postgres integration test: %v", err)
 	}
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(2)
 	if err := db.PingContext(t.Context()); err != nil {
 		db.Close()
 		if canUseMemPGFallback(t.Name()) {
