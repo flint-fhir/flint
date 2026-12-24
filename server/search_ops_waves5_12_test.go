@@ -1,0 +1,1526 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/flint-fhir/flint/pkg/fhirutil"
+	"github.com/flint-fhir/flint/pkg/validation"
+	"github.com/flint-fhir/flint/server"
+	"github.com/flint-fhir/flint/store/postgres"
+)
+
+func TestWave5MetaSearchTerminologyAndSDC(t *testing.T) {
+	reg := fhirutil.AllR4ResourceDescriptors()
+	toProtoBytes := func(md protoreflect.MessageDescriptor, rawJSON []byte) []byte {
+		t.Helper()
+		norm, err := fhirutil.NormalizeFHIRJSONToProtoJSON(md, rawJSON)
+		if err != nil {
+			t.Fatalf("NormalizeFHIRJSONToProtoJSON: %v", err)
+		}
+		msg := dynamicpb.NewMessage(md)
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(norm, msg); err != nil {
+			t.Fatalf("protojson.Unmarshal: %v", err)
+		}
+		b, err := proto.Marshal(msg)
+		if err != nil {
+			t.Fatalf("proto.Marshal: %v", err)
+		}
+		return b
+	}
+
+	// 1. Verify static (Patient) and dynamic (Coverage & ConceptMap) meta & URI index extraction
+	patJSON := []byte(`{
+		"resourceType": "Patient",
+		"id": "pat-meta-1",
+		"meta": {
+			"source": "http://ehr.example.org/system-a",
+			"profile": ["http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"],
+			"tag": [{"system": "http://example.org/tags", "code": "cohort-a"}],
+			"security": [{"system": "http://terminology.hl7.org/CodeSystem/v3-Confidentiality", "code": "R"}]
+		},
+		"name": [{"family": "MetaTest"}]
+	}`)
+	patProto := toProtoBytes(reg["Patient"], patJSON)
+	patIdx, err := postgres.ExtractPatient("t1", "pat-meta-1", patProto)
+	if err != nil {
+		t.Fatalf("ExtractPatient: %v", err)
+	}
+	foundProfileURI, foundSourceURI, foundTagToken, foundSecToken := false, false, false, false
+	for _, u := range patIdx.URIs {
+		if u.SpName == "_profile" && u.SpValue == "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient" {
+			foundProfileURI = true
+		}
+		if u.SpName == "_source" && u.SpValue == "http://ehr.example.org/system-a" {
+			foundSourceURI = true
+		}
+	}
+	for _, tk := range patIdx.Tokens {
+		if tk.SpName == "_tag" && tk.SpSystem == "http://example.org/tags" && tk.SpValue == "cohort-a" {
+			foundTagToken = true
+		}
+		if tk.SpName == "_security" && tk.SpSystem == "http://terminology.hl7.org/CodeSystem/v3-Confidentiality" && tk.SpValue == "R" {
+			foundSecToken = true
+		}
+	}
+	if !foundProfileURI || !foundSourceURI || !foundTagToken || !foundSecToken {
+		t.Fatalf("expected _profile, _source, _tag, and _security in static Patient indexes, got profile=%v source=%v tag=%v sec=%v",
+			foundProfileURI, foundSourceURI, foundTagToken, foundSecToken)
+	}
+
+	// Dynamic extractor on Coverage (meta) and ConceptMap (source-uri / target-uri)
+	covJSON := []byte(`{
+		"resourceType": "Coverage",
+		"id": "cov-meta-1",
+		"meta": {
+			"source": "http://payer.example.org",
+			"profile": ["http://hl7.org/fhir/us/core/StructureDefinition/us-core-coverage"],
+			"tag": [{"system": "http://example.org/tags", "code": "plan-gold"}],
+			"security": [{"system": "http://terminology.hl7.org/CodeSystem/v3-Confidentiality", "code": "N"}]
+		},
+		"status": "active",
+		"beneficiary": {"reference": "Patient/pat-meta-1"},
+		"payor": [{"reference": "Organization/org-1"}]
+	}`)
+	covProto := toProtoBytes(reg["Coverage"], covJSON)
+	covExtract := postgres.NewDynamicResourceExtractor("Coverage", reg["Coverage"])
+	covIdx, err := covExtract("t1", "cov-meta-1", covProto)
+	if err != nil {
+		t.Fatalf("ExtractDynamic(Coverage): %v", err)
+	}
+	hasCovProfile, hasCovTag := false, false
+	for _, u := range covIdx.URIs {
+		if u.SpName == "_profile" && u.SpValue == "http://hl7.org/fhir/us/core/StructureDefinition/us-core-coverage" {
+			hasCovProfile = true
+		}
+	}
+	for _, tk := range covIdx.Tokens {
+		if tk.SpName == "_tag" && tk.SpValue == "plan-gold" {
+			hasCovTag = true
+		}
+	}
+	if !hasCovProfile || !hasCovTag {
+		t.Fatalf("expected dynamic Coverage extractor to index _profile and _tag, got profile=%v tag=%v", hasCovProfile, hasCovTag)
+	}
+
+	cmJSON := []byte(`{
+		"resourceType": "ConceptMap",
+		"id": "cm-1",
+		"url": "http://example.org/fhir/ConceptMap/custom-map",
+		"status": "active",
+		"sourceUri": "http://snomed.info/sct",
+		"targetUri": "http://hl7.org/fhir/sid/icd-10-cm",
+		"group": [{
+			"source": "http://snomed.info/sct",
+			"target": "http://hl7.org/fhir/sid/icd-10-cm"
+		}]
+	}`)
+	cmProto := toProtoBytes(reg["ConceptMap"], cmJSON)
+	cmExtract := postgres.NewDynamicResourceExtractor("ConceptMap", reg["ConceptMap"])
+	cmIdx, err := cmExtract("t1", "cm-1", cmProto)
+	if err != nil {
+		t.Fatalf("ExtractDynamic(ConceptMap): %v", err)
+	}
+	hasSrcURI, hasTgtURI := false, false
+	for _, u := range cmIdx.URIs {
+		if u.SpName == "source-uri" && u.SpValue == "http://snomed.info/sct" {
+			hasSrcURI = true
+		}
+		if u.SpName == "target-uri" && u.SpValue == "http://hl7.org/fhir/sid/icd-10-cm" {
+			hasTgtURI = true
+		}
+	}
+	if !hasSrcURI || !hasTgtURI {
+		t.Fatalf("expected ConceptMap dynamic extractor to index source-uri and target-uri, got src=%v tgt=%v", hasSrcURI, hasTgtURI)
+	}
+
+	// 2. Verify ValidateSearchQuery & BuildSearchParamsFromQuery for _profile, _tag, _security, _source
+	qVals, _ := url.ParseQuery("_profile:below=http://hl7.org/fhir/us/core/StructureDefinition/&_tag=http://example.org/tags|cohort-a&_tag:not=excluded&_security:missing=false&_source=http://ehr.example.org/system-a")
+	if err := postgres.ValidateSearchQuery(qVals); err != nil {
+		t.Fatalf("ValidateSearchQuery rejected meta search params: %v", err)
+	}
+	sp := postgres.BuildSearchParamsFromQuery("t1", "Patient", qVals)
+	if sp.URIs["_profile:below"] != "http://hl7.org/fhir/us/core/StructureDefinition/" {
+		t.Errorf("expected URIs[_profile:below], got %v", sp.URIs)
+	}
+	if sp.URIs["_source"] != "http://ehr.example.org/system-a" {
+		t.Errorf("expected URIs[_source], got %v", sp.URIs)
+	}
+	if sp.Tokens["_tag"] != "http://example.org/tags|cohort-a" {
+		t.Errorf("expected Tokens[_tag], got %v", sp.Tokens)
+	}
+	if sp.Tokens["_tag:not"] != "excluded" {
+		t.Errorf("expected Tokens[_tag:not]=excluded, got %v", sp.Tokens)
+	}
+	if sp.Missing["_security"] {
+		t.Errorf("expected Missing[_security]==false, got %v", sp.Missing)
+	}
+
+	// 3. Verify CodeSystem/$validate-code, CodeSystem/$subsumes, ValueSet compose filter/exclude/valueSet, and SDC $extract
+	srv := server.New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(srv)
+	h := srv.Handler()
+
+	// 3a. CodeSystem/$validate-code (valid code + display mismatch)
+	csVCReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/CodeSystem/$validate-code?url=http://snomed.info/sct&code=38341003", nil)
+	csVCRec := httptest.NewRecorder()
+	h.ServeHTTP(csVCRec, csVCReq)
+	if csVCRec.Code != http.StatusOK || !strings.Contains(csVCRec.Body.String(), `"valueBoolean":true`) {
+		t.Fatalf("expected 200 OK with valueBoolean:true from CodeSystem/$validate-code, got %d: %s", csVCRec.Code, csVCRec.Body.String())
+	}
+
+	csBadDispReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/CodeSystem/$validate-code?url=http://snomed.info/sct&code=38341003&display=WrongDisplay", nil)
+	csBadDispRec := httptest.NewRecorder()
+	h.ServeHTTP(csBadDispRec, csBadDispReq)
+	if csBadDispRec.Code != http.StatusOK || !strings.Contains(csBadDispRec.Body.String(), `"valueBoolean":false`) {
+		t.Fatalf("expected valueBoolean:false on display mismatch in CodeSystem/$validate-code, got %d: %s", csBadDispRec.Code, csBadDispRec.Body.String())
+	}
+
+	// 3b. CodeSystem/$subsumes (subsumes, subsumed-by, equivalent, not-subsumed)
+	for _, tc := range []struct {
+		codeA, codeB, want string
+	}{
+		{"38341003", "59621000", "subsumes"},
+		{"59621000", "38341003", "subsumed-by"},
+		{"38341003", "38341003", "equivalent"},
+		{"38341003", "44054006", "not-subsumed"},
+	} {
+		subReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/CodeSystem/$subsumes?system=http://snomed.info/sct&codeA="+tc.codeA+"&codeB="+tc.codeB, nil)
+		subRec := httptest.NewRecorder()
+		h.ServeHTTP(subRec, subReq)
+		if subRec.Code != http.StatusOK || !strings.Contains(subRec.Body.String(), `"valueCode":"`+tc.want+`"`) {
+			t.Fatalf("CodeSystem/$subsumes(%s, %s): expected %s, got %d: %s", tc.codeA, tc.codeB, tc.want, subRec.Code, subRec.Body.String())
+		}
+	}
+
+	// 3c. ValueSet/$expand with compose.include.filter (is-a), compose.include.valueSet, and compose.exclude
+	inlineVSBody := []byte(`{
+		"resourceType": "Parameters",
+		"parameter": [{
+			"name": "valueSet",
+			"resource": {
+				"resourceType": "ValueSet",
+				"url": "http://example.org/fhir/ValueSet/diabetes-and-vitals-custom",
+				"status": "active",
+				"compose": {
+					"include": [
+						{
+							"system": "http://snomed.info/sct",
+							"filter": [{"property": "concept", "op": "is-a", "value": "73211009"}]
+						},
+						{
+							"valueSet": ["http://hl7.org/fhir/ValueSet/administrative-gender"]
+						}
+					],
+					"exclude": [
+						{
+							"system": "http://hl7.org/fhir/administrative-gender",
+							"concept": [{"code": "unknown"}]
+						}
+					]
+				}
+			}
+		}]
+	}`)
+	expReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/t1/ValueSet/$expand", strings.NewReader(string(inlineVSBody)))
+	expReq.Header.Set("Content-Type", "application/fhir+json")
+	expRec := httptest.NewRecorder()
+	h.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from ValueSet/$expand with filter/valueSet/exclude, got %d: %s", expRec.Code, expRec.Body.String())
+	}
+	expStr := expRec.Body.String()
+	// Must include 73211009 (Diabetes mellitus) and 44054006 (Diabetes mellitus type 2, child of 73211009), plus female, but exclude unknown
+	if !strings.Contains(expStr, `"73211009"`) || !strings.Contains(expStr, `"44054006"`) || !strings.Contains(expStr, `"female"`) {
+		t.Fatalf("expected expanded ValueSet to contain 73211009, 44054006 (via is-a filter), and female (via imported ValueSet), got: %s", expStr)
+	}
+	if strings.Contains(expStr, `"code":"unknown"`) {
+		t.Fatalf("expected compose.exclude to remove code 'unknown', got: %s", expStr)
+	}
+
+	// 3d. QuestionnaireResponse/$extract with MedicationRequest and Procedure
+	qrExtractBody := []byte(`{
+		"resourceType": "QuestionnaireResponse",
+		"id": "qr-ext-wave5",
+		"status": "completed",
+		"subject": {"reference": "Patient/pat-1"},
+		"authored": "2026-02-01T12:00:00Z",
+		"item": [
+			{
+				"linkId": "current-medication",
+				"text": "Active Medication Prescription",
+				"answer": [{"valueCoding": {"system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "314076", "display": "Lisinopril 10 MG Oral Tablet"}}]
+			},
+			{
+				"linkId": "prior-procedure",
+				"text": "Past Surgical Procedure",
+				"answer": [{"valueCoding": {"system": "http://snomed.info/sct", "code": "80146002", "display": "Appendectomy"}}]
+			}
+		]
+	}`)
+	extReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/t1/QuestionnaireResponse/$extract", strings.NewReader(string(qrExtractBody)))
+	extReq.Header.Set("Content-Type", "application/fhir+json")
+	extRec := httptest.NewRecorder()
+	h.ServeHTTP(extRec, extReq)
+	if extRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from QuestionnaireResponse/$extract, got %d: %s", extRec.Code, extRec.Body.String())
+	}
+	extStr := extRec.Body.String()
+	if !strings.Contains(extStr, `"MedicationRequest"`) || !strings.Contains(extStr, `"Procedure"`) || !strings.Contains(extStr, `"Provenance"`) {
+		t.Fatalf("expected extracted Bundle to include MedicationRequest, Procedure, and Provenance, got: %s", extStr)
+	}
+}
+
+func TestWave8FHIRPathPatchAndConditionalOps(t *testing.T) {
+	// 1. Unit test ApplyFHIRPatch (add, insert, replace, move, delete, complex part, $diff JSON string value)
+	origDoc := []byte(`{
+		"resourceType": "Patient",
+		"id": "pat-fp-1",
+		"active": true,
+		"gender": "male",
+		"name": [
+			{"family": "OrigFamily", "given": ["John", "Quincy"]}
+		],
+		"telecom": [
+			{"system": "phone", "value": "555-0100"}
+		]
+	}`)
+
+	patchParams := []byte(`{
+		"resourceType": "Parameters",
+		"parameter": [
+			{
+				"name": "operation",
+				"part": [
+					{"name": "type", "valueCode": "replace"},
+					{"name": "path", "valueString": "Patient.gender"},
+					{"name": "value", "valueCode": "other"}
+				]
+			},
+			{
+				"name": "operation",
+				"part": [
+					{"name": "type", "valueCode": "replace"},
+					{"name": "path", "valueString": "Patient.name[0].family"},
+					{"name": "value", "valueString": "PatchedFamily"}
+				]
+			},
+			{
+				"name": "operation",
+				"part": [
+					{"name": "type", "valueCode": "insert"},
+					{"name": "path", "valueString": "Patient.name[0].given"},
+					{"name": "index", "valueInteger": 0},
+					{"name": "value", "valueString": "Dr."}
+				]
+			},
+			{
+				"name": "operation",
+				"part": [
+					{"name": "type", "valueCode": "move"},
+					{"name": "path", "valueString": "Patient.name[0].given"},
+					{"name": "source", "valueInteger": 2},
+					{"name": "destination", "valueInteger": 1}
+				]
+			},
+			{
+				"name": "operation",
+				"part": [
+					{"name": "type", "valueCode": "add"},
+					{"name": "path", "valueString": "Patient"},
+					{"name": "name", "valueString": "birthDate"},
+					{"name": "value", "valueDate": "1980-06-15"}
+				]
+			},
+			{
+				"name": "operation",
+				"part": [
+					{"name": "type", "valueCode": "add"},
+					{"name": "path", "valueString": "Patient.address"},
+					{
+						"name": "value",
+						"part": [
+							{"name": "city", "valueString": "Boston"},
+							{"name": "state", "valueString": "MA"}
+						]
+					}
+				]
+			},
+			{
+				"name": "operation",
+				"part": [
+					{"name": "type", "valueCode": "delete"},
+					{"name": "path", "valueString": "Patient.telecom"}
+				]
+			}
+		]
+	}`)
+
+	patchedBytes, status, err := server.ApplyFHIRPatch(origDoc, patchParams)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("ApplyFHIRPatch failed with status=%d err=%v", status, err)
+	}
+	var patched map[string]any
+	if err := json.Unmarshal(patchedBytes, &patched); err != nil {
+		t.Fatalf("unmarshal patched patient: %v", err)
+	}
+	if patched["gender"] != "other" {
+		t.Errorf("expected gender=other, got %v", patched["gender"])
+	}
+	if patched["birthDate"] != "1980-06-15" {
+		t.Errorf("expected birthDate=1980-06-15, got %v", patched["birthDate"])
+	}
+	if _, hasTelecom := patched["telecom"]; hasTelecom {
+		t.Errorf("expected telecom to be deleted, got %v", patched["telecom"])
+	}
+	names, _ := patched["name"].([]any)
+	name0, _ := names[0].(map[string]any)
+	if name0["family"] != "PatchedFamily" {
+		t.Errorf("expected name[0].family=PatchedFamily, got %v", name0["family"])
+	}
+	given, _ := name0["given"].([]any)
+	if len(given) != 3 || given[0] != "Dr." || given[1] != "Quincy" || given[2] != "John" {
+		t.Errorf("expected given=[Dr., Quincy, John] after insert+move, got %v", given)
+	}
+	addrs, _ := patched["address"].([]any)
+	if len(addrs) != 1 {
+		t.Fatalf("expected 1 address added via complex part, got %v", patched["address"])
+	}
+	addr0, _ := addrs[0].(map[string]any)
+	if addr0["city"] != "Boston" || addr0["state"] != "MA" {
+		t.Errorf("expected address Boston, MA, got %v", addr0)
+	}
+
+	// 2. Verify ApplyFHIRPatch rejects mutating immutable id or resourceType
+	badPatch := []byte(`{
+		"resourceType": "Parameters",
+		"parameter": [{
+			"name": "operation",
+			"part": [
+				{"name": "type", "valueCode": "replace"},
+				{"name": "path", "valueString": "Patient.id"},
+				{"name": "value", "valueString": "tampered-id"}
+			]
+		}]
+	}`)
+	if _, badStatus, badErr := server.ApplyFHIRPatch(origDoc, badPatch); badErr == nil || badStatus != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request when mutating Patient.id via FHIRPath Patch, got status=%d err=%v", badStatus, badErr)
+	}
+
+	// 3. Verify CapabilityStatement and OpenAPI 3.1.0 advertise Wave 8 capabilities
+	srv := server.New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(srv)
+	h := srv.Handler()
+
+	metaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/metadata", nil)
+	metaRec := httptest.NewRecorder()
+	h.ServeHTTP(metaRec, metaReq)
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from /metadata, got %d", metaRec.Code)
+	}
+	metaStr := metaRec.Body.String()
+	if strings.Contains(metaStr, `"conditionalPatch"`) {
+		t.Errorf("expected FHIR R4 CapabilityStatement NOT to include R5-only conditionalPatch field")
+	}
+	if !strings.Contains(metaStr, `"application/fhir+json"`) {
+		t.Errorf("expected CapabilityStatement patchFormat to include application/fhir+json")
+	}
+	if metaOutcome := validation.NewEngine(validation.DefaultOptions()).ValidateJSON("CapabilityStatement", metaRec.Body.Bytes()); !metaOutcome.IsValid() || len(metaOutcome.Issues) != 0 {
+		t.Errorf("expected /metadata CapabilityStatement to pass FHIR R4 validation with 0 issues, got %+v", metaOutcome.Issues)
+	}
+
+	oaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/openapi.json", nil)
+	oaRec := httptest.NewRecorder()
+	h.ServeHTTP(oaRec, oaReq)
+	if oaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from /openapi.json, got %d", oaRec.Code)
+	}
+	var oaDoc map[string]any
+	if err := json.Unmarshal(oaRec.Body.Bytes(), &oaDoc); err != nil {
+		t.Fatalf("unmarshal openapi.json: %v", err)
+	}
+	paths, _ := oaDoc["paths"].(map[string]any)
+	patPath, _ := paths["/Patient"].(map[string]any)
+	if _, hasCondPatch := patPath["patch"]; !hasCondPatch {
+		t.Errorf("expected OpenAPI /Patient path to expose conditional patch operation")
+	}
+	evPath, _ := paths["/Patient/{id}/$everything"].(map[string]any)
+	evGet, _ := evPath["get"].(map[string]any)
+	evParamsJSON, _ := json.Marshal(evGet["parameters"])
+	if !strings.Contains(string(evParamsJSON), `"_typeFilter"`) {
+		t.Errorf("expected OpenAPI /Patient/{id}/$everything to advertise _typeFilter parameter, got %s", evParamsJSON)
+	}
+}
+
+func TestWave9TerminologyModifiersReferenceIdentifierAndConditionalRead(t *testing.T) {
+	srv := server.New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(srv)
+	h := srv.Handler()
+
+	// 1. Verify ExpandTerminologySearchParams expands :in, :not-in, :below, and :above
+	q := map[string][]string{
+		"gender:in":             {"http://hl7.org/fhir/ValueSet/administrative-gender"},
+		"status:not-in":         {"http://hl7.org/fhir/ValueSet/administrative-gender"},
+		"code:below":            {"http://snomed.info/sct|73211009"},
+		"component-code:below":  {"http://loinc.org|85354-9"},
+		"clinical-status:above": {"http://terminology.hl7.org/CodeSystem/condition-clinical|recurrence"},
+		"subject:Patient.gender:in": {
+			"http://hl7.org/fhir/ValueSet/administrative-gender",
+		},
+	}
+	params := postgres.BuildSearchParamsFromQuery("t1", "Observation", q)
+	if err := srv.ExpandTerminologySearchParams(context.Background(), "t1", &params); err != nil {
+		t.Fatalf("ExpandTerminologySearchParams failed: %v", err)
+	}
+
+	// gender:in should expand into TokenFilters["gender"] containing administrative-gender codes
+	genderExpanded := strings.Join(params.TokenFilters["gender"], ",")
+	for _, expectedCode := range []string{
+		"http://hl7.org/fhir/administrative-gender|female",
+		"http://hl7.org/fhir/administrative-gender|male",
+		"http://hl7.org/fhir/administrative-gender|other",
+		"http://hl7.org/fhir/administrative-gender|unknown",
+	} {
+		if !strings.Contains(genderExpanded, expectedCode) {
+			t.Errorf("expected gender:in expansion to include %s, got %s", expectedCode, genderExpanded)
+		}
+	}
+	if _, stillHasIn := params.TokenFilters["gender:in"]; stillHasIn {
+		t.Errorf("expected gender:in key to be rewritten to gender")
+	}
+
+	// status:not-in should expand into TokenFilters["status:not"]
+	statusNotExpanded := strings.Join(params.TokenFilters["status:not"], ",")
+	if !strings.Contains(statusNotExpanded, "http://hl7.org/fhir/administrative-gender|female") {
+		t.Errorf("expected status:not-in expansion to populate status:not, got %s", statusNotExpanded)
+	}
+
+	// code:below=http://snomed.info/sct|73211009 (Diabetes mellitus) should include 73211009 and child 44054006 (Type 2 diabetes mellitus)
+	snomedBelow := strings.Join(params.TokenFilters["code"], ",")
+	if !strings.Contains(snomedBelow, "http://snomed.info/sct|73211009") || !strings.Contains(snomedBelow, "http://snomed.info/sct|44054006") {
+		t.Errorf("expected code:below=http://snomed.info/sct|73211009 to include 73211009 and 44054006, got %s", snomedBelow)
+	}
+
+	// component-code:below=http://loinc.org|85354-9 (Blood pressure panel) should include 85354-9, 8480-6 (Systolic), and 8462-4 (Diastolic)
+	loincBelow := strings.Join(params.TokenFilters["component-code"], ",")
+	if !strings.Contains(loincBelow, "http://loinc.org|85354-9") ||
+		!strings.Contains(loincBelow, "http://loinc.org|8480-6") ||
+		!strings.Contains(loincBelow, "http://loinc.org|8462-4") {
+		t.Errorf("expected component-code:below=http://loinc.org|85354-9 to include 85354-9, 8480-6, 8462-4, got %s", loincBelow)
+	}
+
+	// clinical-status:above=recurrence should include recurrence and ancestor active
+	clinAbove := strings.Join(params.TokenFilters["clinical-status"], ",")
+	if !strings.Contains(clinAbove, "http://terminology.hl7.org/CodeSystem/condition-clinical|recurrence") ||
+		!strings.Contains(clinAbove, "http://terminology.hl7.org/CodeSystem/condition-clinical|active") {
+		t.Errorf("expected clinical-status:above=recurrence to include recurrence and active, got %s", clinAbove)
+	}
+
+	// Chained subject:Patient.gender:in should rewrite TargetParam from gender:in to gender
+	if len(params.Chained) != 1 || params.Chained[0].TargetParam != "gender" || !strings.Contains(params.Chained[0].Value, "female") {
+		t.Errorf("expected chained subject:Patient.gender:in to expand to TargetParam=gender with female, got %+v", params.Chained)
+	}
+
+	// Unknown ValueSet on :in must return an error
+	badParams := postgres.BuildSearchParamsFromQuery("t1", "Observation", map[string][]string{
+		"code:in": {"http://example.org/fhir/ValueSet/does-not-exist"},
+	})
+	if err := srv.ExpandTerminologySearchParams(context.Background(), "t1", &badParams); err == nil {
+		t.Errorf("expected error for unknown ValueSet in :in modifier")
+	}
+
+	// 2. Verify extractors index inline Reference.identifier tokens under <spName>:identifier
+	obsWithInlineRefIdent := []byte(`{
+		"resourceType": "Observation",
+		"id": "obs-inline-ref-1",
+		"status": "final",
+		"code": {"coding": [{"system": "http://loinc.org", "code": "8867-4"}]},
+		"subject": {
+			"type": "Patient",
+			"identifier": {
+				"system": "http://hospital.example.org/mrn",
+				"value": "MRN-INLINE-999"
+			}
+		}
+	}`)
+	var obsIdx *postgres.SearchIndexes
+	// Use dynamic extractor via ExtractDynamicResource or ExtractObservation
+	md, ok := fhirutil.AllR4ResourceDescriptors()["Observation"]
+	if !ok {
+		t.Fatalf("Observation descriptor not found")
+	}
+	normBytes, err := fhirutil.NormalizeFHIRJSONToProtoJSON(md, obsWithInlineRefIdent)
+	if err != nil {
+		t.Fatalf("normalize Observation: %v", err)
+	}
+	dynMsg := dynamicpb.NewMessage(md)
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(normBytes, dynMsg); err != nil {
+		t.Fatalf("unmarshal Observation proto: %v", err)
+	}
+	protoBytes, err := proto.Marshal(dynMsg)
+	if err != nil {
+		t.Fatalf("marshal Observation proto: %v", err)
+	}
+	obsIdx, err = postgres.ExtractObservation("t1", "obs-inline-ref-1", protoBytes)
+	if err != nil {
+		t.Fatalf("ExtractObservation failed: %v", err)
+	}
+	hasSubjectIdentToken := false
+	hasPatientIdentToken := false
+	for _, tok := range obsIdx.Tokens {
+		if tok.SpName == "subject:identifier" && tok.SpSystem == "http://hospital.example.org/mrn" && tok.SpValue == "MRN-INLINE-999" {
+			hasSubjectIdentToken = true
+		}
+		if tok.SpName == "patient:identifier" && tok.SpSystem == "http://hospital.example.org/mrn" && tok.SpValue == "MRN-INLINE-999" {
+			hasPatientIdentToken = true
+		}
+	}
+	if !hasSubjectIdentToken || !hasPatientIdentToken {
+		t.Errorf("expected ExtractObservation to index subject:identifier and patient:identifier tokens, got %+v", obsIdx.Tokens)
+	}
+
+	// 3. Verify CapabilityStatement and OpenAPI 3.1.0 declare conditionalRead: full-support and If-None-Match / If-Modified-Since / 304
+	metaReq := httptest.NewRequest(http.MethodHead, "/fhir/r4/t1/metadata", nil)
+	metaRec := httptest.NewRecorder()
+	h.ServeHTTP(metaRec, metaReq)
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from HEAD /metadata, got %d", metaRec.Code)
+	}
+
+	metaGetReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/metadata", nil)
+	metaGetRec := httptest.NewRecorder()
+	h.ServeHTTP(metaGetRec, metaGetReq)
+	if !strings.Contains(metaGetRec.Body.String(), `"conditionalRead":"full-support"`) {
+		t.Errorf("expected CapabilityStatement to declare conditionalRead:full-support")
+	}
+
+	oaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/openapi.json", nil)
+	oaRec := httptest.NewRecorder()
+	h.ServeHTTP(oaRec, oaReq)
+	oaStr := oaRec.Body.String()
+	for _, expected := range []string{`"If-None-Match"`, `"If-Modified-Since"`, `"304"`} {
+		if !strings.Contains(oaStr, expected) {
+			t.Errorf("expected OpenAPI spec to contain %s", expected)
+		}
+	}
+
+	// 4. End-to-End Postgres verification for Conditional Read, HEAD, Bundle ifNoneMatch/ifModifiedSince,
+	//    Terminology Search Modifiers (:in, :not-in, :below, :above), and Reference :identifier
+	db := openTestPostgres(t)
+	defer db.Close()
+	ctx := t.Context()
+	if err := postgres.RunMigrations(ctx, db); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	tenant := "test-wave9-e2e"
+	cleanup := func() { _ = postgres.PurgeTenant(ctx, db, tenant) }
+	cleanup()
+	defer cleanup()
+
+	pgStore := postgres.New(db)
+	pgSrv := server.New(pgStore, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(pgSrv)
+	pgH := pgSrv.Handler()
+
+	// Seed a Patient, Condition (Type 2 diabetes mellitus 44054006, recurrence), and two Observations (one with reference, one with inline Reference.identifier)
+	seedBundle := `{
+		"resourceType": "Bundle",
+		"type": "transaction",
+		"entry": [
+			{
+				"resource": {
+					"resourceType": "Patient",
+					"id": "pat-w9-1",
+					"active": true,
+					"gender": "female",
+					"name": [{"family": "WaveNine", "given": ["Ada"]}],
+					"identifier": [{"system": "http://hospital.example.org/mrn", "value": "MRN-W9-001"}]
+				},
+				"request": {"method": "PUT", "url": "Patient/pat-w9-1"}
+			},
+			{
+				"resource": {
+					"resourceType": "Condition",
+					"id": "cond-w9-1",
+					"clinicalStatus": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/condition-clinical", "code": "recurrence"}]},
+					"verificationStatus": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/condition-ver-status", "code": "confirmed"}]},
+					"code": {"coding": [{"system": "http://snomed.info/sct", "code": "44054006"}]},
+					"subject": {"reference": "Patient/pat-w9-1"}
+				},
+				"request": {"method": "PUT", "url": "Condition/cond-w9-1"}
+			},
+			{
+				"resource": {
+					"resourceType": "Observation",
+					"id": "obs-w9-inline",
+					"status": "final",
+					"code": {"coding": [{"system": "http://loinc.org", "code": "8867-4"}]},
+					"subject": {
+						"type": "Patient",
+						"identifier": {"system": "http://hospital.example.org/mrn", "value": "MRN-W9-INLINE"}
+					},
+					"valueQuantity": {"value": 74.0, "unit": "/min", "system": "http://unitsofmeasure.org", "code": "/min"}
+				},
+				"request": {"method": "PUT", "url": "Observation/obs-w9-inline"}
+			}
+		]
+	}`
+	seedReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/"+tenant, strings.NewReader(seedBundle))
+	seedReq.Header.Set("Content-Type", "application/fhir+json")
+	seedRec := httptest.NewRecorder()
+	pgH.ServeHTTP(seedRec, seedReq)
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed bundle failed (%d): %s", seedRec.Code, seedRec.Body.String())
+	}
+
+	// 4a. Read Patient to capture ETag and Last-Modified, then verify 304 Not Modified on If-None-Match and If-Modified-Since
+	readReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w9-1", nil)
+	readRec := httptest.NewRecorder()
+	pgH.ServeHTTP(readRec, readReq)
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on GET /Patient/pat-w9-1, got %d", readRec.Code)
+	}
+	etag := readRec.Header().Get("ETag")
+	lastMod := readRec.Header().Get("Last-Modified")
+
+	inmReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w9-1", nil)
+	inmReq.Header.Set("If-None-Match", etag)
+	inmRec := httptest.NewRecorder()
+	pgH.ServeHTTP(inmRec, inmReq)
+	if inmRec.Code != http.StatusNotModified || inmRec.Body.Len() != 0 {
+		t.Errorf("expected 304 Not Modified with empty body on matching If-None-Match, got %d body=%q", inmRec.Code, inmRec.Body.String())
+	}
+
+	imsReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w9-1", nil)
+	imsReq.Header.Set("If-Modified-Since", lastMod)
+	imsRec := httptest.NewRecorder()
+	pgH.ServeHTTP(imsRec, imsReq)
+	if imsRec.Code != http.StatusNotModified || imsRec.Body.Len() != 0 {
+		t.Errorf("expected 304 Not Modified with empty body on matching If-Modified-Since, got %d body=%q", imsRec.Code, imsRec.Body.String())
+	}
+
+	headReq := httptest.NewRequest(http.MethodHead, "/fhir/r4/"+tenant+"/Patient/pat-w9-1", nil)
+	headRec := httptest.NewRecorder()
+	pgH.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Header().Get("ETag") != etag || headRec.Body.Len() != 0 {
+		t.Errorf("expected 200 OK with ETag and empty body on HEAD /Patient/pat-w9-1, got %d etag=%q len=%d", headRec.Code, headRec.Header().Get("ETag"), headRec.Body.Len())
+	}
+
+	// 4b. Verify Batch Bundle with ifNoneMatch (304) and HEAD (200)
+	batchCondRead := `{
+		"resourceType": "Bundle",
+		"type": "batch",
+		"entry": [
+			{
+				"request": {
+					"method": "GET",
+					"url": "Patient/pat-w9-1",
+					"ifNoneMatch": ` + "`" + `"` + strings.ReplaceAll(etag, `"`, `\"`) + `"` + "`" + `
+				}
+			},
+			{
+				"request": {
+					"method": "HEAD",
+					"url": "Patient/pat-w9-1"
+				}
+			}
+		]
+	}`
+	// Build valid JSON with json.Marshal to avoid quote escaping issues
+	batchPayloadBytes, _ := json.Marshal(map[string]any{
+		"resourceType": "Bundle",
+		"type":         "batch",
+		"entry": []any{
+			map[string]any{
+				"request": map[string]any{
+					"method":      "GET",
+					"url":         "Patient/pat-w9-1",
+					"ifNoneMatch": etag,
+				},
+			},
+			map[string]any{
+				"request": map[string]any{
+					"method": "HEAD",
+					"url":    "Patient/pat-w9-1",
+				},
+			},
+		},
+	})
+	_ = batchCondRead
+	bReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/"+tenant, strings.NewReader(string(batchPayloadBytes)))
+	bReq.Header.Set("Content-Type", "application/fhir+json")
+	bRec := httptest.NewRecorder()
+	pgH.ServeHTTP(bRec, bReq)
+	if bRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from batch bundle, got %d: %s", bRec.Code, bRec.Body.String())
+	}
+	if !strings.Contains(bRec.Body.String(), `"304 Not Modified"`) {
+		t.Errorf("expected batch response entry[0] to have status '304 Not Modified', got: %s", bRec.Body.String())
+	}
+
+	// 4c. Verify Condition search with code:below=http://snomed.info/sct|73211009 (parent of 44054006)
+	//     and patient:identifier=http://hospital.example.org/mrn|MRN-W9-001
+	condSearchReq := httptest.NewRequest(http.MethodGet,
+		"/fhir/r4/"+tenant+"/Condition?code:below=http://snomed.info/sct|73211009&clinical-status:below=http://terminology.hl7.org/CodeSystem/condition-clinical|active&patient:identifier=http://hospital.example.org/mrn|MRN-W9-001",
+		nil)
+	condSearchRec := httptest.NewRecorder()
+	pgH.ServeHTTP(condSearchRec, condSearchReq)
+	if condSearchRec.Code != http.StatusOK || !strings.Contains(condSearchRec.Body.String(), `"cond-w9-1"`) {
+		t.Errorf("expected Condition search with :below and patient:identifier to match cond-w9-1, got %d: %s", condSearchRec.Code, condSearchRec.Body.String())
+	}
+
+	// 4d. Verify Observation search with inline logical Reference.identifier (subject:identifier=MRN-W9-INLINE) and code:in
+	obsSearchReq := httptest.NewRequest(http.MethodGet,
+		"/fhir/r4/"+tenant+"/Observation?subject:identifier=http://hospital.example.org/mrn|MRN-W9-INLINE&code:in=http://hl7.org/fhir/ValueSet/observation-vitalsignresult",
+		nil)
+	obsSearchRec := httptest.NewRecorder()
+	pgH.ServeHTTP(obsSearchRec, obsSearchReq)
+	if obsSearchRec.Code != http.StatusOK || !strings.Contains(obsSearchRec.Body.String(), `"obs-w9-inline"`) {
+		t.Errorf("expected Observation search with inline subject:identifier and code:in to match obs-w9-inline, got %d: %s", obsSearchRec.Code, obsSearchRec.Body.String())
+	}
+}
+
+func TestSystemSearchTokenTextAndResourceGraphWave10(t *testing.T) {
+	srv := server.New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(srv)
+	h := srv.Handler()
+
+	// 1. Verify CapabilityStatement declares search-system and $graph operation
+	metaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1/metadata", nil)
+	metaRec := httptest.NewRecorder()
+	h.ServeHTTP(metaRec, metaReq)
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /metadata, got %d", metaRec.Code)
+	}
+	if !strings.Contains(metaRec.Body.String(), `"search-system"`) || !strings.Contains(metaRec.Body.String(), `"http://hl7.org/fhir/OperationDefinition/Resource-graph"`) {
+		t.Errorf("expected CapabilityStatement to declare search-system and Resource-graph operation")
+	}
+
+	// 2. Verify invalid _type in system search returns 400 Bad Request
+	badSysReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/t1?_type=Patient,NotAResourceType", nil)
+	badSysRec := httptest.NewRecorder()
+	h.ServeHTTP(badSysRec, badSysReq)
+	if badSysRec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request for unknown _type in system search, got %d: %s", badSysRec.Code, badSysRec.Body.String())
+	}
+
+	// 3. End-to-end Postgres tests when FLINT_TEST_POSTGRES_DSN is configured
+	db := openTestPostgres(t)
+	defer db.Close()
+	ctx := t.Context()
+	if err := postgres.RunMigrations(ctx, db); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	tenant := "test-wave10-e2e"
+	cleanup := func() { _ = postgres.PurgeTenant(ctx, db, tenant) }
+	cleanup()
+	defer cleanup()
+
+	pgStore := postgres.New(db)
+	pgSrv := server.New(pgStore, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(pgSrv)
+	pgH := pgSrv.Handler()
+
+	putRes := func(resType, id, body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/fhir/r4/"+tenant+"/"+resType+"/"+id, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/fhir+json")
+		rec := httptest.NewRecorder()
+		pgH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s/%s failed (%d): %s", resType, id, rec.Code, rec.Body.String())
+		}
+	}
+
+	putRes("Organization", "org-w10-1", `{
+		"resourceType": "Organization",
+		"id": "org-w10-1",
+		"active": true,
+		"name": "Wave10 Heart Institute"
+	}`)
+
+	putRes("Patient", "pat-w10-1", `{
+		"resourceType": "Patient",
+		"id": "pat-w10-1",
+		"identifier": [
+			{
+				"type": {
+					"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR", "display": "Medical Record Number"}],
+					"text": "Hospital MRN"
+				},
+				"system": "http://hospital.example.org/mrn",
+				"value": "MRN-W10-001"
+			}
+		],
+		"name": [{"family": "Graphson", "given": ["Grace"]}],
+		"gender": "female",
+		"birthDate": "1982-06-15",
+		"managingOrganization": {"reference": "Organization/org-w10-1"}
+	}`)
+
+	putRes("Condition", "cond-w10-1", `{
+		"resourceType": "Condition",
+		"id": "cond-w10-1",
+		"clinicalStatus": {
+			"coding": [{"system": "http://terminology.hl7.org/CodeSystem/condition-clinical", "code": "active", "display": "Active"}]
+		},
+		"category": [
+			{"coding": [{"system": "http://terminology.hl7.org/CodeSystem/condition-category", "code": "encounter-diagnosis", "display": "Encounter Diagnosis"}]}
+		],
+		"code": {
+			"coding": [{"system": "http://snomed.info/sct", "code": "38341003", "display": "Hypertensive disorder"}],
+			"text": "Benign Essential Hypertension"
+		},
+		"subject": {"reference": "Patient/pat-w10-1"}
+	}`)
+
+	putRes("Observation", "obs-w10-1", `{
+		"resourceType": "Observation",
+		"id": "obs-w10-1",
+		"status": "final",
+		"category": [
+			{"coding": [{"system": "http://terminology.hl7.org/CodeSystem/observation-category", "code": "vital-signs", "display": "Vital Signs"}]}
+		],
+		"code": {
+			"coding": [{"system": "http://loinc.org", "code": "8867-4", "display": "Heart rate"}],
+			"text": "Resting Heart Rate"
+		},
+		"subject": {"reference": "Patient/pat-w10-1"},
+		"valueQuantity": {"value": 68, "unit": "/min", "system": "http://unitsofmeasure.org", "code": "/min"}
+	}`)
+
+	// 3a. Verify Token :text search modifier on Condition, Observation, and chained Patient.identifier:text
+	condTxtReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Condition?code:text=Benign+Essential", nil)
+	condTxtRec := httptest.NewRecorder()
+	pgH.ServeHTTP(condTxtRec, condTxtReq)
+	if condTxtRec.Code != http.StatusOK || !strings.Contains(condTxtRec.Body.String(), `"cond-w10-1"`) {
+		t.Errorf("expected Condition?code:text=Benign+Essential to match cond-w10-1, got %d: %s", condTxtRec.Code, condTxtRec.Body.String())
+	}
+
+	obsTxtReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Observation?category:text=vital&subject:Patient.identifier:text=Medical+Record", nil)
+	obsTxtRec := httptest.NewRecorder()
+	pgH.ServeHTTP(obsTxtRec, obsTxtReq)
+	if obsTxtRec.Code != http.StatusOK || !strings.Contains(obsTxtRec.Body.String(), `"obs-w10-1"`) {
+		t.Errorf("expected Observation?category:text=vital&subject:Patient.identifier:text=Medical+Record to match obs-w10-1, got %d: %s", obsTxtRec.Code, obsTxtRec.Body.String())
+	}
+
+	// 3b. Verify System-Level Multi-Type Search (GET /fhir/r4/{tenant}?_type=Condition,Observation&patient=Patient/pat-w10-1 and POST /_search)
+	sysGetReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"?_type=Condition,Observation&patient=Patient/pat-w10-1", nil)
+	sysGetRec := httptest.NewRecorder()
+	pgH.ServeHTTP(sysGetRec, sysGetReq)
+	if sysGetRec.Code != http.StatusOK || !strings.Contains(sysGetRec.Body.String(), `"cond-w10-1"`) || !strings.Contains(sysGetRec.Body.String(), `"obs-w10-1"`) {
+		t.Errorf("expected system GET search with _type=Condition,Observation to return both cond-w10-1 and obs-w10-1, got %d: %s", sysGetRec.Code, sysGetRec.Body.String())
+	}
+
+	sysPostReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/"+tenant+"/_search", strings.NewReader("_type=Patient,Organization&_id=pat-w10-1,org-w10-1"))
+	sysPostReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	sysPostRec := httptest.NewRecorder()
+	pgH.ServeHTTP(sysPostRec, sysPostReq)
+	if sysPostRec.Code != http.StatusOK || !strings.Contains(sysPostRec.Body.String(), `"pat-w10-1"`) || !strings.Contains(sysPostRec.Body.String(), `"org-w10-1"`) {
+		t.Errorf("expected system POST /_search with _type=Patient,Organization to return pat-w10-1 and org-w10-1, got %d: %s", sysPostRec.Code, sysPostRec.Body.String())
+	}
+
+	// 3c. Verify Resource/$graph (default built-in graph & custom inline GraphDefinition POST)
+	graphGetReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w10-1/$graph?graph=us-core-patient-care-graph", nil)
+	graphGetRec := httptest.NewRecorder()
+	pgH.ServeHTTP(graphGetRec, graphGetReq)
+	if graphGetRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on GET /Patient/pat-w10-1/$graph, got %d: %s", graphGetRec.Code, graphGetRec.Body.String())
+	}
+	for _, expectedID := range []string{`"pat-w10-1"`, `"org-w10-1"`, `"cond-w10-1"`, `"obs-w10-1"`} {
+		if !strings.Contains(graphGetRec.Body.String(), expectedID) {
+			t.Errorf("expected $graph Bundle to contain %s, got: %s", expectedID, graphGetRec.Body.String())
+		}
+	}
+
+	// Inline GraphDefinition selecting only Vital Signs Observations for the Patient
+	customGraphJSON := `{
+		"resourceType": "GraphDefinition",
+		"name": "VitalSignsOnlyGraph",
+		"status": "active",
+		"start": "Patient",
+		"link": [
+			{
+				"target": [
+					{
+						"type": "Observation",
+						"params": "patient={ref}&category:text=vital"
+					}
+				]
+			}
+		]
+	}`
+	graphPostReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/"+tenant+"/Patient/pat-w10-1/$graph", strings.NewReader(customGraphJSON))
+	graphPostReq.Header.Set("Content-Type", "application/fhir+json")
+	graphPostRec := httptest.NewRecorder()
+	pgH.ServeHTTP(graphPostRec, graphPostReq)
+	if graphPostRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on POST /Patient/pat-w10-1/$graph, got %d: %s", graphPostRec.Code, graphPostRec.Body.String())
+	}
+	if !strings.Contains(graphPostRec.Body.String(), `"pat-w10-1"`) || !strings.Contains(graphPostRec.Body.String(), `"obs-w10-1"`) || strings.Contains(graphPostRec.Body.String(), `"cond-w10-1"`) {
+		t.Errorf("expected custom GraphDefinition $graph to include pat-w10-1 and obs-w10-1 but exclude cond-w10-1, got: %s", graphPostRec.Body.String())
+	}
+}
+
+func TestWildcardIncludeOfTypeCompositeAndPreferHandlingWave11(t *testing.T) {
+	srv := server.New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(srv)
+	h := srv.Handler()
+
+	// 1. Verify CapabilityStatement advertises Wave 11 Observation composite & value-* search parameters
+	metaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/test-tenant/metadata", nil)
+	metaRec := httptest.NewRecorder()
+	h.ServeHTTP(metaRec, metaReq)
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /metadata, got %d", metaRec.Code)
+	}
+	metaBody := metaRec.Body.String()
+	for _, spName := range []string{
+		`"code-value-concept"`,
+		`"component-code-value-concept"`,
+		`"combo-code-value-concept"`,
+		`"code-value-date"`,
+		`"code-value-string"`,
+		`"value-concept"`,
+		`"value-date"`,
+		`"value-string"`,
+	} {
+		if !strings.Contains(metaBody, spName) {
+			t.Errorf("expected /metadata CapabilityStatement to declare %s", spName)
+		}
+	}
+
+	// 2. Verify Prefer: handling=strict rejects unrecognized search parameter with 400 Bad Request
+	strictReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/test-tenant/Patient?family=Smith&unknown_bogus_param=123", nil)
+	strictReq.Header.Set("Prefer", "handling=strict")
+	strictRec := httptest.NewRecorder()
+	h.ServeHTTP(strictRec, strictReq)
+	if strictRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request under Prefer: handling=strict for unknown search param, got %d: %s", strictRec.Code, strictRec.Body.String())
+	}
+	if strictRec.Header().Get("Preference-Applied") != "handling=strict" {
+		t.Errorf("expected Preference-Applied: handling=strict header, got %q", strictRec.Header().Get("Preference-Applied"))
+	}
+
+	// 3. Postgres-backed integration checks
+	db := openTestPostgres(t)
+	defer db.Close()
+	ctx := t.Context()
+	if err := postgres.RunMigrations(ctx, db); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	tenant := "test-wave11-e2e"
+	cleanup := func() { _ = postgres.PurgeTenant(ctx, db, tenant) }
+	cleanup()
+	defer cleanup()
+
+	pgStore := postgres.New(db)
+	pgSrv := server.New(pgStore, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(pgSrv)
+	pgH := pgSrv.Handler()
+
+	putRes := func(resType, id, body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/fhir/r4/"+tenant+"/"+resType+"/"+id, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/fhir+json")
+		rec := httptest.NewRecorder()
+		pgH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s/%s failed (%d): %s", resType, id, rec.Code, rec.Body.String())
+		}
+	}
+
+	putRes("Organization", "org-w11-1", `{
+		"resourceType": "Organization",
+		"id": "org-w11-1",
+		"active": true,
+		"name": "Wave11 Medical Group"
+	}`)
+
+	putRes("Patient", "pat-w11-1", `{
+		"resourceType": "Patient",
+		"id": "pat-w11-1",
+		"meta": {
+			"profile": ["http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"],
+			"tag": [{"system": "http://example.org/tags", "code": "w11-cohort"}],
+			"security": [{"system": "http://terminology.hl7.org/CodeSystem/v3-Confidentiality", "code": "N"}]
+		},
+		"identifier": [
+			{
+				"type": {
+					"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR"}]
+				},
+				"system": "http://hospital.example.org/mrn",
+				"value": "MRN-W11-777"
+			}
+		],
+		"name": [{"family": "Wildcard", "given": ["Wendy"]}],
+		"gender": "female",
+		"birthDate": "1985-05-20",
+		"managingOrganization": {"reference": "Organization/org-w11-1"}
+	}`)
+
+	putRes("Encounter", "enc-w11-1", `{
+		"resourceType": "Encounter",
+		"id": "enc-w11-1",
+		"status": "finished",
+		"class": {"system": "http://terminology.hl7.org/CodeSystem/v3-ActCode", "code": "AMB"},
+		"subject": {"reference": "Patient/pat-w11-1"},
+		"period": {"start": "2026-02-10T09:00:00Z", "end": "2026-02-10T10:00:00Z"}
+	}`)
+
+	putRes("Observation", "obs-w11-concept", `{
+		"resourceType": "Observation",
+		"id": "obs-w11-concept",
+		"status": "final",
+		"code": {"coding": [{"system": "http://loinc.org", "code": "72166-2"}]},
+		"subject": {"reference": "Patient/pat-w11-1"},
+		"encounter": {"reference": "Encounter/enc-w11-1"},
+		"effectiveDateTime": "2026-02-10T09:15:00Z",
+		"valueCodeableConcept": {
+			"coding": [{"system": "http://snomed.info/sct", "code": "266919005", "display": "Never smoked tobacco"}]
+		},
+		"component": [
+			{
+				"code": {"coding": [{"system": "http://loinc.org", "code": "11367-0"}]},
+				"valueCodeableConcept": {
+					"coding": [{"system": "http://snomed.info/sct", "code": "8517006"}]
+				}
+			}
+		]
+	}`)
+
+	putRes("Observation", "obs-w11-str", `{
+		"resourceType": "Observation",
+		"id": "obs-w11-str",
+		"status": "final",
+		"code": {"coding": [{"system": "http://loinc.org", "code": "95541-9"}]},
+		"subject": {"reference": "Patient/pat-w11-1"},
+		"effectiveDateTime": "2026-02-10T09:20:00Z",
+		"valueString": "Prefers afternoon telehealth"
+	}`)
+
+	// 3a. Verify identifier:of-type search (direct and chained)
+	ofTypeReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient?identifier:of-type=http://terminology.hl7.org/CodeSystem/v2-0203|MR|MRN-W11-777", nil)
+	ofTypeRec := httptest.NewRecorder()
+	pgH.ServeHTTP(ofTypeRec, ofTypeReq)
+	if ofTypeRec.Code != http.StatusOK || !strings.Contains(ofTypeRec.Body.String(), `"pat-w11-1"`) {
+		t.Errorf("expected identifier:of-type search to match pat-w11-1, got %d: %s", ofTypeRec.Code, ofTypeRec.Body.String())
+	}
+
+	chainOfTypeReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Observation?subject:Patient.identifier:of-type=|MR|MRN-W11-777", nil)
+	chainOfTypeRec := httptest.NewRecorder()
+	pgH.ServeHTTP(chainOfTypeRec, chainOfTypeReq)
+	if chainOfTypeRec.Code != http.StatusOK || !strings.Contains(chainOfTypeRec.Body.String(), `"obs-w11-concept"`) {
+		t.Errorf("expected chained subject:Patient.identifier:of-type=|MR|MRN-W11-777 to match obs-w11-concept, got %d: %s", chainOfTypeRec.Code, chainOfTypeRec.Body.String())
+	}
+
+	// 3b. Verify Wildcard _include=* and _revinclude=*
+	incWildReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Observation?_id=obs-w11-concept&_include=*", nil)
+	incWildRec := httptest.NewRecorder()
+	pgH.ServeHTTP(incWildRec, incWildReq)
+	if incWildRec.Code != http.StatusOK || !strings.Contains(incWildRec.Body.String(), `"pat-w11-1"`) || !strings.Contains(incWildRec.Body.String(), `"enc-w11-1"`) {
+		t.Errorf("expected Observation?_id=obs-w11-concept&_include=* to include pat-w11-1 and enc-w11-1, got %d: %s", incWildRec.Code, incWildRec.Body.String())
+	}
+
+	revWildReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient?_id=pat-w11-1&_revinclude=*", nil)
+	revWildRec := httptest.NewRecorder()
+	pgH.ServeHTTP(revWildRec, revWildReq)
+	if revWildRec.Code != http.StatusOK || !strings.Contains(revWildRec.Body.String(), `"enc-w11-1"`) || !strings.Contains(revWildRec.Body.String(), `"obs-w11-concept"`) {
+		t.Errorf("expected Patient?_id=pat-w11-1&_revinclude=* to include enc-w11-1 and obs-w11-concept, got %d: %s", revWildRec.Code, revWildRec.Body.String())
+	}
+
+	// 3c. Verify Multi-Hop Recursive _has Reverse Chaining
+	multiHasReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient?_has:Encounter:patient:_has:Observation:encounter:code=72166-2", nil)
+	multiHasRec := httptest.NewRecorder()
+	pgH.ServeHTTP(multiHasRec, multiHasReq)
+	if multiHasRec.Code != http.StatusOK || !strings.Contains(multiHasRec.Body.String(), `"pat-w11-1"`) {
+		t.Errorf("expected multi-hop _has Patient?_has:Encounter:patient:_has:Observation:encounter:code=72166-2 to match pat-w11-1, got %d: %s", multiHasRec.Code, multiHasRec.Body.String())
+	}
+
+	// 3d. Verify Date ap (approximately) prefix & Composite Observation searches (code-value-concept, component-code-value-concept, code-value-string)
+	apDateReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Observation?date=ap2026-02-12", nil)
+	apDateRec := httptest.NewRecorder()
+	pgH.ServeHTTP(apDateRec, apDateReq)
+	if apDateRec.Code != http.StatusOK || !strings.Contains(apDateRec.Body.String(), `"obs-w11-concept"`) {
+		t.Errorf("expected Observation?date=ap2026-02-12 to match obs-w11-concept (2026-02-10), got %d: %s", apDateRec.Code, apDateRec.Body.String())
+	}
+
+	cvcReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Observation?code-value-concept=http://loinc.org|72166-2$http://snomed.info/sct|266919005&component-code-value-concept=http://loinc.org|11367-0$http://snomed.info/sct|8517006", nil)
+	cvcRec := httptest.NewRecorder()
+	pgH.ServeHTTP(cvcRec, cvcReq)
+	if cvcRec.Code != http.StatusOK || !strings.Contains(cvcRec.Body.String(), `"obs-w11-concept"`) {
+		t.Errorf("expected code-value-concept & component-code-value-concept to match obs-w11-concept, got %d: %s", cvcRec.Code, cvcRec.Body.String())
+	}
+
+	cvsReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Observation?code-value-string=http://loinc.org|95541-9$Prefers+afternoon", nil)
+	cvsRec := httptest.NewRecorder()
+	pgH.ServeHTTP(cvsRec, cvsReq)
+	if cvsRec.Code != http.StatusOK || !strings.Contains(cvsRec.Body.String(), `"obs-w11-str"`) {
+		t.Errorf("expected code-value-string to match obs-w11-str, got %d: %s", cvsRec.Code, cvsRec.Body.String())
+	}
+
+	// 3e. Verify System-Level and Type-Level $meta aggregation
+	typeMetaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/$meta", nil)
+	typeMetaRec := httptest.NewRecorder()
+	pgH.ServeHTTP(typeMetaRec, typeMetaReq)
+	if typeMetaRec.Code != http.StatusOK || !strings.Contains(typeMetaRec.Body.String(), `"w11-cohort"`) || !strings.Contains(typeMetaRec.Body.String(), `"http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"`) {
+		t.Errorf("expected GET /Patient/$meta to aggregate w11-cohort tag and us-core-patient profile, got %d: %s", typeMetaRec.Code, typeMetaRec.Body.String())
+	}
+
+	sysMetaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/$meta", nil)
+	sysMetaRec := httptest.NewRecorder()
+	pgH.ServeHTTP(sysMetaRec, sysMetaReq)
+	if sysMetaRec.Code != http.StatusOK || !strings.Contains(sysMetaRec.Body.String(), `"w11-cohort"`) {
+		t.Errorf("expected GET /$meta to aggregate w11-cohort tag across tenant, got %d: %s", sysMetaRec.Code, sysMetaRec.Body.String())
+	}
+
+	// 3f. Verify Prefer: handling=lenient strips unknown params and includes OperationOutcome warning in Bundle
+	lenientReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient?family=Wildcard&unknown_extra_param=abc", nil)
+	lenientReq.Header.Set("Prefer", "handling=lenient")
+	lenientRec := httptest.NewRecorder()
+	pgH.ServeHTTP(lenientRec, lenientReq)
+	if lenientRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK under Prefer: handling=lenient, got %d: %s", lenientRec.Code, lenientRec.Body.String())
+	}
+	if lenientRec.Header().Get("Preference-Applied") != "handling=lenient" {
+		t.Errorf("expected Preference-Applied: handling=lenient, got %q", lenientRec.Header().Get("Preference-Applied"))
+	}
+	if !strings.Contains(lenientRec.Body.String(), `"pat-w11-1"`) || !strings.Contains(lenientRec.Body.String(), `"OperationOutcome"`) || !strings.Contains(lenientRec.Body.String(), `"mode":"outcome"`) {
+		t.Errorf("expected lenient search Bundle to contain pat-w11-1 and warning OperationOutcome entry with mode=outcome, got: %s", lenientRec.Body.String())
+	}
+}
+
+func TestHistoryAtListCompartmentsAndDeleteIfMatchWave12(t *testing.T) {
+	srv := server.New(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(srv)
+	h := srv.Handler()
+
+	// 1. Verify /metadata advertises all 5 FHIR R4 CompartmentDefinitions
+	metaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/test-tenant/metadata", nil)
+	metaRec := httptest.NewRecorder()
+	h.ServeHTTP(metaRec, metaReq)
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /metadata, got %d", metaRec.Code)
+	}
+	metaBody := metaRec.Body.String()
+	for _, compURL := range []string{
+		"http://hl7.org/fhir/CompartmentDefinition/patient",
+		"http://hl7.org/fhir/CompartmentDefinition/encounter",
+		"http://hl7.org/fhir/CompartmentDefinition/practitioner",
+		"http://hl7.org/fhir/CompartmentDefinition/relatedPerson",
+		"http://hl7.org/fhir/CompartmentDefinition/device",
+	} {
+		if !strings.Contains(metaBody, compURL) {
+			t.Errorf("expected /metadata CapabilityStatement to declare %s", compURL)
+		}
+	}
+
+	// 2. Verify /openapi.json declares _at, _list, wildcard compartment routes, and If-Match on DELETE
+	oaReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/test-tenant/openapi.json", nil)
+	oaRec := httptest.NewRecorder()
+	h.ServeHTTP(oaRec, oaReq)
+	if oaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /openapi.json, got %d", oaRec.Code)
+	}
+	oaBody := oaRec.Body.String()
+	for _, token := range []string{
+		`"/Patient/{id}/*"`,
+		`"/Encounter/{id}/*"`,
+		`"/Practitioner/{id}/*"`,
+		`"/RelatedPerson/{id}/*"`,
+		`"/Device/{id}/*"`,
+		`"_at"`,
+	} {
+		if !strings.Contains(oaBody, token) {
+			t.Errorf("expected /openapi.json to include %s", token)
+		}
+	}
+
+	// 3. Verify malformed If-Match on DELETE and invalid _at / _summary on _history return 400 Bad Request
+	badDelReq := httptest.NewRequest(http.MethodDelete, "/fhir/r4/test-tenant/Patient/pat-1", nil)
+	badDelReq.Header.Set("If-Match", "bogus-etag")
+	badDelRec := httptest.NewRecorder()
+	h.ServeHTTP(badDelRec, badDelReq)
+	if badDelRec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request on malformed If-Match header for DELETE, got %d: %s", badDelRec.Code, badDelRec.Body.String())
+	}
+
+	badAtReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/test-tenant/Patient/_history?_at=not-a-valid-date", nil)
+	badAtRec := httptest.NewRecorder()
+	h.ServeHTTP(badAtRec, badAtReq)
+	if badAtRec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request on invalid _at parameter, got %d: %s", badAtRec.Code, badAtRec.Body.String())
+	}
+
+	badSumReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/test-tenant/Patient/_history?_summary=bogus", nil)
+	badSumRec := httptest.NewRecorder()
+	h.ServeHTTP(badSumRec, badSumReq)
+	if badSumRec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request on invalid _summary parameter on _history, got %d: %s", badSumRec.Code, badSumRec.Body.String())
+	}
+
+	// 4. Postgres-backed integration checks
+	db := openTestPostgres(t)
+	defer db.Close()
+	ctx := t.Context()
+	if err := postgres.RunMigrations(ctx, db); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	tenant := "test-wave12-e2e"
+	cleanup := func() { _ = postgres.PurgeTenant(ctx, db, tenant) }
+	cleanup()
+	defer cleanup()
+
+	pgStore := postgres.New(db)
+	pgSrv := server.New(pgStore, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.RegisterDefaultResourceTypes(pgSrv)
+	pgH := pgSrv.Handler()
+
+	putRes := func(resType, id, body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/fhir/r4/"+tenant+"/"+resType+"/"+id, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/fhir+json")
+		rec := httptest.NewRecorder()
+		pgH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s/%s failed (%d): %s", resType, id, rec.Code, rec.Body.String())
+		}
+	}
+
+	putRes("Patient", "pat-w12-1", `{
+		"resourceType": "Patient",
+		"id": "pat-w12-1",
+		"name": [{"family": "Compartment", "given": ["Clara"]}],
+		"gender": "female",
+		"birthDate": "1990-03-15",
+		"text": {"status": "generated", "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\">Clara Compartment v1</div>"}
+	}`)
+
+	// Update Patient/pat-w12-1 to create version 2
+	putRes("Patient", "pat-w12-1", `{
+		"resourceType": "Patient",
+		"id": "pat-w12-1",
+		"name": [{"family": "Compartment", "given": ["Clara", "Marie"]}],
+		"gender": "female",
+		"birthDate": "1990-03-15",
+		"text": {"status": "generated", "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\">Clara Compartment v2</div>"}
+	}`)
+
+	putRes("Practitioner", "prac-w12-1", `{
+		"resourceType": "Practitioner",
+		"id": "prac-w12-1",
+		"name": [{"family": "Pasteur", "given": ["Louis"]}]
+	}`)
+
+	putRes("RelatedPerson", "rel-w12-1", `{
+		"resourceType": "RelatedPerson",
+		"id": "rel-w12-1",
+		"patient": {"reference": "Patient/pat-w12-1"},
+		"name": [{"family": "Compartment", "given": ["Robert"]}]
+	}`)
+
+	putRes("Device", "dev-w12-1", `{
+		"resourceType": "Device",
+		"id": "dev-w12-1",
+		"status": "active",
+		"type": {"coding": [{"system": "http://snomed.info/sct", "code": "706689003"}]},
+		"patient": {"reference": "Patient/pat-w12-1"}
+	}`)
+
+	putRes("Encounter", "enc-w12-1", `{
+		"resourceType": "Encounter",
+		"id": "enc-w12-1",
+		"status": "finished",
+		"class": {"system": "http://terminology.hl7.org/CodeSystem/v3-ActCode", "code": "AMB"},
+		"subject": {"reference": "Patient/pat-w12-1"},
+		"participant": [{"individual": {"reference": "Practitioner/prac-w12-1"}}]
+	}`)
+
+	putRes("Observation", "obs-w12-1", `{
+		"resourceType": "Observation",
+		"id": "obs-w12-1",
+		"status": "final",
+		"code": {"coding": [{"system": "http://loinc.org", "code": "8867-4"}]},
+		"subject": {"reference": "Patient/pat-w12-1"},
+		"encounter": {"reference": "Encounter/enc-w12-1"},
+		"performer": [
+			{"reference": "Practitioner/prac-w12-1"},
+			{"reference": "RelatedPerson/rel-w12-1"}
+		],
+		"device": {"reference": "Device/dev-w12-1"},
+		"valueQuantity": {"value": 72, "unit": "/min", "system": "http://unitsofmeasure.org", "code": "/min"}
+	}`)
+
+	putRes("MedicationRequest", "medreq-w12-1", `{
+		"resourceType": "MedicationRequest",
+		"id": "medreq-w12-1",
+		"status": "active",
+		"intent": "order",
+		"subject": {"reference": "Patient/pat-w12-1"},
+		"encounter": {"reference": "Encounter/enc-w12-1"},
+		"requester": {"reference": "Practitioner/prac-w12-1"},
+		"medicationCodeableConcept": {"coding": [{"system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "197361"}]}
+	}`)
+
+	putRes("List", "list-w12-1", `{
+		"resourceType": "List",
+		"id": "list-w12-1",
+		"status": "current",
+		"mode": "working",
+		"entry": [
+			{"item": {"reference": "Patient/pat-w12-1"}},
+			{"item": {"reference": "Observation/obs-w12-1"}}
+		]
+	}`)
+
+	// 4a. Verify vread with _summary=true and _elements=gender,birthDate
+	vreadSumReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w12-1/_history/1?_summary=true", nil)
+	vreadSumRec := httptest.NewRecorder()
+	pgH.ServeHTTP(vreadSumRec, vreadSumReq)
+	if vreadSumRec.Code != http.StatusOK || !strings.Contains(vreadSumRec.Body.String(), `"SUBSETTED"`) || strings.Contains(vreadSumRec.Body.String(), `"Clara Compartment v1"`) {
+		t.Errorf("expected vread ?_summary=true to strip narrative text and add SUBSETTED tag, got %d: %s", vreadSumRec.Code, vreadSumRec.Body.String())
+	}
+
+	vreadElemReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w12-1/_history/2?_elements=gender,birthDate", nil)
+	vreadElemRec := httptest.NewRecorder()
+	pgH.ServeHTTP(vreadElemRec, vreadElemReq)
+	if vreadElemRec.Code != http.StatusOK || !strings.Contains(vreadElemRec.Body.String(), `"SUBSETTED"`) || strings.Contains(vreadElemRec.Body.String(), `"Compartment"`) {
+		t.Errorf("expected vread ?_elements=gender,birthDate to omit name and add SUBSETTED tag, got %d: %s", vreadElemRec.Code, vreadElemRec.Body.String())
+	}
+
+	// 4b. Verify _history pagination (Bundle.link), response.location, _summary=count, _at, and _list
+	histPageReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w12-1/_history?_count=1&_offset=0", nil)
+	histPageRec := httptest.NewRecorder()
+	pgH.ServeHTTP(histPageRec, histPageReq)
+	if histPageRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on _history, got %d: %s", histPageRec.Code, histPageRec.Body.String())
+	}
+	if !strings.Contains(histPageRec.Body.String(), `"Patient/pat-w12-1/_history/2"`) || !strings.Contains(histPageRec.Body.String(), `"relation":"next"`) {
+		t.Errorf("expected _history?_count=1 to include response.location Patient/pat-w12-1/_history/2 and next pagination link, got: %s", histPageRec.Body.String())
+	}
+
+	histCntReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w12-1/_history?_summary=count", nil)
+	histCntRec := httptest.NewRecorder()
+	pgH.ServeHTTP(histCntRec, histCntReq)
+	if histCntRec.Code != http.StatusOK || strings.Contains(histCntRec.Body.String(), `"entry"`) || !strings.Contains(histCntRec.Body.String(), `"total":2`) {
+		t.Errorf("expected _history?_summary=count to return total=2 and omit entry, got %d: %s", histCntRec.Code, histCntRec.Body.String())
+	}
+
+	// Point-in-time _at in the future should return only the version current at that instant (version 2, total=1)
+	histAtInstReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w12-1/_history?_at=2099-12-31T23:59:59Z", nil)
+	histAtInstRec := httptest.NewRecorder()
+	pgH.ServeHTTP(histAtInstRec, histAtInstReq)
+	if histAtInstRec.Code != http.StatusOK || !strings.Contains(histAtInstRec.Body.String(), `"total":1`) || !strings.Contains(histAtInstRec.Body.String(), `"Patient/pat-w12-1/_history/2"`) {
+		t.Errorf("expected point-in-time _at=2099-12-31T23:59:59Z to return only current version 2 (total=1), got %d: %s", histAtInstRec.Code, histAtInstRec.Body.String())
+	}
+
+	// Range _at with ge/le comparators should return all versions created within the window (total=2)
+	histAtRangeReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/Patient/pat-w12-1/_history?_at=ge2020-01-01&_at=le2099-12-31", nil)
+	histAtRangeRec := httptest.NewRecorder()
+	pgH.ServeHTTP(histAtRangeRec, histAtRangeReq)
+	if histAtRangeRec.Code != http.StatusOK || !strings.Contains(histAtRangeRec.Body.String(), `"total":2`) {
+		t.Errorf("expected range _at=ge2020-01-01&_at=le2099-12-31 to return total=2, got %d: %s", histAtRangeRec.Code, histAtRangeRec.Body.String())
+	}
+
+	// System _history filtered by _list=list-w12-1 should include pat-w12-1 (2 versions) + obs-w12-1 (1 version) = 3 versions, and exclude prac-w12-1
+	histListReq := httptest.NewRequest(http.MethodGet, "/fhir/r4/"+tenant+"/_history?_list=list-w12-1", nil)
+	histListRec := httptest.NewRecorder()
+	pgH.ServeHTTP(histListRec, histListReq)
+	if histListRec.Code != http.StatusOK || !strings.Contains(histListRec.Body.String(), `"total":3`) || strings.Contains(histListRec.Body.String(), `"prac-w12-1"`) {
+		t.Errorf("expected /_history?_list=list-w12-1 to return total=3 (pat-w12-1 + obs-w12-1) and exclude prac-w12-1, got %d: %s", histListRec.Code, histListRec.Body.String())
+	}
+
+	// 4c. Verify all 5 FHIR R4 Compartments (Patient, Encounter, Practitioner, RelatedPerson, Device) + Wildcard /*
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+		wantID string
+	}{
+		{http.MethodGet, "/Encounter/enc-w12-1/Observation", "", `"obs-w12-1"`},
+		{http.MethodPost, "/Encounter/enc-w12-1/Observation/_search", "code=8867-4", `"obs-w12-1"`},
+		{http.MethodGet, "/Practitioner/prac-w12-1/MedicationRequest", "", `"medreq-w12-1"`},
+		{http.MethodGet, "/RelatedPerson/rel-w12-1/Observation", "", `"obs-w12-1"`},
+		{http.MethodGet, "/Device/dev-w12-1/Observation", "", `"obs-w12-1"`},
+		{http.MethodGet, "/Patient/pat-w12-1/*?_type=Observation,MedicationRequest", "", `"medreq-w12-1"`},
+		{http.MethodGet, "/Encounter/enc-w12-1/*", "", `"obs-w12-1"`},
+		{http.MethodGet, "/Practitioner/prac-w12-1/*", "", `"medreq-w12-1"`},
+	} {
+		var reqBody io.Reader
+		if tc.body != "" {
+			reqBody = strings.NewReader(tc.body)
+		}
+		req := httptest.NewRequest(tc.method, "/fhir/r4/"+tenant+tc.path, reqBody)
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		rec := httptest.NewRecorder()
+		pgH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.wantID) {
+			t.Errorf("%s %s expected 200 OK containing %s, got %d: %s", tc.method, tc.path, tc.wantID, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4d. Verify ETag Optimistic Concurrency Control (If-Match) on DELETE (Instance, Conditional, and Transaction Bundle)
+	// Instance DELETE with stale ETag W/"1" on pat-w12-1 (current version is 2) -> 412 Precondition Failed
+	delStaleReq := httptest.NewRequest(http.MethodDelete, "/fhir/r4/"+tenant+"/Patient/pat-w12-1", nil)
+	delStaleReq.Header.Set("If-Match", `W/"1"`)
+	delStaleRec := httptest.NewRecorder()
+	pgH.ServeHTTP(delStaleRec, delStaleReq)
+	if delStaleRec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 Precondition Failed on DELETE with stale If-Match W/\"1\", got %d: %s", delStaleRec.Code, delStaleRec.Body.String())
+	}
+
+	// Conditional DELETE with stale ETag W/"1" on pat-w12-1 -> 412 Precondition Failed
+	condDelStaleReq := httptest.NewRequest(http.MethodDelete, "/fhir/r4/"+tenant+"/Patient?_id=pat-w12-1", nil)
+	condDelStaleReq.Header.Set("If-Match", `W/"1"`)
+	condDelStaleRec := httptest.NewRecorder()
+	pgH.ServeHTTP(condDelStaleRec, condDelStaleReq)
+	if condDelStaleRec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 Precondition Failed on Conditional DELETE with stale If-Match W/\"1\", got %d: %s", condDelStaleRec.Code, condDelStaleRec.Body.String())
+	}
+
+	// Transaction Bundle DELETE entry with stale ifMatch W/"99" -> 412 Precondition Failed
+	txDelBundle := `{
+		"resourceType": "Bundle",
+		"type": "transaction",
+		"entry": [
+			{
+				"request": {
+					"method": "DELETE",
+					"url": "Observation/obs-w12-1",
+					"ifMatch": "W/\"99\""
+				}
+			}
+		]
+	}`
+	txDelReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/"+tenant, strings.NewReader(txDelBundle))
+	txDelReq.Header.Set("Content-Type", "application/fhir+json")
+	txDelRec := httptest.NewRecorder()
+	pgH.ServeHTTP(txDelRec, txDelReq)
+	if txDelRec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 Precondition Failed on transaction Bundle DELETE with stale ifMatch, got %d: %s", txDelRec.Code, txDelRec.Body.String())
+	}
+
+	// Instance DELETE with matching ETag W/"1" on Observation/obs-w12-1 -> 204 No Content with ETag W/"2"
+	delMatchReq := httptest.NewRequest(http.MethodDelete, "/fhir/r4/"+tenant+"/Observation/obs-w12-1", nil)
+	delMatchReq.Header.Set("If-Match", `W/"1"`)
+	delMatchRec := httptest.NewRecorder()
+	pgH.ServeHTTP(delMatchRec, delMatchReq)
+	if delMatchRec.Code != http.StatusNoContent || delMatchRec.Header().Get("ETag") != `W/"2"` {
+		t.Fatalf("expected 204 No Content with ETag W/\"2\" on matching If-Match DELETE, got %d (ETag=%q): %s", delMatchRec.Code, delMatchRec.Header().Get("ETag"), delMatchRec.Body.String())
+	}
+}
