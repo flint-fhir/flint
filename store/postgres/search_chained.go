@@ -123,6 +123,7 @@ func (b *searchQueryBuilder) appendChainedFilters(params SearchParams) {
 
 		switch paramType {
 		case "token":
+			savedArgsLen := len(b.args)
 			spColName := targetParam
 			if targetMod == "of-type" {
 				spColName = targetParam + ":of-type"
@@ -165,6 +166,7 @@ func (b *searchQueryBuilder) appendChainedFilters(params SearchParams) {
 				}
 			}
 			if len(orConds) == 0 {
+				b.args = b.args[:savedArgsLen]
 				continue
 			}
 			if targetMod == "not" {
@@ -201,6 +203,7 @@ func (b *searchQueryBuilder) appendChainedFilters(params SearchParams) {
 				))
 			}
 		case "reference":
+			savedArgsLen := len(b.args)
 			spIdx := len(b.args) + 1
 			b.args = append(b.args, targetParam)
 			var orConds []string
@@ -220,13 +223,16 @@ func (b *searchQueryBuilder) appendChainedFilters(params SearchParams) {
 					b.args = append(b.args, item)
 				}
 			}
-			if len(orConds) > 0 {
-				b.joins = append(b.joins, fmt.Sprintf(
-					"JOIN spidx_reference %s ON %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)",
-					targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, targetAlias, spIdx, strings.Join(orConds, " OR "),
-				))
+			if len(orConds) == 0 {
+				b.args = b.args[:savedArgsLen]
+				continue
 			}
+			b.joins = append(b.joins, fmt.Sprintf(
+				"JOIN spidx_reference %s ON %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)",
+				targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, targetAlias, spIdx, strings.Join(orConds, " OR "),
+			))
 		case "uri":
+			savedArgsLen := len(b.args)
 			spIdx := len(b.args) + 1
 			b.args = append(b.args, targetParam)
 			utAlias := fmt.Sprintf("ctgu%d", b.joinIdx)
@@ -260,14 +266,17 @@ func (b *searchQueryBuilder) appendChainedFilters(params SearchParams) {
 					utConds = append(utConds, fmt.Sprintf("(%s.sp_value = $%d)", utAlias, p1))
 				}
 			}
-			if len(uConds) > 0 {
-				fmt.Fprintf(&b.whereExtraBuf,
-					" AND (EXISTS (SELECT 1 FROM spidx_uri %s WHERE %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)))",
-					targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, targetAlias, spIdx, strings.Join(uConds, " OR "),
-					utAlias, utAlias, utTargetTypeCond, utAlias, refAlias, utAlias, spIdx, strings.Join(utConds, " OR "),
-				)
+			if len(uConds) == 0 {
+				b.args = b.args[:savedArgsLen]
+				continue
 			}
+			fmt.Fprintf(&b.whereExtraBuf,
+				" AND (EXISTS (SELECT 1 FROM spidx_uri %s WHERE %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)) OR EXISTS (SELECT 1 FROM spidx_token %s WHERE %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s.sp_name = $%d AND (%s)))",
+				targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, targetAlias, spIdx, strings.Join(uConds, " OR "),
+				utAlias, utAlias, utTargetTypeCond, utAlias, refAlias, utAlias, spIdx, strings.Join(utConds, " OR "),
+			)
 		default: // string
+			savedArgsLen := len(b.args)
 			var spNameCond string
 			if targetMod == "text" {
 				p1 := len(b.args) + 1
@@ -297,12 +306,14 @@ func (b *searchQueryBuilder) appendChainedFilters(params SearchParams) {
 					b.args = append(b.args, escapeLikePattern(v)+"%")
 				}
 			}
-			if len(orConds) > 0 {
-				b.joins = append(b.joins, fmt.Sprintf(
-					"JOIN spidx_string %s ON %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s AND (%s)",
-					targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, spNameCond, strings.Join(orConds, " OR "),
-				))
+			if len(orConds) == 0 {
+				b.args = b.args[:savedArgsLen]
+				continue
 			}
+			b.joins = append(b.joins, fmt.Sprintf(
+				"JOIN spidx_string %s ON %s.tenant_id = r.tenant_id AND %s AND %s.res_id = %s.target_id AND %s AND (%s)",
+				targetAlias, targetAlias, targetTypeCond, targetAlias, refAlias, spNameCond, strings.Join(orConds, " OR "),
+			))
 		}
 	}
 }
