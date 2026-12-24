@@ -5,6 +5,23 @@ All notable changes to **Flint** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.2] - 2026-12-23
+
+### Fixed
+
+- Eliminated orphaned PostgreSQL SQL bind arguments across 9 search filter builders in `store/postgres/search_clauses.go` and `store/postgres/search_chained.go` when empty values or malformed `:of-type` tokens produce no SQL predicates ([#339](https://github.com/flint-fhir/flint/pull/339)).
+- Hardened PostgreSQL migration `006_stateless_clustering.sql` to skip unnecessary tenant `ALTER TABLE` locks when columns already exist and handle concurrent tenant schema drops (`invalid_schema_name` / `undefined_table`), refreshing `store/postgres/migrations/atlas.sum` ([#338](https://github.com/flint-fhir/flint/pull/338)).
+- Eliminated a data race in `store/search_registry.go` by migrating mutable custom search-parameter sets to lock-free `atomic.Pointer[map[string]bool]`, fixed silent `pipefail` test-failure masking in `.github/workflows/ci.yml`, repaired two previously masked tests (`TestFilterUCUMContentBulkUntilAndGroupEverythingWave13` and `TestDoris4xDDLHardConstraints`), and bounded Postgres test connection pools ([#336](https://github.com/flint-fhir/flint/pull/336)).
+- Enabled Apache Doris session partial updates for typed FHIR tables and updated Doris property-test projections for the 29-table typed core schema ([#244](https://github.com/flint-fhir/flint/pull/244), [#261](https://github.com/flint-fhir/flint/pull/261)).
+- Hardened conformance CI workflows against third-party `apt` mirror flakes ([#259](https://github.com/flint-fhir/flint/pull/259)).
+
+### Changed
+
+- Lazily initialized `Server.devAuth` and reused persisted cluster signing PEMs to avoid redundant startup key generation ([#257](https://github.com/flint-fhir/flint/pull/257)).
+- Parallelized `CI/test` across slow `server` suites and the 3-topology live `$certify` E2E matrix (`postgres`, `sqlite-wal`, `hybrid-pg-sqlite`), reducing `CI/test` wall time to ~13–16 minutes ([#336](https://github.com/flint-fhir/flint/pull/336)).
+- Completed zero-behavior-change modularization across `server/`, `store/`, `store/postgres/`, `store/sqlite/`, `store/doris/`, `fhirkit/` (`fhirkit/v0.1.2`: [#269](https://github.com/flint-fhir/flint/pull/269), [#284](https://github.com/flint-fhir/flint/pull/284), [#290](https://github.com/flint-fhir/flint/pull/290), [#305](https://github.com/flint-fhir/flint/pull/305), [#335](https://github.com/flint-fhir/flint/pull/335)), `pkg/`, `cmd/`, and `server/uscore_patch_test.go` ([#254](https://github.com/flint-fhir/flint/pull/254)–[#337](https://github.com/flint-fhir/flint/pull/337)).
+- Synchronized runtime, container, OCI Helm chart (`deploy/helm/flint/Chart.yaml`), installer, analytics (`analytics/pyproject.toml` & `analytics/uv.lock`), Touchstone `TestScript`s, `CapabilityStatement.software.version`, documentation, and public website version reporting to `0.12.2` (and `fhirkit/v0.1.2`).
+
 ## [0.12.1] - 2026-12-21
 
 ### Added
