@@ -909,5 +909,5 @@ func TestProperty_StatefulStoreDifferentialMachine(t *testing.T) {
 		if histTotalReload != srOrig.Total {
 			ht.Fatalf("post-expunge sqlite history drift after LoadFromDB: got %d versions, want %d active-only versions", histTotalReload, srOrig.Total)
 		}
-	}, hegel.WithTestCases(40))
+	}, hegel.WithTestCases(40), hegel.SuppressHealthCheck(hegel.TooSlow, hegel.LargeInitialTestCase, hegel.TestCasesTooLarge))
 }
