@@ -140,8 +140,8 @@ jobs:
             shift 3
             echo "=== Live E2E Certification Topology: ${name} (127.0.0.1:${port}, tenant=${tenant}) ==="
             FLINT_ADDR="127.0.0.1:${port}" ./bin/flintd "$@" > "flintd-${name}.log" 2>&1 &
-            local pid=$!
-            trap 'kill "${pid}" 2>/dev/null || true; wait "${pid}" 2>/dev/null || true' EXIT
+            flintd_pid=$!
+            trap 'kill "${flintd_pid:-}" 2>/dev/null || true; wait "${flintd_pid:-}" 2>/dev/null || true' EXIT
             for i in $(seq 1 30); do
               if curl -fsS "http://127.0.0.1:${port}/readyz" >/dev/null 2>&1; then
                 break
