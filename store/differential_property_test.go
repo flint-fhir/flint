@@ -820,7 +820,7 @@ func TestProperty_StatefulStoreDifferentialMachine(t *testing.T) {
 
 	var runSeq atomic.Int64
 
-	hegel.Test(t, func(ht *hegel.T) {
+	if err := hegel.Run(func(ht hegel.TestCase) {
 		seq := runSeq.Add(1)
 		tenant := fmt.Sprintf("pbt-diff-%d", seq)
 
@@ -867,18 +867,18 @@ func TestProperty_StatefulStoreDifferentialMachine(t *testing.T) {
 		// and verify its active cohort matches the reference model!
 		reloaded := sqlite.New(sqlDB, sqlite.WithJournalMode(sqlite.JournalMemory), sqlite.WithDSN(":memory:"))
 		if err := reloaded.LoadFromDB(ctx); err != nil {
-			ht.Fatalf("sqlite LoadFromDB failed: %v", err)
+			ht.Errorf("sqlite LoadFromDB failed: %v", err)
 		}
 		srReload, err := reloaded.Search(ctx, store.SearchParams{TenantID: tenant, ResType: "Patient", Count: 100})
 		if err != nil {
-			ht.Fatalf("reloaded sqlite Search failed: %v", err)
+			ht.Errorf("reloaded sqlite Search failed: %v", err)
 		}
 		srOrig, err := sqliteStandalone.Search(ctx, store.SearchParams{TenantID: tenant, ResType: "Patient", Count: 100})
 		if err != nil {
-			ht.Fatalf("original sqlite Search failed: %v", err)
+			ht.Errorf("original sqlite Search failed: %v", err)
 		}
 		if srReload.Total != srOrig.Total {
-			ht.Fatalf("sqlite LoadFromDB cohort mismatch: reloaded=%d orig=%d", srReload.Total, srOrig.Total)
+			ht.Errorf("sqlite LoadFromDB cohort mismatch: reloaded=%d orig=%d", srReload.Total, srOrig.Total)
 		}
 
 		// Verify ExpungeResources parity across backends and SQLite LoadFromDB persistence after expunge.
@@ -890,24 +890,26 @@ func TestProperty_StatefulStoreDifferentialMachine(t *testing.T) {
 				ExpungePreviousVersions: true,
 			})
 			if err != nil {
-				ht.Fatalf("%s ExpungeResources failed: %v", tgt.name, err)
+				ht.Errorf("%s ExpungeResources failed: %v", tgt.name, err)
 			}
 			if i == 0 {
 				refExpunged = n
 			} else if n != refExpunged {
-				ht.Fatalf("ExpungeResources count mismatch: %s=%d vs %s=%d", targets[0].name, refExpunged, tgt.name, n)
+				ht.Errorf("ExpungeResources count mismatch: %s=%d vs %s=%d", targets[0].name, refExpunged, tgt.name, n)
 			}
 		}
 		postExpungeReload := sqlite.New(sqlDB, sqlite.WithJournalMode(sqlite.JournalMemory), sqlite.WithDSN(":memory:"))
 		if err := postExpungeReload.LoadFromDB(ctx); err != nil {
-			ht.Fatalf("post-expunge sqlite LoadFromDB failed: %v", err)
+			ht.Errorf("post-expunge sqlite LoadFromDB failed: %v", err)
 		}
 		_, histTotalReload, err := postExpungeReload.ListHistory(ctx, tenant, "Patient", "", nil, 100, 0)
 		if err != nil {
-			ht.Fatalf("post-expunge reloaded ListHistory failed: %v", err)
+			ht.Errorf("post-expunge reloaded ListHistory failed: %v", err)
 		}
 		if histTotalReload != srOrig.Total {
-			ht.Fatalf("post-expunge sqlite history drift after LoadFromDB: got %d versions, want %d active-only versions", histTotalReload, srOrig.Total)
+			ht.Errorf("post-expunge sqlite history drift after LoadFromDB: got %d versions, want %d active-only versions", histTotalReload, srOrig.Total)
 		}
-	}, hegel.WithTestCases(40), hegel.SuppressHealthCheck(hegel.TooSlow, hegel.LargeInitialTestCase, hegel.TestCasesTooLarge))
+	}, hegel.WithTestCases(40), hegel.SuppressHealthCheck(hegel.AllHealthChecks()...)); err != nil {
+		t.Fatalf("TestProperty_StatefulStoreDifferentialMachine failed: %v", err)
+	}
 }
