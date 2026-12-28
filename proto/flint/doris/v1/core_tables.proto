@@ -791,7 +791,7 @@ message FhirPractitionerRow {
     table_name: "fhir_practitioner"
     database_scope: "TENANT"
     sync_tier: "WHOLE_TABLE"
-    unique_key_columns: ["tenant_id", "res_id"]
+    unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
     bloom_filter_columns: ["res_id"]
@@ -818,7 +818,7 @@ message FhirOrganizationRow {
     table_name: "fhir_organization"
     database_scope: "TENANT"
     sync_tier: "WHOLE_TABLE"
-    unique_key_columns: ["tenant_id", "res_id"]
+    unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
     bloom_filter_columns: ["res_id"]
@@ -843,7 +843,7 @@ message FhirLocationRow {
     table_name: "fhir_location"
     database_scope: "TENANT"
     sync_tier: "WHOLE_TABLE"
-    unique_key_columns: ["tenant_id", "res_id"]
+    unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
     bloom_filter_columns: ["res_id"]
@@ -869,7 +869,7 @@ message FhirMedicationRow {
     table_name: "fhir_medication"
     database_scope: "TENANT"
     sync_tier: "WHOLE_TABLE"
-    unique_key_columns: ["tenant_id", "res_id"]
+    unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
     bloom_filter_columns: ["res_id"]
@@ -892,7 +892,7 @@ message FhirPractitionerRoleRow {
     table_name: "fhir_practitioner_role"
     database_scope: "TENANT"
     sync_tier: "WHOLE_TABLE"
-    unique_key_columns: ["tenant_id", "res_id"]
+    unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
     bloom_filter_columns: ["res_id"]

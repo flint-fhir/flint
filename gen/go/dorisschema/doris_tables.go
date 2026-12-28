@@ -613,7 +613,8 @@ func (c DorisColumnDescriptor) CanonicalIcebergSpecType() string {
 	if it != "" {
 		return it
 	}
-	dt := strings.ToUpper(strings.TrimSpace(c.DorisType))
+	rawDT := strings.TrimSpace(c.DorisType)
+	dt := strings.ToUpper(rawDT)
 	switch dt {
 	case "DATEV2", "DATE":
 		return "DATE"
@@ -640,8 +641,16 @@ func (c DorisColumnDescriptor) CanonicalIcebergSpecType() string {
 		return "DECIMAL(" + strings.TrimPrefix(dt, "DECIMALV3(")
 	}
 	if strings.HasPrefix(dt, "ARRAY<") && strings.HasSuffix(dt, ">") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(dt, "ARRAY<"), ">")
-		return "LIST<" + (DorisColumnDescriptor{DorisType: inner}).CanonicalIcebergSpecType() + ">"
+		rawInner := rawDT[len("ARRAY<") : len(rawDT)-1]
+		return "LIST<" + (DorisColumnDescriptor{DorisType: rawInner}).CanonicalIcebergSpecType() + ">"
+	}
+	if strings.HasPrefix(dt, "STRUCT<") && strings.HasSuffix(dt, ">") {
+		rawInner := rawDT[len("STRUCT<") : len(rawDT)-1]
+		if converted, ok := dorisConvertStructFields(rawInner, func(ft string) string {
+			return (DorisColumnDescriptor{DorisType: ft}).CanonicalIcebergSpecType()
+		}); ok {
+			return converted
+		}
 	}
 	return dt
 }
@@ -714,63 +723,113 @@ func isValidDorisSQLTypeSyntax(s string) bool {
 	if len(s) == 0 {
 		return false
 	}
-	firstAlpha := (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')
-	if !firstAlpha {
-		return false
+	parseIdent := func(pos int) (int, bool) {
+		if pos >= len(s) {
+			return 0, false
+		}
+		c := s[pos]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+			return 0, false
+		}
+		pos++
+		for pos < len(s) {
+			c = s[pos]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+				break
+			}
+			pos++
+		}
+		return pos, true
 	}
-	parenDepth := 0
-	angleDepth := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch c {
+	var parseType func(pos int) (int, bool)
+	parseType = func(pos int) (int, bool) {
+		if pos >= len(s) {
+			return 0, false
+		}
+		c := s[pos]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return 0, false
+		}
+		typeStart := pos
+		pos++
+		for pos < len(s) {
+			c = s[pos]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+				break
+			}
+			pos++
+		}
+		typeName := s[typeStart:pos]
+		if pos >= len(s) {
+			return pos, true
+		}
+		switch s[pos] {
 		case '(':
-			if parenDepth > 0 {
-				return false
-			}
-			parenDepth++
-		case ')':
-			if i > 0 && (s[i-1] == '(' || s[i-1] == ',' || s[i-1] == ' ') {
-				return false
-			}
-			parenDepth--
-			if parenDepth < 0 {
-				return false
+			pos++
+			for {
+				if pos >= len(s) || s[pos] < '0' || s[pos] > '9' {
+					return 0, false
+				}
+				for pos < len(s) && s[pos] >= '0' && s[pos] <= '9' {
+					pos++
+				}
+				if pos >= len(s) {
+					return 0, false
+				}
+				if s[pos] == ')' {
+					pos++
+					return pos, true
+				}
+				if s[pos] != ',' {
+					return 0, false
+				}
+				pos++
+				if pos < len(s) && s[pos] == ' ' {
+					pos++
+				}
 			}
 		case '<':
-			if parenDepth > 0 {
-				return false
-			}
-			angleDepth++
-		case '>':
-			if parenDepth > 0 || (i > 0 && (s[i-1] == '<' || s[i-1] == ',' || s[i-1] == ' ')) {
-				return false
-			}
-			angleDepth--
-			if angleDepth < 0 {
-				return false
-			}
-		case ',':
-			if (parenDepth == 0 && angleDepth == 0) || i == 0 || s[i-1] == '(' || s[i-1] == '<' || s[i-1] == ',' || s[i-1] == ' ' {
-				return false
-			}
-		case ' ':
-			if (parenDepth == 0 && angleDepth == 0) || i == 0 || s[i-1] != ',' {
-				return false
+			pos++
+			upperType := strings.ToUpper(typeName)
+			isStruct := upperType == "STRUCT"
+			isSingleArg := upperType == "ARRAY" || upperType == "LIST"
+			isMap := upperType == "MAP"
+			argCount := 0
+			for {
+				var ok bool
+				if isStruct {
+					pos, ok = parseIdent(pos)
+					if !ok || pos >= len(s) || s[pos] != ':' {
+						return 0, false
+					}
+					pos++
+				}
+				pos, ok = parseType(pos)
+				if !ok || pos >= len(s) {
+					return 0, false
+				}
+				argCount++
+				if s[pos] == '>' {
+					if isMap && argCount != 2 {
+						return 0, false
+					}
+					pos++
+					return pos, true
+				}
+				if s[pos] != ',' || isSingleArg || (isMap && argCount >= 2) {
+					return 0, false
+				}
+				pos++
+				if pos < len(s) && s[pos] == ' ' {
+					pos++
+				}
 			}
 		default:
-			if parenDepth > 0 {
-				if c < '0' || c > '9' {
-					return false
-				}
-			} else {
-				ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
-				if !ok {
-					return false
-				}
-			}
+			return pos, true
 		}
 	}
-	return parenDepth == 0 && angleDepth == 0
+	pos, ok := parseType(0)
+	return ok && pos == len(s)
 }
 
 func isValidDorisDatabaseScope(scope string) bool {
@@ -910,7 +969,7 @@ func validateDorisDescriptor(t DorisTableDescriptor) bool {
 		if c.IcebergType != "" && !isValidDorisSQLTypeSyntax(c.IcebergType) {
 			return false
 		}
-		if c.DefaultValue != "" && !isValidDorisDefaultValue(c.DefaultValue) {
+		if c.DefaultValue != "" && (!isValidDorisDefaultValue(c.DefaultValue) || isDorisArrayStructType(c.DorisType)) {
 			return false
 		}
 		colSet[c.ColumnName] = true
@@ -1018,25 +1077,99 @@ func dorisSplitIcebergTopLevelComma(s string) (string, string, bool) {
 	return "", "", false
 }
 
+func isDorisArrayStructType(t string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(t)), "ARRAY<STRUCT<")
+}
+
+func dorisSplitTopLevelCommaList(s string) []string {
+	var parts []string
+	rest := strings.TrimSpace(s)
+	for rest != "" {
+		head, tail, ok := dorisSplitIcebergTopLevelComma(rest)
+		if !ok {
+			parts = append(parts, rest)
+			break
+		}
+		parts = append(parts, head)
+		rest = tail
+	}
+	return parts
+}
+
+func dorisSplitStructFieldEntry(part string) (string, string, string, bool) {
+	trimmed := strings.TrimSpace(part)
+	if trimmed == "" {
+		return "", "", "", false
+	}
+	if colonIdx := strings.IndexByte(trimmed, ':'); colonIdx > 0 {
+		prefix := strings.TrimSpace(trimmed[:colonIdx])
+		suffix := strings.TrimSpace(trimmed[colonIdx+1:])
+		if prefix != "" && suffix != "" && !strings.ContainsAny(prefix, " \t<(") {
+			return prefix, ":", suffix, true
+		}
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] == ' ' || trimmed[i] == '\t' {
+			prefix := strings.TrimSpace(trimmed[:i])
+			suffix := strings.TrimSpace(trimmed[i+1:])
+			if prefix != "" && suffix != "" && !strings.ContainsAny(prefix, "<(:") {
+				return prefix, " ", suffix, true
+			}
+			break
+		}
+	}
+	return "", "", "", false
+}
+
+func dorisConvertStructFieldsWithSep(rawInner, sep string, conv func(string) string) (string, bool) {
+	parts := dorisSplitTopLevelCommaList(rawInner)
+	if len(parts) == 0 {
+		return "", false
+	}
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		fieldName, origSep, fieldType, ok := dorisSplitStructFieldEntry(part)
+		if !ok {
+			return "", false
+		}
+		useSep := sep
+		if useSep == "" {
+			useSep = origSep
+		}
+		out = append(out, fieldName+useSep+conv(fieldType))
+	}
+	return "STRUCT<" + strings.Join(out, ",") + ">", true
+}
+
+func dorisConvertStructFields(rawInner string, conv func(string) string) (string, bool) {
+	return dorisConvertStructFieldsWithSep(rawInner, ":", conv)
+}
+
 func isDorisAbstractIcebergSpecType(upperIT string) bool {
 	switch upperIT {
 	case "STRING", "LONG", "TIMESTAMPTZ", "TIMESTAMP", "BINARY",
 		"LIST<STRING>", "LIST<FLOAT>", "LIST<DOUBLE>", "LIST<INT>", "LIST<LONG>", "LIST<BOOLEAN>":
 		return true
 	}
-	return false
+	return strings.HasPrefix(upperIT, "LIST<STRUCT<") && strings.HasSuffix(upperIT, ">")
 }
 
 func dorisColumnIcebergElementDDLType(elem string) string {
-	e := strings.ToUpper(strings.TrimSpace(elem))
-	if e == "STRING" {
+	trimmed := strings.TrimSpace(elem)
+	upper := strings.ToUpper(trimmed)
+	if upper == "STRING" {
 		return "STRING"
 	}
-	return dorisColumnIcebergDDLType("", e)
+	if strings.HasPrefix(upper, "LIST<") && strings.HasSuffix(upper, ">") {
+		rawInner := trimmed[len("LIST<") : len(trimmed)-1]
+		return "ARRAY<" + dorisColumnIcebergElementDDLType(rawInner) + ">"
+	}
+	return dorisColumnIcebergDDLType("", trimmed)
 }
 
 func dorisColumnIcebergDDLType(dorisType, icebergType string) string {
-	dt := strings.ToUpper(strings.TrimSpace(dorisType))
+	rawDT := strings.TrimSpace(dorisType)
+	dt := strings.ToUpper(rawDT)
 	it := strings.TrimSpace(icebergType)
 	upperIT := strings.ToUpper(it)
 	if upperIT != "" && (dt == "" || !isDorisAbstractIcebergSpecType(upperIT)) {
@@ -1084,17 +1217,23 @@ func dorisColumnIcebergDDLType(dorisType, icebergType string) string {
 			return "DECIMAL(" + rest
 		}
 		if strings.HasPrefix(upperIT, "ARRAY<") && strings.HasSuffix(upperIT, ">") {
-			inner := strings.TrimSuffix(strings.TrimPrefix(upperIT, "ARRAY<"), ">")
-			return "ARRAY<" + dorisColumnIcebergElementDDLType(inner) + ">"
+			rawInner := it[len("ARRAY<") : len(it)-1]
+			return "ARRAY<" + dorisColumnIcebergElementDDLType(rawInner) + ">"
 		}
 		if strings.HasPrefix(upperIT, "LIST<") && strings.HasSuffix(upperIT, ">") {
-			inner := strings.TrimSuffix(strings.TrimPrefix(upperIT, "LIST<"), ">")
-			return "ARRAY<" + dorisColumnIcebergElementDDLType(inner) + ">"
+			rawInner := it[len("LIST<") : len(it)-1]
+			return "ARRAY<" + dorisColumnIcebergElementDDLType(rawInner) + ">"
 		}
 		if strings.HasPrefix(upperIT, "MAP<") && strings.HasSuffix(upperIT, ">") {
-			inner := strings.TrimSuffix(strings.TrimPrefix(upperIT, "MAP<"), ">")
-			if k, v, ok := dorisSplitIcebergTopLevelComma(inner); ok {
+			rawInner := it[len("MAP<") : len(it)-1]
+			if k, v, ok := dorisSplitIcebergTopLevelComma(rawInner); ok {
 				return "MAP<" + dorisColumnIcebergElementDDLType(k) + ", " + dorisColumnIcebergElementDDLType(v) + ">"
+			}
+		}
+		if strings.HasPrefix(upperIT, "STRUCT<") && strings.HasSuffix(upperIT, ">") {
+			rawInner := it[len("STRUCT<") : len(it)-1]
+			if converted, ok := dorisConvertStructFields(rawInner, dorisColumnIcebergElementDDLType); ok {
+				return converted
 			}
 		}
 		return upperIT
@@ -1127,17 +1266,25 @@ func dorisColumnIcebergDDLType(dorisType, icebergType string) string {
 		return "DECIMAL(" + rest
 	}
 	if strings.HasPrefix(dt, "ARRAY<") && strings.HasSuffix(dt, ">") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(dt, "ARRAY<"), ">")
-		return "ARRAY<" + dorisColumnIcebergDDLType(inner, "") + ">"
+		rawInner := rawDT[len("ARRAY<") : len(rawDT)-1]
+		return "ARRAY<" + dorisColumnIcebergDDLType(rawInner, "") + ">"
 	}
 	if strings.HasPrefix(dt, "LIST<") && strings.HasSuffix(dt, ">") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(dt, "LIST<"), ">")
-		return "ARRAY<" + dorisColumnIcebergDDLType(inner, "") + ">"
+		rawInner := rawDT[len("LIST<") : len(rawDT)-1]
+		return "ARRAY<" + dorisColumnIcebergDDLType(rawInner, "") + ">"
 	}
 	if strings.HasPrefix(dt, "MAP<") && strings.HasSuffix(dt, ">") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(dt, "MAP<"), ">")
-		if k, v, ok := dorisSplitIcebergTopLevelComma(inner); ok {
+		rawInner := rawDT[len("MAP<") : len(rawDT)-1]
+		if k, v, ok := dorisSplitIcebergTopLevelComma(rawInner); ok {
 			return "MAP<" + dorisColumnIcebergDDLType(k, "") + ", " + dorisColumnIcebergDDLType(v, "") + ">"
+		}
+	}
+	if strings.HasPrefix(dt, "STRUCT<") && strings.HasSuffix(dt, ">") {
+		rawInner := rawDT[len("STRUCT<") : len(rawDT)-1]
+		if converted, ok := dorisConvertStructFields(rawInner, func(ft string) string {
+			return dorisColumnIcebergDDLType(ft, "")
+		}); ok {
+			return converted
 		}
 	}
 	return dt
@@ -1163,7 +1310,8 @@ func shouldEmitDorisPartitionBy(uks, partCols []string) bool {
 }
 
 func dorisColumnStarRocksDDLType(dorisType, icebergType string) string {
-	dt := strings.ToUpper(strings.TrimSpace(dorisType))
+	rawDT := strings.TrimSpace(dorisType)
+	dt := strings.ToUpper(rawDT)
 	switch dt {
 	case "DATEV2", "DATE":
 		return "DATE"
@@ -1188,14 +1336,29 @@ func dorisColumnStarRocksDDLType(dorisType, icebergType string) string {
 		return "DECIMAL(" + rest
 	}
 	if strings.HasPrefix(dt, "ARRAY<") && strings.HasSuffix(dt, ">") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(dt, "ARRAY<"), ">")
-		return "ARRAY<" + dorisColumnStarRocksDDLType(inner, "") + ">"
+		rawInner := rawDT[len("ARRAY<") : len(rawDT)-1]
+		return "ARRAY<" + dorisColumnStarRocksDDLType(rawInner, "") + ">"
+	}
+	if strings.HasPrefix(dt, "MAP<") && strings.HasSuffix(dt, ">") {
+		rawInner := rawDT[len("MAP<") : len(rawDT)-1]
+		if k, v, ok := dorisSplitIcebergTopLevelComma(rawInner); ok {
+			return "MAP<" + dorisColumnStarRocksDDLType(k, "") + ", " + dorisColumnStarRocksDDLType(v, "") + ">"
+		}
+	}
+	if strings.HasPrefix(dt, "STRUCT<") && strings.HasSuffix(dt, ">") {
+		rawInner := rawDT[len("STRUCT<") : len(rawDT)-1]
+		if converted, ok := dorisConvertStructFieldsWithSep(rawInner, " ", func(ft string) string {
+			return dorisColumnStarRocksDDLType(ft, "")
+		}); ok {
+			return converted
+		}
 	}
 	if dt != "" {
 		return dt
 	}
 	it := strings.TrimSpace(icebergType)
-	switch strings.ToUpper(it) {
+	upperIT := strings.ToUpper(it)
+	switch upperIT {
 	case "STRING":
 		return "VARCHAR(256)"
 	case "LONG":
@@ -1213,7 +1376,29 @@ func dorisColumnStarRocksDDLType(dorisType, icebergType string) string {
 	case "LIST<LONG>":
 		return "ARRAY<BIGINT>"
 	}
-	return strings.ToUpper(it)
+	if strings.HasPrefix(upperIT, "LIST<") && strings.HasSuffix(upperIT, ">") {
+		rawInner := it[len("LIST<") : len(it)-1]
+		return "ARRAY<" + dorisColumnStarRocksDDLType("", rawInner) + ">"
+	}
+	if strings.HasPrefix(upperIT, "ARRAY<") && strings.HasSuffix(upperIT, ">") {
+		rawInner := it[len("ARRAY<") : len(it)-1]
+		return "ARRAY<" + dorisColumnStarRocksDDLType("", rawInner) + ">"
+	}
+	if strings.HasPrefix(upperIT, "MAP<") && strings.HasSuffix(upperIT, ">") {
+		rawInner := it[len("MAP<") : len(it)-1]
+		if k, v, ok := dorisSplitIcebergTopLevelComma(rawInner); ok {
+			return "MAP<" + dorisColumnStarRocksDDLType("", k) + ", " + dorisColumnStarRocksDDLType("", v) + ">"
+		}
+	}
+	if strings.HasPrefix(upperIT, "STRUCT<") && strings.HasSuffix(upperIT, ">") {
+		rawInner := it[len("STRUCT<") : len(it)-1]
+		if converted, ok := dorisConvertStructFieldsWithSep(rawInner, " ", func(ft string) string {
+			return dorisColumnStarRocksDDLType("", ft)
+		}); ok {
+			return converted
+		}
+	}
+	return upperIT
 }
 
 // BuildDorisCreateTableSQL renders a deterministic Apache Doris 4.x
@@ -1309,6 +1494,7 @@ func (t DorisTableDescriptor) BuildDorisCreateTableSQL(tenantSlug string, bucket
 			upperType := strings.ToUpper(strings.TrimSpace(c.DorisType))
 			if c.DefaultValue != "" {
 				line += fmt.Sprintf(" DEFAULT %q", c.DefaultValue)
+			} else if isDorisArrayStructType(upperType) {
 			} else if strings.HasPrefix(upperType, "ARRAY<") && c.ColumnName != "embedding" {
 				line += ` DEFAULT "[]"`
 			} else if c.ColumnName == "record_status" {
@@ -1553,6 +1739,7 @@ func (t DorisTableDescriptor) BuildStarRocksCreateTableSQL(tenantSlug string, bu
 			line += " NOT NULL"
 			if c.DefaultValue != "" {
 				line += fmt.Sprintf(" DEFAULT %q", c.DefaultValue)
+			} else if isDorisArrayStructType(srType) {
 			} else if strings.HasPrefix(srType, "ARRAY<") && c.ColumnName != "embedding" {
 				line += ` DEFAULT "[]"`
 			} else if c.ColumnName == "record_status" {
@@ -1841,6 +2028,9 @@ func resolveDorisColumnDefaultValue(c DorisColumnDescriptor) (string, bool) {
 		upperType := strings.ToUpper(strings.TrimSpace(c.DorisType))
 		if c.DefaultValue != "" {
 			return c.DefaultValue, true
+		}
+		if isDorisArrayStructType(upperType) {
+			return "", false
 		}
 		if strings.HasPrefix(upperType, "ARRAY<") && c.ColumnName != "embedding" {
 			return "[]", true
@@ -2573,15 +2763,41 @@ func (t DorisTableDescriptor) BuildIcebergAtlasHCL(tenantSlug string) string {
 	return b.String()
 }
 
+func dorisNormalizeSQLTypeExprCase(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	upper := strings.ToUpper(t)
+	if strings.HasPrefix(upper, "ARRAY<") && strings.HasSuffix(upper, ">") {
+		return "ARRAY<" + dorisNormalizeSQLTypeExprCase(t[len("ARRAY<"):len(t)-1]) + ">"
+	}
+	if strings.HasPrefix(upper, "LIST<") && strings.HasSuffix(upper, ">") {
+		return "LIST<" + dorisNormalizeSQLTypeExprCase(t[len("LIST<"):len(t)-1]) + ">"
+	}
+	if strings.HasPrefix(upper, "MAP<") && strings.HasSuffix(upper, ">") {
+		inner := t[len("MAP<") : len(t)-1]
+		if k, v, ok := dorisSplitIcebergTopLevelComma(inner); ok {
+			return "MAP<" + dorisNormalizeSQLTypeExprCase(k) + ", " + dorisNormalizeSQLTypeExprCase(v) + ">"
+		}
+	}
+	if strings.HasPrefix(upper, "STRUCT<") && strings.HasSuffix(upper, ">") {
+		inner := t[len("STRUCT<") : len(t)-1]
+		if converted, ok := dorisConvertStructFieldsWithSep(inner, ":", dorisNormalizeSQLTypeExprCase); ok {
+			return converted
+		}
+	}
+	upper = strings.ReplaceAll(upper, ", ", ",")
+	upper = strings.ReplaceAll(upper, ",", ", ")
+	return upper
+}
+
 func hclAttrTypeToDorisType(rawType string) string {
 	t := strings.TrimSpace(rawType)
 	if len(t) >= 2 && t[0] == '"' && t[len(t)-1] == '"' {
 		t = strings.TrimSpace(t[1 : len(t)-1])
 	}
-	upper := strings.ToUpper(t)
-	upper = strings.ReplaceAll(upper, ", ", ",")
-	upper = strings.ReplaceAll(upper, ",", ", ")
-	return upper
+	return dorisNormalizeSQLTypeExprCase(t)
 }
 
 func normalizeParsedDorisHCLType(rawType string) string {
@@ -3421,11 +3637,21 @@ func LintDorisTableEvolution(before, after DorisTableDescriptor) []DorisEvolutio
 		}
 		beforeType := strings.TrimSpace(bc.DorisType)
 		afterType := strings.TrimSpace(ac.DorisType)
+		useIceberg := false
 		if beforeType == "" && afterType == "" {
 			beforeType = strings.TrimSpace(bc.IcebergType)
 			afterType = strings.TrimSpace(ac.IcebergType)
+			useIceberg = true
+		} else if strings.EqualFold(strings.TrimSpace(after.SyncTier), "ICEBERG_ONLY") {
+			useIceberg = true
 		}
-		if !IsSafeDorisTypeEvolution(beforeType, afterType) {
+		safeEvolution := false
+		if useIceberg {
+			safeEvolution = IsSafeIcebergTypeEvolution(beforeType, afterType)
+		} else {
+			safeEvolution = IsSafeDorisTypeEvolution(beforeType, afterType)
+		}
+		if !safeEvolution {
 			violations = append(violations, DorisEvolutionViolation{
 				Rule:       DORIS006_SAFE_TYPE_EVOLUTION,
 				TableName:  tableName,
@@ -3792,7 +4018,7 @@ func BuildIcebergAlterTableSQL(before, after DorisTableDescriptor, tenantSlug st
 		if beforeIce == "" || afterIce == "" {
 			return nil, fmt.Errorf("column %q in table %q has empty DorisType and IcebergType", ac.ColumnName, after.TableName)
 		}
-		if beforeIce != afterIce && !IsSafeDorisTypeEvolution(beforeIce, afterIce) {
+		if beforeIce != afterIce && !IsSafeIcebergTypeEvolution(beforeIce, afterIce) {
 			return nil, DorisEvolutionViolation{
 				Rule:       DORIS006_SAFE_TYPE_EVOLUTION,
 				TableName:  after.TableName,
@@ -4329,12 +4555,90 @@ func dorisStringSlicesEqual(a, b []string) bool {
 	return true
 }
 
-// IsSafeDorisTypeEvolution reports whether evolving a column from beforeType to
-// afterType is either a no-op or a safe widening type change supported by
-// Apache Doris 4.x Light Schema Change (LSC), StarRocks 4.x, and Apache Iceberg v2.
-func IsSafeDorisTypeEvolution(beforeType, afterType string) bool {
-	bt := strings.ToUpper(strings.TrimSpace(beforeType))
-	at := strings.ToUpper(strings.TrimSpace(afterType))
+func dorisNormalizeListPrefix(raw string) string {
+	t := strings.TrimSpace(raw)
+	if len(t) >= 5 && strings.EqualFold(t[:5], "LIST<") && strings.HasSuffix(t, ">") {
+		return "ARRAY<" + t[5:]
+	}
+	return t
+}
+
+func isSafeDorisStructInnerEvolution(beforeInner, afterInner string) bool {
+	partsB := dorisSplitTopLevelCommaList(beforeInner)
+	partsA := dorisSplitTopLevelCommaList(afterInner)
+	if len(partsB) == 0 || len(partsB) != len(partsA) {
+		return false
+	}
+	for i := range partsB {
+		nameB, _, typeB, okB := dorisSplitStructFieldEntry(partsB[i])
+		nameA, _, typeA, okA := dorisSplitStructFieldEntry(partsA[i])
+		if !okB || !okA || nameB != nameA {
+			return false
+		}
+		if !isSafeDorisStructFieldValueEvolution(typeB, typeA) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeDorisStructFieldValueEvolution(beforeType, afterType string) bool {
+	rawB := dorisNormalizeListPrefix(beforeType)
+	rawA := dorisNormalizeListPrefix(afterType)
+	bt := strings.ToUpper(rawB)
+	at := strings.ToUpper(rawA)
+	if bt == "" || at == "" {
+		return false
+	}
+	if strings.HasPrefix(bt, "ARRAY<") && strings.HasSuffix(bt, ">") {
+		if strings.HasPrefix(at, "ARRAY<") && strings.HasSuffix(at, ">") {
+			return isSafeDorisStructFieldValueEvolution(rawB[len("ARRAY<"):len(rawB)-1], rawA[len("ARRAY<"):len(rawA)-1])
+		}
+		return false
+	}
+	if strings.HasPrefix(bt, "MAP<") && strings.HasSuffix(bt, ">") {
+		if strings.HasPrefix(at, "MAP<") && strings.HasSuffix(at, ">") {
+			kB, vB, okB := dorisSplitIcebergTopLevelComma(rawB[len("MAP<") : len(rawB)-1])
+			kA, vA, okA := dorisSplitIcebergTopLevelComma(rawA[len("MAP<") : len(rawA)-1])
+			if okB && okA {
+				return isSafeDorisStructFieldValueEvolution(kB, kA) && isSafeDorisStructFieldValueEvolution(kA, kB) && isSafeDorisStructFieldValueEvolution(vB, vA)
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(bt, "STRUCT<") && strings.HasSuffix(bt, ">") {
+		if strings.HasPrefix(at, "STRUCT<") && strings.HasSuffix(at, ">") {
+			return isSafeDorisStructInnerEvolution(rawB[len("STRUCT<"):len(rawB)-1], rawA[len("STRUCT<"):len(rawA)-1])
+		}
+		return false
+	}
+	if p1, ok1 := parseDorisDatetimePrecision(bt); ok1 {
+		if p2, ok2 := parseDorisDatetimePrecision(at); ok2 {
+			return p1 == p2
+		}
+		return false
+	}
+	canonB := dorisColumnStarRocksDDLType(bt, "")
+	canonA := dorisColumnStarRocksDDLType(at, "")
+	if canonB == canonA {
+		return true
+	}
+	if m, okB := parseDorisVarcharLength(canonB); okB {
+		if n, okA := parseDorisVarcharLength(canonA); okA {
+			return n >= m
+		}
+		return canonA == "STRING"
+	}
+	return false
+}
+
+// IsSafeIcebergTypeEvolution reports whether evolving a column from beforeType
+// to afterType is safe under Apache Iceberg v2 schema evolution rules.
+func IsSafeIcebergTypeEvolution(beforeType, afterType string) bool {
+	rawB := dorisNormalizeListPrefix(beforeType)
+	rawA := dorisNormalizeListPrefix(afterType)
+	bt := strings.ToUpper(rawB)
+	at := strings.ToUpper(rawA)
 	if bt == at {
 		return true
 	}
@@ -4343,8 +4647,72 @@ func IsSafeDorisTypeEvolution(beforeType, afterType string) bool {
 	}
 	if strings.HasPrefix(bt, "ARRAY<") && strings.HasSuffix(bt, ">") {
 		if strings.HasPrefix(at, "ARRAY<") && strings.HasSuffix(at, ">") {
-			innerB := strings.TrimSuffix(strings.TrimPrefix(bt, "ARRAY<"), ">")
-			innerA := strings.TrimSuffix(strings.TrimPrefix(at, "ARRAY<"), ">")
+			return IsSafeIcebergTypeEvolution(rawB[len("ARRAY<"):len(rawB)-1], rawA[len("ARRAY<"):len(rawA)-1])
+		}
+		return false
+	}
+	if strings.HasPrefix(bt, "MAP<") && strings.HasSuffix(bt, ">") {
+		if strings.HasPrefix(at, "MAP<") && strings.HasSuffix(at, ">") {
+			kB, vB, okB := dorisSplitIcebergTopLevelComma(rawB[len("MAP<") : len(rawB)-1])
+			kA, vA, okA := dorisSplitIcebergTopLevelComma(rawA[len("MAP<") : len(rawA)-1])
+			if okB && okA {
+				return IsSafeIcebergTypeEvolution(kB, kA) && IsSafeIcebergTypeEvolution(kA, kB) && IsSafeIcebergTypeEvolution(vB, vA)
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(bt, "STRUCT<") && strings.HasSuffix(bt, ">") {
+		if strings.HasPrefix(at, "STRUCT<") && strings.HasSuffix(at, ">") {
+			partsB := dorisSplitTopLevelCommaList(rawB[len("STRUCT<") : len(rawB)-1])
+			partsA := dorisSplitTopLevelCommaList(rawA[len("STRUCT<") : len(rawA)-1])
+			if len(partsB) == 0 || len(partsB) != len(partsA) {
+				return false
+			}
+			for i := range partsB {
+				nameB, _, typeB, okB := dorisSplitStructFieldEntry(partsB[i])
+				nameA, _, typeA, okA := dorisSplitStructFieldEntry(partsA[i])
+				if !okB || !okA || nameB != nameA {
+					return false
+				}
+				if !IsSafeIcebergTypeEvolution(typeB, typeA) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	}
+	normalizeIcebergLeaf := func(raw string) string {
+		upper := strings.ToUpper(strings.TrimSpace(raw))
+		switch upper {
+		case "LONG":
+			return "BIGINT"
+		case "TIMESTAMPTZ", "TIMESTAMP":
+			return "DATETIME"
+		}
+		return upper
+	}
+	return IsSafeDorisTypeEvolution(normalizeIcebergLeaf(rawB), normalizeIcebergLeaf(rawA))
+}
+
+// IsSafeDorisTypeEvolution reports whether evolving a column from beforeType to
+// afterType is either a no-op or a safe widening type change supported by
+// Apache Doris 4.x Light Schema Change (LSC), StarRocks 4.x, and Apache Iceberg v2.
+func IsSafeDorisTypeEvolution(beforeType, afterType string) bool {
+	rawB := dorisNormalizeListPrefix(beforeType)
+	rawA := dorisNormalizeListPrefix(afterType)
+	bt := strings.ToUpper(rawB)
+	at := strings.ToUpper(rawA)
+	if bt == at {
+		return true
+	}
+	if bt == "" || at == "" {
+		return false
+	}
+	if strings.HasPrefix(bt, "ARRAY<") && strings.HasSuffix(bt, ">") {
+		if strings.HasPrefix(at, "ARRAY<") && strings.HasSuffix(at, ">") {
+			innerB := rawB[len("ARRAY<") : len(rawB)-1]
+			innerA := rawA[len("ARRAY<") : len(rawA)-1]
 			return IsSafeDorisTypeEvolution(innerB, innerA)
 		}
 		return false
@@ -4358,6 +4726,14 @@ func IsSafeDorisTypeEvolution(beforeType, afterType string) bool {
 			if okB && okA {
 				return IsSafeDorisTypeEvolution(kB, kA) && IsSafeDorisTypeEvolution(kA, kB) && IsSafeDorisTypeEvolution(vB, vA)
 			}
+		}
+		return false
+	}
+	if strings.HasPrefix(bt, "STRUCT<") && strings.HasSuffix(bt, ">") {
+		if strings.HasPrefix(at, "STRUCT<") && strings.HasSuffix(at, ">") {
+			innerB := rawB[len("STRUCT<") : len(rawB)-1]
+			innerA := rawA[len("STRUCT<") : len(rawA)-1]
+			return isSafeDorisStructInnerEvolution(innerB, innerA)
 		}
 		return false
 	}
@@ -4540,6 +4916,52 @@ func dorisNullableArrayValue[S ~[]E, E any](s S) any {
 		return nil
 	}
 	return s
+}
+
+type dorisStructArrayValuer struct {
+	rows []map[string]any
+}
+
+func (v dorisStructArrayValuer) Value() (driver.Value, error) {
+	if len(v.rows) == 0 {
+		return "[]", nil
+	}
+	b, err := json.Marshal(v.rows)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+func dorisDecodeStructArrayJSON(src any) ([]map[string]json.RawMessage, bool, error) {
+	if src == nil {
+		return nil, false, nil
+	}
+	var s string
+	switch v := src.(type) {
+	case []byte:
+		s = string(v)
+	case string:
+		s = v
+	case sql.NullString:
+		if !v.Valid {
+			return nil, false, nil
+		}
+		s = v.String
+	case []map[string]json.RawMessage:
+		return v, true, nil
+	default:
+		return nil, false, fmt.Errorf("dorisDecodeStructArrayJSON: unsupported type %T", src)
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || s == "[]" || s == "null" || s == "NULL" {
+		return []map[string]json.RawMessage{}, true, nil
+	}
+	var out []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 func dorisUint64Value(v uint64) any {
@@ -44658,7 +45080,7 @@ func FhirPractitionerRowDorisTable() DorisTableDescriptor {
 		MessageName:          "FhirPractitionerRow",
 		DatabaseScope:        "TENANT",
 		SyncTier:             "WHOLE_TABLE",
-		UniqueKeyColumns:     []string{"tenant_id", "res_id"},
+		UniqueKeyColumns:     []string{"res_id", "tenant_id"},
 		PartitionByColumns:   nil,
 		ColocateGroup:        "",
 		SequenceCol:          "publication_generation",
@@ -44675,12 +45097,12 @@ func FhirPractitionerRowDorisTable() DorisTableDescriptor {
 		ReaderServices:       nil,
 		Columns: []DorisColumnDescriptor{
 			{
-				ColumnName:      "tenant_id",
-				ProtoFieldName:  "tenant_id",
+				ColumnName:      "res_id",
+				ProtoFieldName:  "res_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   false,
+				InvertedIndex:   true,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -44688,12 +45110,12 @@ func FhirPractitionerRowDorisTable() DorisTableDescriptor {
 				DefaultValue:    "",
 			},
 			{
-				ColumnName:      "res_id",
-				ProtoFieldName:  "res_id",
+				ColumnName:      "tenant_id",
+				ProtoFieldName:  "tenant_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   true,
+				InvertedIndex:   false,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -45265,8 +45687,8 @@ func FhirPractitionerRowDorisTable() DorisTableDescriptor {
 
 // FhirPractitionerRowDoris is the Apache Doris and Apache Iceberg storage representation of flint.doris.v1.FhirPractitionerRow.
 type FhirPractitionerRowDoris struct {
-	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResID                 string           `db:"res_id" doris:"VARCHAR(64)"`
+	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResVersion            int32            `db:"res_version" doris:"INT"`
 	IsDeleted             bool             `db:"is_deleted" doris:"BOOLEAN"`
 	RecordStatus          string           `db:"record_status" doris:"VARCHAR(32)"`
@@ -45319,7 +45741,7 @@ func (FhirPractitionerRowDoris) TableName() string {
 
 // Columns returns the ordered SQL column names for FhirPractitionerRowDoris.
 func (FhirPractitionerRowDoris) Columns() []string {
-	return []string{"tenant_id", "res_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "active", "npi", "all_identifiers", "family_name", "given_names", "name_text", "gender", "birth_date", "birth_date_raw", "phone_primary", "email_primary", "qualification_codes"}
+	return []string{"res_id", "tenant_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "active", "npi", "all_identifiers", "family_name", "given_names", "name_text", "gender", "birth_date", "birth_date_raw", "phone_primary", "email_primary", "qualification_codes"}
 }
 
 // Values returns a slice of column values in exact Columns() order ready for SQL execution.
@@ -45328,8 +45750,8 @@ func (r *FhirPractitionerRowDoris) Values() []any {
 		return nil
 	}
 	return []any{
-		r.TenantID,
 		r.ResID,
+		r.TenantID,
 		r.ResVersion,
 		r.IsDeleted,
 		r.RecordStatus,
@@ -45428,10 +45850,10 @@ func (r *FhirPractitionerRowDoris) ScanRow(scanner DorisScanner) error {
 		return err
 	}
 	if col0.Valid {
-		r.TenantID = col0.String
+		r.ResID = col0.String
 	}
 	if col1.Valid {
-		r.ResID = col1.String
+		r.TenantID = col1.String
 	}
 	{
 		v, ok, err := scanDorisInt32(col2)
@@ -45646,13 +46068,13 @@ func (r *FhirPractitionerRowDoris) ToProto() *v1.FhirPractitionerRow {
 	}
 	nestedEnv := &v1.DirectoryEnvelope{}
 	hasEnv := false
-	if r.TenantID != "" {
-		hasEnv = true
-		nestedEnv.TenantId = r.TenantID
-	}
 	if r.ResID != "" {
 		hasEnv = true
 		nestedEnv.ResId = r.ResID
+	}
+	if r.TenantID != "" {
+		hasEnv = true
+		nestedEnv.TenantId = r.TenantID
 	}
 	if r.ResVersion != 0 {
 		hasEnv = true
@@ -45863,8 +46285,8 @@ func (r *FhirPractitionerRowDoris) FromProto(m *v1.FhirPractitionerRow) {
 		copy(r.QualificationCodes, src)
 	}
 	if srcEnv := m.GetEnv(); srcEnv != nil {
-		r.TenantID = srcEnv.GetTenantId()
 		r.ResID = srcEnv.GetResId()
+		r.TenantID = srcEnv.GetTenantId()
 		r.ResVersion = srcEnv.GetResVersion()
 		r.IsDeleted = srcEnv.GetIsDeleted()
 		r.RecordStatus = srcEnv.GetRecordStatus()
@@ -45989,7 +46411,7 @@ func FhirOrganizationRowDorisTable() DorisTableDescriptor {
 		MessageName:          "FhirOrganizationRow",
 		DatabaseScope:        "TENANT",
 		SyncTier:             "WHOLE_TABLE",
-		UniqueKeyColumns:     []string{"tenant_id", "res_id"},
+		UniqueKeyColumns:     []string{"res_id", "tenant_id"},
 		PartitionByColumns:   nil,
 		ColocateGroup:        "",
 		SequenceCol:          "publication_generation",
@@ -46006,12 +46428,12 @@ func FhirOrganizationRowDorisTable() DorisTableDescriptor {
 		ReaderServices:       nil,
 		Columns: []DorisColumnDescriptor{
 			{
-				ColumnName:      "tenant_id",
-				ProtoFieldName:  "tenant_id",
+				ColumnName:      "res_id",
+				ProtoFieldName:  "res_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   false,
+				InvertedIndex:   true,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -46019,12 +46441,12 @@ func FhirOrganizationRowDorisTable() DorisTableDescriptor {
 				DefaultValue:    "",
 			},
 			{
-				ColumnName:      "res_id",
-				ProtoFieldName:  "res_id",
+				ColumnName:      "tenant_id",
+				ProtoFieldName:  "tenant_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   true,
+				InvertedIndex:   false,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -46570,8 +46992,8 @@ func FhirOrganizationRowDorisTable() DorisTableDescriptor {
 
 // FhirOrganizationRowDoris is the Apache Doris and Apache Iceberg storage representation of flint.doris.v1.FhirOrganizationRow.
 type FhirOrganizationRowDoris struct {
-	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResID                 string           `db:"res_id" doris:"VARCHAR(64)"`
+	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResVersion            int32            `db:"res_version" doris:"INT"`
 	IsDeleted             bool             `db:"is_deleted" doris:"BOOLEAN"`
 	RecordStatus          string           `db:"record_status" doris:"VARCHAR(32)"`
@@ -46622,7 +47044,7 @@ func (FhirOrganizationRowDoris) TableName() string {
 
 // Columns returns the ordered SQL column names for FhirOrganizationRowDoris.
 func (FhirOrganizationRowDoris) Columns() []string {
-	return []string{"tenant_id", "res_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "active", "name", "aliases", "type_codes", "primary_identifier", "part_of_ref", "city", "state", "postal_code", "phone_primary"}
+	return []string{"res_id", "tenant_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "active", "name", "aliases", "type_codes", "primary_identifier", "part_of_ref", "city", "state", "postal_code", "phone_primary"}
 }
 
 // Values returns a slice of column values in exact Columns() order ready for SQL execution.
@@ -46631,8 +47053,8 @@ func (r *FhirOrganizationRowDoris) Values() []any {
 		return nil
 	}
 	return []any{
-		r.TenantID,
 		r.ResID,
+		r.TenantID,
 		r.ResVersion,
 		r.IsDeleted,
 		r.RecordStatus,
@@ -46727,10 +47149,10 @@ func (r *FhirOrganizationRowDoris) ScanRow(scanner DorisScanner) error {
 		return err
 	}
 	if col0.Valid {
-		r.TenantID = col0.String
+		r.ResID = col0.String
 	}
 	if col1.Valid {
-		r.ResID = col1.String
+		r.TenantID = col1.String
 	}
 	{
 		v, ok, err := scanDorisInt32(col2)
@@ -46932,13 +47354,13 @@ func (r *FhirOrganizationRowDoris) ToProto() *v1.FhirOrganizationRow {
 	}
 	nestedEnv := &v1.DirectoryEnvelope{}
 	hasEnv := false
-	if r.TenantID != "" {
-		hasEnv = true
-		nestedEnv.TenantId = r.TenantID
-	}
 	if r.ResID != "" {
 		hasEnv = true
 		nestedEnv.ResId = r.ResID
+	}
+	if r.TenantID != "" {
+		hasEnv = true
+		nestedEnv.TenantId = r.TenantID
 	}
 	if r.ResVersion != 0 {
 		hasEnv = true
@@ -47141,8 +47563,8 @@ func (r *FhirOrganizationRowDoris) FromProto(m *v1.FhirOrganizationRow) {
 		r.PhonePrimary = &v
 	}
 	if srcEnv := m.GetEnv(); srcEnv != nil {
-		r.TenantID = srcEnv.GetTenantId()
 		r.ResID = srcEnv.GetResId()
+		r.TenantID = srcEnv.GetTenantId()
 		r.ResVersion = srcEnv.GetResVersion()
 		r.IsDeleted = srcEnv.GetIsDeleted()
 		r.RecordStatus = srcEnv.GetRecordStatus()
@@ -47267,7 +47689,7 @@ func FhirLocationRowDorisTable() DorisTableDescriptor {
 		MessageName:          "FhirLocationRow",
 		DatabaseScope:        "TENANT",
 		SyncTier:             "WHOLE_TABLE",
-		UniqueKeyColumns:     []string{"tenant_id", "res_id"},
+		UniqueKeyColumns:     []string{"res_id", "tenant_id"},
 		PartitionByColumns:   nil,
 		ColocateGroup:        "",
 		SequenceCol:          "publication_generation",
@@ -47284,12 +47706,12 @@ func FhirLocationRowDorisTable() DorisTableDescriptor {
 		ReaderServices:       nil,
 		Columns: []DorisColumnDescriptor{
 			{
-				ColumnName:      "tenant_id",
-				ProtoFieldName:  "tenant_id",
+				ColumnName:      "res_id",
+				ProtoFieldName:  "res_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   false,
+				InvertedIndex:   true,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -47297,12 +47719,12 @@ func FhirLocationRowDorisTable() DorisTableDescriptor {
 				DefaultValue:    "",
 			},
 			{
-				ColumnName:      "res_id",
-				ProtoFieldName:  "res_id",
+				ColumnName:      "tenant_id",
+				ProtoFieldName:  "tenant_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   true,
+				InvertedIndex:   false,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -47861,8 +48283,8 @@ func FhirLocationRowDorisTable() DorisTableDescriptor {
 
 // FhirLocationRowDoris is the Apache Doris and Apache Iceberg storage representation of flint.doris.v1.FhirLocationRow.
 type FhirLocationRowDoris struct {
-	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResID                 string           `db:"res_id" doris:"VARCHAR(64)"`
+	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResVersion            int32            `db:"res_version" doris:"INT"`
 	IsDeleted             bool             `db:"is_deleted" doris:"BOOLEAN"`
 	RecordStatus          string           `db:"record_status" doris:"VARCHAR(32)"`
@@ -47914,7 +48336,7 @@ func (FhirLocationRowDoris) TableName() string {
 
 // Columns returns the ordered SQL column names for FhirLocationRowDoris.
 func (FhirLocationRowDoris) Columns() []string {
-	return []string{"tenant_id", "res_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "status", "name", "aliases", "mode", "type_codes", "managing_org_ref", "part_of_ref", "city", "state", "postal_code", "phone_primary"}
+	return []string{"res_id", "tenant_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "status", "name", "aliases", "mode", "type_codes", "managing_org_ref", "part_of_ref", "city", "state", "postal_code", "phone_primary"}
 }
 
 // Values returns a slice of column values in exact Columns() order ready for SQL execution.
@@ -47923,8 +48345,8 @@ func (r *FhirLocationRowDoris) Values() []any {
 		return nil
 	}
 	return []any{
-		r.TenantID,
 		r.ResID,
+		r.TenantID,
 		r.ResVersion,
 		r.IsDeleted,
 		r.RecordStatus,
@@ -48021,10 +48443,10 @@ func (r *FhirLocationRowDoris) ScanRow(scanner DorisScanner) error {
 		return err
 	}
 	if col0.Valid {
-		r.TenantID = col0.String
+		r.ResID = col0.String
 	}
 	if col1.Valid {
-		r.ResID = col1.String
+		r.TenantID = col1.String
 	}
 	{
 		v, ok, err := scanDorisInt32(col2)
@@ -48234,13 +48656,13 @@ func (r *FhirLocationRowDoris) ToProto() *v1.FhirLocationRow {
 	}
 	nestedEnv := &v1.DirectoryEnvelope{}
 	hasEnv := false
-	if r.TenantID != "" {
-		hasEnv = true
-		nestedEnv.TenantId = r.TenantID
-	}
 	if r.ResID != "" {
 		hasEnv = true
 		nestedEnv.ResId = r.ResID
+	}
+	if r.TenantID != "" {
+		hasEnv = true
+		nestedEnv.TenantId = r.TenantID
 	}
 	if r.ResVersion != 0 {
 		hasEnv = true
@@ -48447,8 +48869,8 @@ func (r *FhirLocationRowDoris) FromProto(m *v1.FhirLocationRow) {
 		r.PhonePrimary = &v
 	}
 	if srcEnv := m.GetEnv(); srcEnv != nil {
-		r.TenantID = srcEnv.GetTenantId()
 		r.ResID = srcEnv.GetResId()
+		r.TenantID = srcEnv.GetTenantId()
 		r.ResVersion = srcEnv.GetResVersion()
 		r.IsDeleted = srcEnv.GetIsDeleted()
 		r.RecordStatus = srcEnv.GetRecordStatus()
@@ -48573,7 +48995,7 @@ func FhirMedicationRowDorisTable() DorisTableDescriptor {
 		MessageName:          "FhirMedicationRow",
 		DatabaseScope:        "TENANT",
 		SyncTier:             "WHOLE_TABLE",
-		UniqueKeyColumns:     []string{"tenant_id", "res_id"},
+		UniqueKeyColumns:     []string{"res_id", "tenant_id"},
 		PartitionByColumns:   nil,
 		ColocateGroup:        "",
 		SequenceCol:          "publication_generation",
@@ -48590,12 +49012,12 @@ func FhirMedicationRowDorisTable() DorisTableDescriptor {
 		ReaderServices:       nil,
 		Columns: []DorisColumnDescriptor{
 			{
-				ColumnName:      "tenant_id",
-				ProtoFieldName:  "tenant_id",
+				ColumnName:      "res_id",
+				ProtoFieldName:  "res_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   false,
+				InvertedIndex:   true,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -48603,12 +49025,12 @@ func FhirMedicationRowDorisTable() DorisTableDescriptor {
 				DefaultValue:    "",
 			},
 			{
-				ColumnName:      "res_id",
-				ProtoFieldName:  "res_id",
+				ColumnName:      "tenant_id",
+				ProtoFieldName:  "tenant_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   true,
+				InvertedIndex:   false,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -49128,8 +49550,8 @@ func FhirMedicationRowDorisTable() DorisTableDescriptor {
 
 // FhirMedicationRowDoris is the Apache Doris and Apache Iceberg storage representation of flint.doris.v1.FhirMedicationRow.
 type FhirMedicationRowDoris struct {
-	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResID                 string           `db:"res_id" doris:"VARCHAR(64)"`
+	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResVersion            int32            `db:"res_version" doris:"INT"`
 	IsDeleted             bool             `db:"is_deleted" doris:"BOOLEAN"`
 	RecordStatus          string           `db:"record_status" doris:"VARCHAR(32)"`
@@ -49178,7 +49600,7 @@ func (FhirMedicationRowDoris) TableName() string {
 
 // Columns returns the ordered SQL column names for FhirMedicationRowDoris.
 func (FhirMedicationRowDoris) Columns() []string {
-	return []string{"tenant_id", "res_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "status", "code_display", "all_codes", "form_code", "manufacturer_ref", "ingredient_codes", "batch_lot_number", "batch_expiration_raw"}
+	return []string{"res_id", "tenant_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "status", "code_display", "all_codes", "form_code", "manufacturer_ref", "ingredient_codes", "batch_lot_number", "batch_expiration_raw"}
 }
 
 // Values returns a slice of column values in exact Columns() order ready for SQL execution.
@@ -49187,8 +49609,8 @@ func (r *FhirMedicationRowDoris) Values() []any {
 		return nil
 	}
 	return []any{
-		r.TenantID,
 		r.ResID,
+		r.TenantID,
 		r.ResVersion,
 		r.IsDeleted,
 		r.RecordStatus,
@@ -49279,10 +49701,10 @@ func (r *FhirMedicationRowDoris) ScanRow(scanner DorisScanner) error {
 		return err
 	}
 	if col0.Valid {
-		r.TenantID = col0.String
+		r.ResID = col0.String
 	}
 	if col1.Valid {
-		r.ResID = col1.String
+		r.TenantID = col1.String
 	}
 	{
 		v, ok, err := scanDorisInt32(col2)
@@ -49468,13 +49890,13 @@ func (r *FhirMedicationRowDoris) ToProto() *v1.FhirMedicationRow {
 	}
 	nestedEnv := &v1.DirectoryEnvelope{}
 	hasEnv := false
-	if r.TenantID != "" {
-		hasEnv = true
-		nestedEnv.TenantId = r.TenantID
-	}
 	if r.ResID != "" {
 		hasEnv = true
 		nestedEnv.ResId = r.ResID
+	}
+	if r.TenantID != "" {
+		hasEnv = true
+		nestedEnv.TenantId = r.TenantID
 	}
 	if r.ResVersion != 0 {
 		hasEnv = true
@@ -49669,8 +50091,8 @@ func (r *FhirMedicationRowDoris) FromProto(m *v1.FhirMedicationRow) {
 		r.BatchExpirationRaw = &v
 	}
 	if srcEnv := m.GetEnv(); srcEnv != nil {
-		r.TenantID = srcEnv.GetTenantId()
 		r.ResID = srcEnv.GetResId()
+		r.TenantID = srcEnv.GetTenantId()
 		r.ResVersion = srcEnv.GetResVersion()
 		r.IsDeleted = srcEnv.GetIsDeleted()
 		r.RecordStatus = srcEnv.GetRecordStatus()
@@ -49795,7 +50217,7 @@ func FhirPractitionerRoleRowDorisTable() DorisTableDescriptor {
 		MessageName:          "FhirPractitionerRoleRow",
 		DatabaseScope:        "TENANT",
 		SyncTier:             "WHOLE_TABLE",
-		UniqueKeyColumns:     []string{"tenant_id", "res_id"},
+		UniqueKeyColumns:     []string{"res_id", "tenant_id"},
 		PartitionByColumns:   nil,
 		ColocateGroup:        "",
 		SequenceCol:          "publication_generation",
@@ -49812,12 +50234,12 @@ func FhirPractitionerRoleRowDorisTable() DorisTableDescriptor {
 		ReaderServices:       nil,
 		Columns: []DorisColumnDescriptor{
 			{
-				ColumnName:      "tenant_id",
-				ProtoFieldName:  "tenant_id",
+				ColumnName:      "res_id",
+				ProtoFieldName:  "res_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   false,
+				InvertedIndex:   true,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -49825,12 +50247,12 @@ func FhirPractitionerRoleRowDorisTable() DorisTableDescriptor {
 				DefaultValue:    "",
 			},
 			{
-				ColumnName:      "res_id",
-				ProtoFieldName:  "res_id",
+				ColumnName:      "tenant_id",
+				ProtoFieldName:  "tenant_id",
 				DorisType:       "VARCHAR(64)",
 				IcebergType:     "STRING",
 				Nullable:        false,
-				InvertedIndex:   true,
+				InvertedIndex:   false,
 				IsUniqueKey:     true,
 				IsSequenceCol:   false,
 				IsPartitionKey:  false,
@@ -50350,8 +50772,8 @@ func FhirPractitionerRoleRowDorisTable() DorisTableDescriptor {
 
 // FhirPractitionerRoleRowDoris is the Apache Doris and Apache Iceberg storage representation of flint.doris.v1.FhirPractitionerRoleRow.
 type FhirPractitionerRoleRowDoris struct {
-	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResID                 string           `db:"res_id" doris:"VARCHAR(64)"`
+	TenantID              string           `db:"tenant_id" doris:"VARCHAR(64)"`
 	ResVersion            int32            `db:"res_version" doris:"INT"`
 	IsDeleted             bool             `db:"is_deleted" doris:"BOOLEAN"`
 	RecordStatus          string           `db:"record_status" doris:"VARCHAR(32)"`
@@ -50400,7 +50822,7 @@ func (FhirPractitionerRoleRowDoris) TableName() string {
 
 // Columns returns the ordered SQL column names for FhirPractitionerRoleRowDoris.
 func (FhirPractitionerRoleRowDoris) Columns() []string {
-	return []string{"tenant_id", "res_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "active", "practitioner_ref", "organization_ref", "role_codes", "specialty_codes", "location_refs", "healthcare_service_refs", "phone_primary"}
+	return []string{"res_id", "tenant_id", "res_version", "is_deleted", "record_status", "source_kind", "origin_source_record_id", "publication_generation", "last_updated", "idempotency_key", "has_extensions", "has_overflow_elements", "has_child_rows", "implicit_rules", "language", "meta_source", "meta_profiles", "meta_security", "meta_tags", "narrative_status", "narrative_div", "encounter_id", "code_system", "code", "effective_start", "effective_end", "value_quantity", "value_unit_sys", "value_unit_code", "string_tokens", "code_tokens", "reference_tokens", "uri_tokens", "active", "practitioner_ref", "organization_ref", "role_codes", "specialty_codes", "location_refs", "healthcare_service_refs", "phone_primary"}
 }
 
 // Values returns a slice of column values in exact Columns() order ready for SQL execution.
@@ -50409,8 +50831,8 @@ func (r *FhirPractitionerRoleRowDoris) Values() []any {
 		return nil
 	}
 	return []any{
-		r.TenantID,
 		r.ResID,
+		r.TenantID,
 		r.ResVersion,
 		r.IsDeleted,
 		r.RecordStatus,
@@ -50501,10 +50923,10 @@ func (r *FhirPractitionerRoleRowDoris) ScanRow(scanner DorisScanner) error {
 		return err
 	}
 	if col0.Valid {
-		r.TenantID = col0.String
+		r.ResID = col0.String
 	}
 	if col1.Valid {
-		r.ResID = col1.String
+		r.TenantID = col1.String
 	}
 	{
 		v, ok, err := scanDorisInt32(col2)
@@ -50684,13 +51106,13 @@ func (r *FhirPractitionerRoleRowDoris) ToProto() *v1.FhirPractitionerRoleRow {
 	}
 	nestedEnv := &v1.DirectoryEnvelope{}
 	hasEnv := false
-	if r.TenantID != "" {
-		hasEnv = true
-		nestedEnv.TenantId = r.TenantID
-	}
 	if r.ResID != "" {
 		hasEnv = true
 		nestedEnv.ResId = r.ResID
+	}
+	if r.TenantID != "" {
+		hasEnv = true
+		nestedEnv.TenantId = r.TenantID
 	}
 	if r.ResVersion != 0 {
 		hasEnv = true
@@ -50885,8 +51307,8 @@ func (r *FhirPractitionerRoleRowDoris) FromProto(m *v1.FhirPractitionerRoleRow) 
 		r.PhonePrimary = &v
 	}
 	if srcEnv := m.GetEnv(); srcEnv != nil {
-		r.TenantID = srcEnv.GetTenantId()
 		r.ResID = srcEnv.GetResId()
+		r.TenantID = srcEnv.GetTenantId()
 		r.ResVersion = srcEnv.GetResVersion()
 		r.IsDeleted = srcEnv.GetIsDeleted()
 		r.RecordStatus = srcEnv.GetRecordStatus()

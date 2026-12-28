@@ -31,7 +31,7 @@ func GenerateResourceTableDDLWithOptions(resType string, opts SchemaOptions) str
 			return ddl
 		}
 	}
-	return renderDorisTableDDL(dorisschema.FhirResourceIndexRowDorisTable(), opts, false)
+	return renderDorisTableDDL(dorisschema.FhirResourceIndexRowDorisTable(), opts)
 }
 
 // CoreResourceTableDDL generates the strongly-typed Apache Doris Unique Key MoW table DDL
@@ -46,7 +46,7 @@ func CoreResourceTableDDLWithOptions(resType string, opts SchemaOptions) (string
 	if !ok {
 		return "", false
 	}
-	return renderDorisTableDDL(spec.Descriptor, opts, true), true
+	return renderDorisTableDDL(spec.Descriptor, opts), true
 }
 
 // CoreResourceTableDDLs returns all 29 strongly-typed core Apache Doris table DDL statements.
@@ -58,7 +58,7 @@ func CoreResourceTableDDLs() []string {
 func CoreResourceTableDDLsWithOptions(opts SchemaOptions) []string {
 	ddls := make([]string, 0, len(dorisschema.CoreTablesDorisTables))
 	for _, desc := range dorisschema.CoreTablesDorisTables {
-		ddls = append(ddls, renderDorisTableDDL(desc, opts, true))
+		ddls = append(ddls, renderDorisTableDDL(desc, opts))
 	}
 	return ddls
 }
@@ -69,7 +69,7 @@ func CoreResourceTableDDLsWithOptions(opts SchemaOptions) []string {
 func ChildAndSharedTableDDLsWithOptions(opts SchemaOptions) []string {
 	ddls := make([]string, 0, len(dorisschema.ChildAndSharedDorisTables))
 	for _, desc := range dorisschema.ChildAndSharedDorisTables {
-		ddls = append(ddls, renderDorisTableDDL(desc, opts, false))
+		ddls = append(ddls, renderDorisTableDDL(desc, opts))
 	}
 	return ddls
 }
@@ -84,8 +84,8 @@ func TenantSchemaDDL(opts SchemaOptions) []string {
 	stmts = append(stmts, ChildAndSharedTableDDLsWithOptions(opts)...)
 	stmts = append(stmts,
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS fhir_audit_event (
-    tenant_id      VARCHAR(64)   NOT NULL,
     audit_id       VARCHAR(64)   NOT NULL,
+    tenant_id      VARCHAR(64)   NOT NULL,
     recorded       DATETIME(6)   NOT NULL,
     action         VARCHAR(16)   NOT NULL,
     subtype_code   VARCHAR(64)   NOT NULL,
@@ -106,15 +106,15 @@ func TenantSchemaDDL(opts SchemaOptions) []string {
     INDEX idx_audit_entity (entity_type) USING INVERTED,
     INDEX idx_audit_patient (agent_patient) USING INVERTED
 )
-UNIQUE KEY(tenant_id, audit_id)
-DISTRIBUTED BY HASH(tenant_id, audit_id) BUCKETS 8
+UNIQUE KEY(audit_id, tenant_id)
+DISTRIBUTED BY HASH(audit_id) BUCKETS 2
 PROPERTIES (
     "enable_unique_key_merge_on_write" = "true",
     "replication_num" = "%d"
 );`, rep),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS fhir_export_job (
-    tenant_id        VARCHAR(64)   NOT NULL,
     job_id           VARCHAR(128)  NOT NULL,
+    tenant_id        VARCHAR(64)   NOT NULL,
     patient_id       VARCHAR(64)   NULL,
     status           VARCHAR(32)   NULL,
     err_msg          VARCHAR(1024) NULL,
@@ -126,8 +126,8 @@ PROPERTIES (
     counts           STRING        NULL,
     files_b64        STRING        NULL
 )
-UNIQUE KEY(tenant_id, job_id)
-DISTRIBUTED BY HASH(tenant_id, job_id) BUCKETS 4
+UNIQUE KEY(job_id, tenant_id)
+DISTRIBUTED BY HASH(job_id) BUCKETS 1
 PROPERTIES (
     "enable_unique_key_merge_on_write" = "true",
     "replication_num" = "%d"

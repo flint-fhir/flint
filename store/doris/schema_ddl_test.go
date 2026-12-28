@@ -418,8 +418,50 @@ func TestDoris4xDDLHardConstraints(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 30, colocatedPatientTables, "expected 24 patient-scoped core + 2 hot child + 4 shared = 30 colocated tables")
+	assert.Equal(t, 2, doris.DefaultDirectoryBuckets, "directory tables must default to 2 buckets")
 	assert.Equal(t, len(ddls), qualifiedCount)
 	assert.Greater(t, booleanColChecks, 0, "expected boolean columns across Doris schemas to be verified")
+
+	// Verify TenantIsolationShared trailing tenant_id uniqueness, column ordering,
+	// distribution, bucket counts, and absence of hardcoded store_row_column on
+	// directory, audit, and export job tables.
+	sharedTrailingKeyExpectations := map[string]struct {
+		keyCol0 string
+		buckets string
+	}{
+		"fhir_practitioner":      {keyCol0: "res_id", buckets: "2"},
+		"fhir_organization":      {keyCol0: "res_id", buckets: "2"},
+		"fhir_location":          {keyCol0: "res_id", buckets: "2"},
+		"fhir_medication":        {keyCol0: "res_id", buckets: "2"},
+		"fhir_practitioner_role": {keyCol0: "res_id", buckets: "2"},
+		"fhir_audit_event":       {keyCol0: "audit_id", buckets: "2"},
+		"fhir_export_job":        {keyCol0: "job_id", buckets: "1"},
+	}
+	seenShared := make(map[string]bool, len(sharedTrailingKeyExpectations))
+	for _, ddl := range tenantDDLs {
+		assert.NotContains(t, ddl, `"store_row_column"`, "tenant DDL must not hardcode store_row_column:\n%s", ddl)
+		headMatch := reCreateTableHead.FindStringSubmatchIndex(ddl)
+		require.NotNil(t, headMatch)
+		tblName := normalizeIdent(ddl[headMatch[2]:headMatch[3]])
+		exp, ok := sharedTrailingKeyExpectations[tblName]
+		if !ok {
+			continue
+		}
+		seenShared[tblName] = true
+		colsBody, colsCloseIdx, ok := extractBalancedBlock(ddl, headMatch[1]-1)
+		require.True(t, ok)
+		cols, _, err := parseDorisColumns(colsBody)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(cols), 2, "table %s must have at least 2 columns", tblName)
+		assert.Equal(t, exp.keyCol0, cols[0].name, "table %s col 0 must be %s", tblName, exp.keyCol0)
+		assert.Equal(t, "tenant_id", cols[1].name, "table %s col 1 must be trailing tenant_id", tblName)
+		assert.True(t, cols[0].notNull && cols[1].notNull, "table %s key columns must be NOT NULL", tblName)
+
+		tail := ddl[colsCloseIdx+1:]
+		assert.Contains(t, tail, fmt.Sprintf("UNIQUE KEY(%s, tenant_id)", exp.keyCol0), "table %s must preserve trailing tenant_id in UNIQUE KEY", tblName)
+		assert.Contains(t, tail, fmt.Sprintf("DISTRIBUTED BY HASH(%s) BUCKETS %s", exp.keyCol0, exp.buckets), "table %s distribution/buckets mismatch", tblName)
+	}
+	assert.Len(t, seenShared, len(sharedTrailingKeyExpectations), "expected all 5 directory + audit + export job tables checked")
 
 	// Verify generated Iceberg v2 DDL directly from tracked dorisschema descriptors
 	// is zero-blob / zero-JSON / zero-STRUCT (always enforced, even when gen/doris/ is absent in CI).
