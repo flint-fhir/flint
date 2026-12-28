@@ -36,7 +36,7 @@ const (
 const DefaultTenantBuckets = 16
 
 // DefaultDirectoryBuckets is the default bucket count for non-patient reference directory tables.
-const DefaultDirectoryBuckets = 4
+const DefaultDirectoryBuckets = 2
 
 // DefaultColocateGroup is the default Apache Doris colocation group shared by all
 // patient-scoped core, hot-child, and shared extension/element/index/history tables.
@@ -242,8 +242,8 @@ func reorderDescriptorColumns(cols []dorisschema.DorisColumnDescriptor, uks []st
 
 // renderDorisTableDDL renders an unqualified Apache Doris 4.x CREATE TABLE IF NOT EXISTS
 // statement directly from a proto2type DorisTableDescriptor with Flint's cluster, bucket,
-// colocation, sequence_col, AUTO LIST partition, store_row_column, and replication settings.
-func renderDorisTableDDL(desc dorisschema.DorisTableDescriptor, opts SchemaOptions, isCore bool) string {
+// colocation, sequence_col, AUTO LIST partition, and replication settings.
+func renderDorisTableDDL(desc dorisschema.DorisTableDescriptor, opts SchemaOptions) string {
 	uks := make([]string, 0, len(desc.UniqueKeyColumns))
 	ukSet := make(map[string]bool, len(desc.UniqueKeyColumns))
 	for _, uk := range desc.UniqueKeyColumns {
@@ -354,9 +354,6 @@ func renderDorisTableDDL(desc dorisschema.DorisTableDescriptor, opts SchemaOptio
 	}
 	props = append(props, `    "compression" = "zstd"`)
 	props = append(props, `    "enable_unique_key_merge_on_write" = "true"`)
-	if isCore {
-		props = append(props, `    "store_row_column" = "true"`)
-	}
 	if seqCol != "" {
 		props = append(props, fmt.Sprintf(`    "function_column.sequence_col" = %q`, seqCol))
 	}

@@ -79,7 +79,7 @@ func TestDorisDDLAndGroupCommit(t *testing.T) {
 	assert.Contains(t, ddl, "CREATE TABLE IF NOT EXISTS fhir_observation")
 	assert.Contains(t, ddl, `"enable_unique_key_merge_on_write" = "true"`)
 	assert.Contains(t, ddl, `"function_column.sequence_col" = "publication_generation"`)
-	assert.Contains(t, ddl, `"store_row_column" = "true"`)
+	assert.NotContains(t, ddl, `"store_row_column"`)
 	assert.Contains(t, ddl, "USING INVERTED")
 	assert.NotContains(t, ddl, "resource_proto_hex")
 
@@ -91,6 +91,7 @@ func TestDorisDDLAndGroupCommit(t *testing.T) {
 	assert.Len(t, coreDDLs, 29)
 	for _, cddl := range coreDDLs {
 		assert.NotContains(t, cddl, "resource_proto_hex")
+		assert.NotContains(t, cddl, `"store_row_column"`)
 		assert.Contains(t, cddl, `"enable_unique_key_merge_on_write" = "true"`)
 	}
 	_, ok := doris.CoreResourceTableDDL("Binary")

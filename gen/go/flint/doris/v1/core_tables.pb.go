@@ -6196,7 +6196,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\fVARCHAR(256)H\bR\femailPrimary\x88\x01\x01\x12Y\n" +
 	"\x13qualification_codes\x18\x0e \x03(\tB(\xdaQ%R#\n" +
 	"\x13ARRAY<VARCHAR(128)>\x12\fLIST<STRING>R\x12qualificationCodes:h\xdaQe\x12c\n" +
-	"\x11fhir_practitioner\x12\x06TENANT\x1a\vWHOLE_TABLE\"\ttenant_id\"\x06res_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\x11fhir_practitioner\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
 	"\a_activeB\x06\n" +
 	"\x04_npiB\x0e\n" +
 	"\f_family_nameB\f\n" +
@@ -6233,7 +6233,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"postalCode\x88\x01\x01\x12<\n" +
 	"\rphone_primary\x18\f \x01(\tB\x12\xdaQ\x0fR\r\n" +
 	"\vVARCHAR(64)H\aR\fphonePrimary\x88\x01\x01:h\xdaQe\x12c\n" +
-	"\x11fhir_organization\x12\x06TENANT\x1a\vWHOLE_TABLE\"\ttenant_id\"\x06res_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\x11fhir_organization\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
 	"\a_activeB\a\n" +
 	"\x05_nameB\x15\n" +
 	"\x13_primary_identifierB\x0e\n" +
@@ -6270,7 +6270,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"postalCode\x88\x01\x01\x12<\n" +
 	"\rphone_primary\x18\r \x01(\tB\x12\xdaQ\x0fR\r\n" +
 	"\vVARCHAR(64)H\bR\fphonePrimary\x88\x01\x01:d\xdaQa\x12_\n" +
-	"\rfhir_location\x12\x06TENANT\x1a\vWHOLE_TABLE\"\ttenant_id\"\x06res_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\rfhir_location\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
 	"\a_statusB\a\n" +
 	"\x05_nameB\a\n" +
 	"\x05_modeB\x13\n" +
@@ -6300,7 +6300,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\x14batch_expiration_raw\x18\n" +
 	" \x01(\tB\x12\xdaQ\x0fR\r\n" +
 	"\vVARCHAR(64)H\x05R\x12batchExpirationRaw\x88\x01\x01:f\xdaQc\x12a\n" +
-	"\x0ffhir_medication\x12\x06TENANT\x1a\vWHOLE_TABLE\"\ttenant_id\"\x06res_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\x0ffhir_medication\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
 	"\a_statusB\x0f\n" +
 	"\r_code_displayB\f\n" +
 	"\n" +
@@ -6329,7 +6329,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\rphone_primary\x18\n" +
 	" \x01(\tB\x12\xdaQ\x0fR\r\n" +
 	"\vVARCHAR(64)H\x03R\fphonePrimary\x88\x01\x01:m\xdaQj\x12h\n" +
-	"\x16fhir_practitioner_role\x12\x06TENANT\x1a\vWHOLE_TABLE\"\ttenant_id\"\x06res_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\x16fhir_practitioner_role\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
 	"\a_activeB\x13\n" +
 	"\x11_practitioner_refB\x13\n" +
 	"\x11_organization_refB\x10\n" +
