@@ -130,6 +130,19 @@ func NormalizeDSN(rawDSN string, opts DSNOptions) (string, error) {
 	return cfg.FormatDSN(), nil
 }
 
+// ExtractDSNDatabase returns the database name embedded in rawDSN, or "" if absent/invalid.
+func ExtractDSNDatabase(rawDSN string) string {
+	trimmed := strings.TrimSpace(rawDSN)
+	if trimmed == "" {
+		return ""
+	}
+	cfg, err := mysql.ParseDSN(trimmed)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.DBName)
+}
+
 // ParseDSNCredentials extracts the username and password from an Apache Doris MySQL DSN.
 func ParseDSNCredentials(rawDSN string) (user, password string, err error) {
 	trimmed := strings.TrimSpace(rawDSN)

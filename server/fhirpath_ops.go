@@ -125,17 +125,31 @@ func (s *Server) handleFHIRPath(w http.ResponseWriter, r *http.Request) {
 				"$fhirpath requires either an instance path ({resourceType}/{id}/$fhirpath) or an inline resource parameter")
 			return
 		}
-		if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx {
-			if !auth.Allows(secCtx, resType, auth.ActionRead) && !auth.Allows(secCtx, resType, auth.ActionSearch) {
+		secCtx, hasSecCtx := auth.FromContext(r.Context())
+		if hasSecCtx && secCtx != nil {
+			if s.isResourceTypeDenied(resType) {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+					fmt.Sprintf("resource type %s is disabled by server security policy", resType))
+				return
+			}
+			if !auth.Allows(secCtx, resType, auth.ActionRead) {
 				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
 					fmt.Sprintf("insufficient scope to read %s for $fhirpath", resType))
 				return
 			}
-			if auth.IsPatientRestricted(secCtx) && resType == "Patient" && cleanID(secCtx.GetPatientId()) != cleanID(resID) {
-				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
-					fmt.Sprintf("patient-scoped token (%s) cannot evaluate $fhirpath on Patient/%s",
-						secCtx.GetPatientId(), resID))
-				return
+			if auth.IsPatientRestricted(secCtx) {
+				allowedPat := cleanID(secCtx.GetPatientId())
+				if strings.EqualFold(resType, "Patient") && allowedPat != cleanID(resID) {
+					writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+						fmt.Sprintf("patient-scoped token (%s) cannot evaluate $fhirpath on Patient/%s",
+							secCtx.GetPatientId(), resID))
+					return
+				}
+				if !strings.EqualFold(resType, "Patient") && !store.IsPatientCompartmentResourceType(resType) {
+					writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+						fmt.Sprintf("patient-scoped token cannot evaluate $fhirpath on non-compartment resource %s", resType))
+					return
+				}
 			}
 		}
 		if s.store == nil {
@@ -154,6 +168,28 @@ func (s *Server) handleFHIRPath(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeOperationOutcome(w, http.StatusInternalServerError, "exception", "failed to read resource for $fhirpath")
 			return
+		}
+		if hasSecCtx && secCtx != nil {
+			if auth.IsPatientRestricted(secCtx) && !strings.EqualFold(resType, "Patient") {
+				allowedPat := cleanID(secCtx.GetPatientId())
+				allowed := false
+				if extractor, ok := s.extractors[resType]; ok && len(rec.ResourceProto) > 0 {
+					if idx, iErr := extractor(tenant, resID, rec.ResourceProto); iErr == nil {
+						allowed = store.IndexesBelongToPatientCompartment(resType, resID, idx, allowedPat)
+					}
+				}
+				if !allowed {
+					writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+						fmt.Sprintf("patient-scoped token (%s) cannot evaluate $fhirpath on %s/%s outside patient compartment",
+							secCtx.GetPatientId(), resType, resID))
+					return
+				}
+			}
+			if !s.resourceAllowedByGranularScope(secCtx, tenant, resType, resID, rec.ResourceProto) {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+					fmt.Sprintf("insufficient granular SMART v2 scope for %s/%s", resType, resID))
+				return
+			}
 		}
 		var errDec error
 		targetMap, errDec = s.protoToFHIRMapWithMeta(resType, rec.ResourceProto, rec.ResVersion, rec.LastUpdated)

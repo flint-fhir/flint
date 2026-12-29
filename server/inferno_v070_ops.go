@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flint-fhir/flint/pkg/auth"
 	"github.com/flint-fhir/flint/store"
 )
 
@@ -294,6 +295,20 @@ func (s *Server) buildSignedSmartHealthCard(
 func (s *Server) handlePatientSmartHealthCardDownload(w http.ResponseWriter, r *http.Request) {
 	tenant := r.PathValue("tenant")
 	patID := strings.TrimPrefix(strings.TrimSpace(r.PathValue("id")), "Patient/")
+	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx && secCtx != nil {
+		if !auth.Allows(secCtx, "Patient", auth.ActionRead) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient scope for SMART Health Card download (requires Patient read scope)")
+			return
+		}
+		if !auth.Allows(secCtx, "Immunization", auth.ActionRead) && !auth.Allows(secCtx, "Immunization", auth.ActionSearch) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient scope for SMART Health Card download (requires Immunization read/search scope)")
+			return
+		}
+		if auth.IsPatientRestricted(secCtx) && cleanID(secCtx.GetPatientId()) != cleanID(patID) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "patient-scoped token cannot download SMART Health Card for another patient")
+			return
+		}
+	}
 	var credTypes []string
 	for _, ct := range r.URL.Query()["credentialType"] {
 		if trimmed := strings.TrimSpace(ct); trimmed != "" {

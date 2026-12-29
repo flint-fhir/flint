@@ -361,6 +361,21 @@ func (s *Server) handleSubscriptionsWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	upgradeSecCtx, hasUpgradeSecCtx := auth.FromContext(r.Context())
+	if hasUpgradeSecCtx && upgradeSecCtx != nil {
+		if len(upgradeSecCtx.GetTenantGrants()) > 0 || (upgradeSecCtx.GetTenantId() != "" && upgradeSecCtx.GetTenantId() != "default") {
+			resolved, tErr := resolveRequestTenantSecurityContext(r.Context(), upgradeSecCtx, tenant)
+			if tErr != nil {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+					fmt.Sprintf("token cannot subscribe to tenant %s: %v", tenant, tErr))
+				return
+			}
+			upgradeSecCtx = resolved
+		} else if tenant != "default" && upgradeSecCtx.GetTenantId() != "" && upgradeSecCtx.GetTenantId() != tenant && !upgradeSecCtx.GetOperatorCrossTenant() {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+				fmt.Sprintf("token tenant %s cannot subscribe to tenant %s", upgradeSecCtx.GetTenantId(), tenant))
+			return
+		}
+	}
 	if s.subWSHub == nil {
 		s.subWSHub = newSubscriptionWSHub()
 	}

@@ -192,9 +192,11 @@ func evalFHIRPathCollectionFunc(current []any, scopeInput []any, ctx fhirPathCon
 			if len(args) == 0 {
 				return current
 			}
+			const maxRepeatIterations = 1000
+			const maxRepeatItems = 10000
 			var result []any
 			queue := append([]any{}, current...)
-			for len(queue) > 0 {
+			for iters := 0; len(queue) > 0 && iters < maxRepeatIterations && len(result) < maxRepeatItems; iters++ {
 				it := queue[0]
 				queue = queue[1:]
 				subCtx := ctx
@@ -203,6 +205,9 @@ func evalFHIRPathCollectionFunc(current []any, scopeInput []any, ctx fhirPathCon
 				subCtx.total = 1
 				children := evalFHIRPathExpr([]any{it}, subCtx, args[0])
 				for _, ch := range children {
+					if len(result) >= maxRepeatItems {
+						break
+					}
 					already := false
 					for _, existing := range result {
 						if fhirPathEqual(existing, ch) {

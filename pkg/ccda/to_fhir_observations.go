@@ -222,6 +222,9 @@ func mapProcedureAct(proc *Procedure, patID, encID, seqKey string) (string, map[
 			status = "stopped"
 		}
 	}
+	if strings.EqualFold(proc.NegationInd, "true") {
+		status = "not-done"
+	}
 	out := map[string]any{
 		"resourceType": "Procedure",
 		"id":           pID,
@@ -255,11 +258,23 @@ func mapGenericActAsProcedure(act *Act, patID, encID, seqKey string) (string, ma
 	if act == nil || act.Code.Code == "" {
 		return "", nil
 	}
+	status := "completed"
+	if act.StatusCode != nil {
+		switch strings.ToLower(strings.TrimSpace(act.StatusCode.Code)) {
+		case "active":
+			status = "in-progress"
+		case "aborted", "cancelled":
+			status = "stopped"
+		}
+	}
+	if strings.EqualFold(act.NegationInd, "true") {
+		status = "not-done"
+	}
 	pID := deterministicID("proc", patID, firstStr(iiListKey(act.IDs), act.Code.Code, seqKey), seqKey)
 	out := map[string]any{
 		"resourceType": "Procedure",
 		"id":           pID,
-		"status":       "completed",
+		"status":       status,
 		"code":         mapCDToCodeableConcept(act.Code, "http://snomed.info/sct", ""),
 		"subject":      map[string]any{"reference": "Patient/" + patID},
 	}

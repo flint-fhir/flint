@@ -192,25 +192,33 @@ func (s *Server) handleCompositionDocument(w http.ResponseWriter, r *http.Reques
 			continue
 		}
 		resType, resID := parts[0], parts[1]
-		if hasSecCtx && auth.IsPatientRestricted(secCtx) {
-			allowedPatientID := cleanID(secCtx.GetPatientId())
-			if strings.EqualFold(resType, "Patient") && cleanID(resID) != allowedPatientID {
-				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
-					fmt.Sprintf("patient-scoped token (%s) cannot assemble document referencing Patient/%s outside patient compartment",
-						secCtx.GetPatientId(), resID))
-				return
+		if hasSecCtx && secCtx != nil {
+			if s.isResourceTypeDenied(resType) || (!auth.Allows(secCtx, resType, auth.ActionRead) && !auth.Allows(secCtx, resType, auth.ActionSearch)) {
+				continue
 			}
-			if !strings.EqualFold(resType, "Patient") && store.IsPatientCompartmentResourceType(resType) {
-				exists, allowed, err := s.checkExistingResourceCompartment(r.Context(), tenant, resType, resID, allowedPatientID)
-				if err != nil {
-					writeOperationOutcome(w, http.StatusInternalServerError, "exception", "internal security check error")
+			if auth.IsPatientRestricted(secCtx) {
+				allowedPatientID := cleanID(secCtx.GetPatientId())
+				if strings.EqualFold(resType, "Patient") && cleanID(resID) != allowedPatientID {
+					writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+						fmt.Sprintf("patient-scoped token (%s) cannot assemble document referencing Patient/%s outside patient compartment",
+							secCtx.GetPatientId(), resID))
 					return
 				}
-				if exists && !allowed {
-					writeOperationOutcome(w, http.StatusForbidden, "forbidden",
-						fmt.Sprintf("patient-scoped token (%s) cannot assemble document referencing %s/%s outside patient compartment",
-							secCtx.GetPatientId(), resType, resID))
-					return
+				if !strings.EqualFold(resType, "Patient") && !store.IsPatientCompartmentResourceType(resType) {
+					continue
+				}
+				if !strings.EqualFold(resType, "Patient") && store.IsPatientCompartmentResourceType(resType) {
+					exists, allowed, err := s.checkExistingResourceCompartment(r.Context(), tenant, resType, resID, allowedPatientID)
+					if err != nil {
+						writeOperationOutcome(w, http.StatusInternalServerError, "exception", "internal security check error")
+						return
+					}
+					if exists && !allowed {
+						writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+							fmt.Sprintf("patient-scoped token (%s) cannot assemble document referencing %s/%s outside patient compartment",
+								secCtx.GetPatientId(), resType, resID))
+						return
+					}
 				}
 			}
 		}

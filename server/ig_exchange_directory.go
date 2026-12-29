@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -98,7 +99,15 @@ func (s *Server) handleCompositionDocumentType(w http.ResponseWriter, r *http.Re
 			compID = "comp-doc-1"
 		}
 		compMap["id"] = compID
-		if _, persistedID, _, _, uErr := s.upsertResourceMap(r.Context(), tenant, compMap); uErr == nil && persistedID != "" {
+		if _, persistedID, _, _, uErr := s.upsertResourceMap(r.Context(), tenant, compMap); uErr != nil {
+			if errors.Is(uErr, errForbiddenCompartment) || errors.Is(uErr, errCanonicalAPIDRequired) {
+				statusCode, issueCode := writeBoundaryOutcome(uErr)
+				writeOperationOutcome(w, statusCode, issueCode, uErr.Error())
+				return
+			}
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", uErr.Error())
+			return
+		} else if persistedID != "" {
 			compID = persistedID
 		}
 	}
@@ -657,12 +666,30 @@ func (s *Server) handleProcessNotification(w http.ResponseWriter, r *http.Reques
 					eventCode = c
 				}
 			}
-			if _, _, _, savedMH, uErr := s.upsertResourceMap(r.Context(), tenant, res); uErr == nil && savedMH != nil {
+			_, _, _, savedMH, uErr := s.upsertResourceMap(r.Context(), tenant, res)
+			if uErr != nil {
+				statusCode, issueCode := writeBoundaryOutcome(uErr)
+				if statusCode == http.StatusInternalServerError {
+					statusCode, issueCode = http.StatusForbidden, "forbidden"
+				}
+				writeOperationOutcome(w, statusCode, issueCode, uErr.Error())
+				return
+			}
+			if savedMH != nil {
 				msgHeaderMap = savedMH
 			}
 			continue
 		}
-		if _, persistedID, _, savedRes, uErr := s.upsertResourceMap(r.Context(), tenant, res); uErr == nil && savedRes != nil {
+		_, persistedID, _, savedRes, uErr := s.upsertResourceMap(r.Context(), tenant, res)
+		if uErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(uErr)
+			if statusCode == http.StatusInternalServerError {
+				statusCode, issueCode = http.StatusForbidden, "forbidden"
+			}
+			writeOperationOutcome(w, statusCode, issueCode, uErr.Error())
+			return
+		}
+		if savedRes != nil {
 			persistedEntries = append(persistedEntries, map[string]any{
 				"fullUrl":  rt + "/" + persistedID,
 				"resource": savedRes,

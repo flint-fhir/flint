@@ -175,6 +175,26 @@ func (s *Server) handleCareGaps(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx && secCtx != nil {
+		if !auth.Allows(secCtx, "Patient", auth.ActionRead) && !auth.Allows(secCtx, "Patient", auth.ActionSearch) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient scope to read Patient data for Measure/$care-gaps")
+			return
+		}
+		if !auth.Allows(secCtx, "Condition", auth.ActionRead) && !auth.Allows(secCtx, "Condition", auth.ActionSearch) &&
+			!auth.Allows(secCtx, "Observation", auth.ActionRead) && !auth.Allows(secCtx, "Observation", auth.ActionSearch) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient clinical read scope for Measure/$care-gaps")
+			return
+		}
+		if auth.IsPatientRestricted(secCtx) {
+			allowedPat := cleanID(secCtx.GetPatientId())
+			if targetPatientID != "" && cleanID(targetPatientID) != allowedPat {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden", "patient-scoped token cannot invoke Measure/$care-gaps for another patient")
+				return
+			}
+			targetPatientID = allowedPat
+		}
+	}
+
 	patSearch := store.SearchParams{
 		TenantID: tenant,
 		ResType:  "Patient",

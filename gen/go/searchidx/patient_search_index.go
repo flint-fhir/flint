@@ -243,14 +243,23 @@ func ExtractPatientIndexes(tenantID string, r *patient_go_proto.Patient) *Search
 
 	// SearchParameter: deceased (token)
 	// FHIRPath: Patient.deceased.exists() and Patient.deceased != false
-	// exists() check — index whether field is present
-	if r.GetDeceased() != nil {
+	if dec := r.GetDeceased(); dec != nil {
+		isDeceased := false
+		if dec.GetDateTime() != nil {
+			isDeceased = true
+		} else if b := dec.GetBoolean(); b != nil {
+			isDeceased = b.GetValue()
+		}
+		spVal := "false"
+		if isDeceased {
+			spVal = "true"
+		}
 		idx.Tokens = append(idx.Tokens, SpidxToken{
 			TenantID: tenantID,
 			ResType:  "Patient",
 			ResID:    resID,
 			SpName:   "deceased",
-			SpValue:  "true",
+			SpValue:  spVal,
 		})
 	}
 
@@ -614,13 +623,20 @@ func ExtractPatientIndexes(tenantID string, r *patient_go_proto.Patient) *Search
 
 	// SearchParameter: telecom (token)
 	// FHIRPath: Patient.telecom | Person.telecom | Practitioner.telecom | PractitionerRole.telecom | RelatedPerson.telecom
-	if r.GetTelecom() != nil {
+	for _, item := range r.GetTelecom() {
+		if item == nil || item.GetValue() == nil {
+			continue
+		}
+		val := strings.TrimSpace(item.GetValue().GetValue())
+		if val == "" {
+			continue
+		}
 		idx.Tokens = append(idx.Tokens, SpidxToken{
 			TenantID: tenantID,
 			ResType:  "Patient",
 			ResID:    resID,
 			SpName:   "telecom",
-			SpValue:  fmt.Sprintf("%v", r.GetTelecom()),
+			SpValue:  val,
 		})
 	}
 

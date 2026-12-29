@@ -554,14 +554,31 @@ func (s *Server) handleSubscriptionEvents(w http.ResponseWriter, r *http.Request
 	if subscriptionIsExpired(subMap, now) {
 		status = "off"
 	}
+	subContentMode, _ := extractSubscriptionChannelContentMode(subMap)
 	if contentMode == "" {
-		if cm, explicit := extractSubscriptionChannelContentMode(subMap); explicit {
-			contentMode = cm
+		if subContentMode != "" {
+			contentMode = subContentMode
 		} else {
 			contentMode = "full-resource"
 		}
+	} else if subContentMode != "" {
+		// Prevent caller query param from upgrading an empty/id-only Subscription to full-resource PHI.
+		contentRank := func(m string) int {
+			switch m {
+			case "empty":
+				return 0
+			case "id-only":
+				return 1
+			default:
+				return 2
+			}
+		}
+		if contentRank(contentMode) > contentRank(subContentMode) {
+			contentMode = subContentMode
+		}
 	}
 
+	secCtx, hasSecCtx := auth.FromContext(r.Context())
 	stats := s.getSubscriptionDeliveryStats(tenant, subID)
 	matched := make([]subscriptionEventRecord, 0, len(stats.events))
 	for _, ev := range stats.events {
@@ -570,6 +587,33 @@ func (s *Server) handleSubscriptionEvents(w http.ResponseWriter, r *http.Request
 		}
 		if hasUntil && ev.EventNumber > untilNum {
 			continue
+		}
+		if hasSecCtx && secCtx != nil {
+			if ev.ResType != "" {
+				if s.isResourceTypeDenied(ev.ResType) {
+					continue
+				}
+				if !auth.Allows(secCtx, ev.ResType, auth.ActionRead) && !auth.Allows(secCtx, ev.ResType, auth.ActionSearch) {
+					continue
+				}
+				if auth.IsPatientRestricted(secCtx) {
+					allowedPat := cleanID(secCtx.GetPatientId())
+					if strings.EqualFold(ev.ResType, "Patient") {
+						if cleanID(ev.ResID) != allowedPat {
+							continue
+						}
+					} else if !store.IsPatientCompartmentResourceType(ev.ResType) {
+						continue
+					} else if exists, allowed, cErr := s.checkExistingResourceCompartment(r.Context(), tenant, ev.ResType, ev.ResID, allowedPat); cErr != nil || !exists || !allowed {
+						continue
+					}
+				}
+				if _, constrained := auth.ScopeQueryConstraints(secCtx, ev.ResType, auth.ActionRead); constrained {
+					if rec, rErr := s.store.ReadResourceWithMeta(r.Context(), tenant, ev.ResType, ev.ResID); rErr != nil || !s.resourceAllowedByGranularScope(secCtx, tenant, ev.ResType, ev.ResID, rec.ResourceProto) {
+						continue
+					}
+				}
+			}
 		}
 		matched = append(matched, ev)
 	}

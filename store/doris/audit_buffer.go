@@ -208,11 +208,15 @@ func (b *auditBuffer) flush(ctx context.Context) error {
 	sort.Strings(tenants)
 
 	var firstErr error
+	var retryRows []auditFlushRow
 	for _, tid := range tenants {
 		rows := byTenant[tid]
 		auditTbl, err := b.store.tenantTableRef(ctx, tid, "fhir_audit_event")
 		if err != nil {
 			b.flushErrors.Add(1)
+			for _, rv := range rows {
+				retryRows = append(retryRows, auditFlushRow{tenantID: tid, values: rv})
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -220,12 +224,31 @@ func (b *auditBuffer) flush(ctx context.Context) error {
 		}
 		if err := b.store.execTableRowsSQL(ctx, auditTbl, dorisAuditInsertCols, rows, true); err != nil {
 			b.flushErrors.Add(1)
+			for _, rv := range rows {
+				retryRows = append(retryRows, auditFlushRow{tenantID: tid, values: rv})
+			}
 			if firstErr == nil {
 				firstErr = fmt.Errorf("doris flush fhir_audit_event batch: %w", err)
 			}
 			continue
 		}
 		b.flushed.Add(uint64(len(rows)))
+	}
+	if len(retryRows) > 0 {
+		// Re-enqueue failed rows at the front up to MaxQueueSize instead of silently losing HIPAA audit events.
+		b.mu.Lock()
+		avail := b.cfg.MaxQueueSize - len(b.queue)
+		if avail < 0 {
+			avail = 0
+		}
+		if len(retryRows) > avail {
+			b.dropped.Add(uint64(len(retryRows) - avail))
+			retryRows = retryRows[:avail]
+		}
+		if len(retryRows) > 0 {
+			b.queue = append(retryRows, b.queue...)
+		}
+		b.mu.Unlock()
 	}
 	return firstErr
 }

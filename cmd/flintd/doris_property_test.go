@@ -154,6 +154,9 @@ func TestProperty_OpenDorisStoreForcesPartialUpdate(t *testing.T) {
 		}
 		wantStoreDB := dbEnv
 		if wantStoreDB == "" {
+			wantStoreDB = rawDB
+		}
+		if wantStoreDB == "" {
 			wantStoreDB = "flint"
 		}
 		if ds.Database() != wantStoreDB {

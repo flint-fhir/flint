@@ -769,9 +769,9 @@ func TestCDSHooks20_CryptographicJWTVerification(t *testing.T) {
 	require.NoError(t, err)
 	srv.SetTokenValidator(mockSMART)
 	t.Cleanup(func() { srv.SetTokenValidator(nil) })
-	smartTokOwn, err := mockSMART.IssueToken("pat-user-1", "patient/Patient.rs", "pat-cds-1", 10*time.Minute, nil)
+	smartTokOwn, err := mockSMART.IssueToken("pat-user-1", "patient/Patient.rs patient/Condition.rs patient/Observation.rs", "pat-cds-1", 10*time.Minute, nil)
 	require.NoError(t, err)
-	smartTokOther, err := mockSMART.IssueToken("pat-user-2", "patient/Patient.rs", "other-pat-999", 10*time.Minute, nil)
+	smartTokOther, err := mockSMART.IssueToken("pat-user-2", "patient/Patient.rs patient/Condition.rs patient/Observation.rs", "other-pat-999", 10*time.Minute, nil)
 	require.NoError(t, err)
 
 	reqSMARTOwn, _ := http.NewRequest(http.MethodPost, targetURL, strings.NewReader(invokeBody))

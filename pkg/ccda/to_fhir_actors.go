@@ -9,6 +9,9 @@ func mapPatientRole(pr PatientRole, orgID string, fallbackKey string) (string, m
 	var identifiers []any
 	var primarySys, primaryVal string
 	for _, id := range pr.IDs {
+		if strings.TrimSpace(id.NullFlavor) != "" {
+			continue
+		}
 		val := strings.TrimSpace(id.Extension)
 		root := strings.TrimSpace(id.Root)
 		if val == "" && root == "" {
@@ -156,6 +159,9 @@ func mapPersonToPractitioner(aa *AssignedAuthor, seq int) (string, map[string]an
 	var ids []any
 	var keyParts []string
 	for _, id := range aa.IDs {
+		if strings.TrimSpace(id.NullFlavor) != "" {
+			continue
+		}
 		val := firstStr(id.Extension, id.Root)
 		if val == "" {
 			continue
@@ -218,6 +224,9 @@ func mapOrganization(org *Organization, prefix string) (string, map[string]any) 
 	var ids []any
 	var keyParts []string
 	for _, id := range org.IDs {
+		if strings.TrimSpace(id.NullFlavor) != "" {
+			continue
+		}
 		val := firstStr(id.Extension, id.Root)
 		if val == "" {
 			continue

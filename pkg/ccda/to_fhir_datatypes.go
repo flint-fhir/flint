@@ -289,6 +289,9 @@ func mapTSToPeriod(ts *TS) map[string]any {
 }
 
 func iiKey(id II) string {
+	if strings.TrimSpace(id.NullFlavor) != "" {
+		return ""
+	}
 	r := strings.TrimSpace(id.Root)
 	e := strings.TrimSpace(id.Extension)
 	if r == "" && e == "" {

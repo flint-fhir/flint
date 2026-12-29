@@ -494,7 +494,7 @@ func (b *fhirBuilder) mapSectionEntries(
 		case "problems":
 			if entry.Act != nil && entry.Act.NullFlavor == "" {
 				for rIdx, er := range entry.Act.EntryRelationships {
-					if er.Observation != nil && er.Observation.NullFlavor == "" && er.Observation.NegationInd != "true" {
+					if er.Observation != nil && er.Observation.NullFlavor == "" && !strings.EqualFold(er.Observation.NegationInd, "true") {
 						cID, cMap := mapProblemObservation(er.Observation, patID, headerEncID, seqKey+fmt.Sprintf("-%d", rIdx+1))
 						if cMap != nil {
 							b.upsert("Condition", cID, cMap)
@@ -502,7 +502,7 @@ func (b *fhirBuilder) mapSectionEntries(
 						}
 					}
 				}
-			} else if entry.Observation != nil && entry.Observation.NullFlavor == "" {
+			} else if entry.Observation != nil && entry.Observation.NullFlavor == "" && !strings.EqualFold(entry.Observation.NegationInd, "true") {
 				cID, cMap := mapProblemObservation(entry.Observation, patID, headerEncID, seqKey)
 				if cMap != nil {
 					b.upsert("Condition", cID, cMap)

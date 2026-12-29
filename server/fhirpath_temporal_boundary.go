@@ -126,7 +126,7 @@ func computeNumericBoundary(raw string, isLow bool, hasPrec bool, prec int) (str
 	exp := 0
 	if eIdx := strings.IndexAny(s, "eE"); eIdx != -1 {
 		eVal, err := strconv.Atoi(s[eIdx+1:])
-		if err != nil {
+		if err != nil || eVal > 1000 || eVal < -1000 {
 			return "", 0, false
 		}
 		exp = eVal

@@ -144,9 +144,9 @@ func (s *Server) handleDTRQuestionnairePackageOp(w http.ResponseWriter, r *http.
 	libMap, libCanon := buildDTRLogicLibrary(fhirBase, ver)
 	smallVS, unitVS, largeVS := buildDTRValueSets(ver, nowISO)
 	if s.store != nil {
-		_, _, _, _, _ = s.upsertResourceMap(r.Context(), tenant, largeVS)
-		_, _, _, _, _ = s.upsertResourceMap(r.Context(), tenant, smallVS)
-		_, _, _, _, _ = s.upsertResourceMap(r.Context(), tenant, unitVS)
+		_, _, _, _, _ = s.upsertInternalResourceMap(r.Context(), tenant, largeVS)
+		_, _, _, _, _ = s.upsertInternalResourceMap(r.Context(), tenant, smallVS)
+		_, _, _, _, _ = s.upsertInternalResourceMap(r.Context(), tenant, unitVS)
 	}
 
 	makeQRExts := func() []any {

@@ -184,8 +184,12 @@ func SortSearchResults(tenantID string, matches []SearchResult, sorts []SortSpec
 	sort.SliceStable(matches, func(i, j int) bool {
 		a, b := matches[i], matches[j]
 		for _, s := range sorts {
-			cmp := compareBySortSpec(tenantID, a, b, s, lookup)
+			cmp, missing := compareBySortSpecWithMissing(tenantID, a, b, s, lookup)
 			if cmp != 0 {
+				// Per FHIR R4 §3.1.1.5.1, missing/NULL values always sort LAST regardless of ASC/DESC.
+				if missing {
+					return cmp < 0
+				}
 				if s.Desc {
 					return cmp > 0
 				}
@@ -199,26 +203,26 @@ func SortSearchResults(tenantID string, matches []SearchResult, sorts []SortSpec
 	})
 }
 
-func compareBySortSpec(tenantID string, a, b SearchResult, s SortSpec, lookup ResourceLookupFunc) int {
+func compareBySortSpecWithMissing(tenantID string, a, b SearchResult, s SortSpec, lookup ResourceLookupFunc) (int, bool) {
 	switch s.Param {
 	case "_id":
-		return strings.Compare(a.ResID, b.ResID)
+		return strings.Compare(a.ResID, b.ResID), false
 	case "_lastUpdated":
 		if a.LastUpdated.Before(b.LastUpdated) {
-			return -1
+			return -1, false
 		}
 		if a.LastUpdated.After(b.LastUpdated) {
-			return 1
+			return 1, false
 		}
-		return 0
+		return 0, false
 	}
 	if lookup == nil {
-		return 0
+		return 0, false
 	}
 	va, okA := lookup(tenantID, a.ResType, a.ResID)
 	vb, okB := lookup(tenantID, b.ResType, b.ResID)
 	if !okA || !okB {
-		return 0
+		return 0, false
 	}
 	cat := SearchParamCategory(s.Param)
 	switch cat {
@@ -226,53 +230,53 @@ func compareBySortSpec(tenantID string, a, b SearchResult, s SortSpec, lookup Re
 		da, hasA := minIndexDate(va.Indexes, s.Param)
 		db, hasB := minIndexDate(vb.Indexes, s.Param)
 		if !hasA && !hasB {
-			return 0
+			return 0, false
 		}
 		if !hasA {
-			return 1
+			return 1, true
 		}
 		if !hasB {
-			return -1
+			return -1, true
 		}
 		if da.Before(db) {
-			return -1
+			return -1, false
 		}
 		if da.After(db) {
-			return 1
+			return 1, false
 		}
-		return 0
+		return 0, false
 	case "quantity":
 		qa, hasA := minIndexQuantity(va.Indexes, s.Param)
 		qb, hasB := minIndexQuantity(vb.Indexes, s.Param)
 		if !hasA && !hasB {
-			return 0
+			return 0, false
 		}
 		if !hasA {
-			return 1
+			return 1, true
 		}
 		if !hasB {
-			return -1
+			return -1, true
 		}
 		if qa < qb {
-			return -1
+			return -1, false
 		}
 		if qa > qb {
-			return 1
+			return 1, false
 		}
-		return 0
+		return 0, false
 	default:
 		sa := minIndexLexical(va.Indexes, s.Param)
 		sb := minIndexLexical(vb.Indexes, s.Param)
 		if sa == "" && sb == "" {
-			return 0
+			return 0, false
 		}
 		if sa == "" {
-			return 1
+			return 1, true
 		}
 		if sb == "" {
-			return -1
+			return -1, true
 		}
-		return strings.Compare(sa, sb)
+		return strings.Compare(sa, sb), false
 	}
 }
 

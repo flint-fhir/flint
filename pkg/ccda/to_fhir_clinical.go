@@ -6,7 +6,7 @@ import (
 )
 
 func mapProblemObservation(obs *Observation, patID, encID, seqKey string) (string, map[string]any) {
-	if obs == nil || len(obs.Values) == 0 {
+	if obs == nil || strings.EqualFold(obs.NegationInd, "true") || len(obs.Values) == 0 {
 		return "", nil
 	}
 	valCD := obs.Values[0]
@@ -93,7 +93,7 @@ func mapProblemObservation(obs *Observation, patID, encID, seqKey string) (strin
 }
 
 func mapAllergyObservation(obs *Observation, patID, seqKey string) (string, map[string]any) {
-	if obs == nil || obs.NegationInd == "true" {
+	if obs == nil || strings.EqualFold(obs.NegationInd, "true") {
 		return "", nil
 	}
 	// Substance lives in participant[@typeCode='CSM']/participantRole/playingEntity/code
@@ -118,6 +118,18 @@ func mapAllergyObservation(obs *Observation, patID, seqKey string) (string, map[
 	clinStatus := "active"
 	if obs.EffectiveTime != nil && obs.EffectiveTime.High != nil && obs.EffectiveTime.High.Value != "" {
 		clinStatus = "resolved"
+	}
+	for _, er := range obs.EntryRelationships {
+		if er.Observation != nil && er.Observation.Code.Code == "33999-4" && len(er.Observation.Values) > 0 {
+			switch er.Observation.Values[0].Code {
+			case "413322009":
+				clinStatus = "resolved"
+			case "73425007":
+				clinStatus = "inactive"
+			case "55561003":
+				clinStatus = "active"
+			}
+		}
 	}
 
 	al := map[string]any{
@@ -229,6 +241,11 @@ func mapMedicationActivity(sa *SubstanceAdministration, patID, encID, authorRef,
 			status = "on-hold"
 		}
 	}
+	doNotPerform := false
+	if strings.EqualFold(sa.NegationInd, "true") {
+		status = "cancelled"
+		doNotPerform = true
+	}
 
 	authoredOn := docInstant
 	var period map[string]any
@@ -251,6 +268,9 @@ func mapMedicationActivity(sa *SubstanceAdministration, patID, encID, authorRef,
 		"medicationCodeableConcept": medCC,
 		"subject":                   map[string]any{"reference": "Patient/" + patID},
 		"authoredOn":                authoredOn,
+	}
+	if doNotPerform {
+		mr["doNotPerform"] = true
 	}
 	if encID != "" {
 		mr["encounter"] = map[string]any{"reference": "Encounter/" + encID}

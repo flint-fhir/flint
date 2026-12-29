@@ -133,13 +133,47 @@ func (s *Server) handleCDSServiceInvoke(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Enforce patient compartment restriction if authenticated with a patient-scoped token
-	if secCtx, ok := auth.FromContext(r.Context()); ok && auth.IsPatientRestricted(secCtx) {
-		allowedPat := cleanID(secCtx.GetPatientId())
-		if allowedPat == "" || allowedPat != patientID {
-			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "patient-scoped token cannot invoke CDS Hooks for another patient")
+	// Enforce tenant isolation, SMART read scopes, and patient compartment restrictions
+	// whenever authenticated or when RequireAuth is enabled.
+	policy := s.SecurityPolicy()
+	secCtx, hasSecCtx := auth.FromContext(r.Context())
+	if policy.RequireAuth && (!hasSecCtx || secCtx == nil) {
+		writeOperationOutcome(w, http.StatusUnauthorized, "login", "authentication required for CDS Hooks invocation")
+		return
+	}
+	if hasSecCtx && secCtx != nil {
+		if policy.RequireTenantClaim && secCtx.GetTenantId() == "" && len(secCtx.GetTenantGrants()) == 0 && !secCtx.GetOperatorCrossTenant() {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "token is missing required tenant claim")
 			return
 		}
+		if len(secCtx.GetTenantGrants()) > 0 || secCtx.GetTenantId() != "" || secCtx.GetOperatorCrossTenant() {
+			resolved, tErr := resolveRequestTenantSecurityContext(r.Context(), secCtx, tenant)
+			if tErr != nil {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden", fmt.Sprintf("token cannot invoke CDS Hooks for tenant %s: %v", tenant, tErr))
+				return
+			}
+			secCtx = resolved
+		}
+		if !auth.Allows(secCtx, "Patient", auth.ActionRead) && !auth.Allows(secCtx, "Patient", auth.ActionSearch) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient scope for CDS Hooks (requires Patient read/search scope)")
+			return
+		}
+		if !isCRDServiceID(serviceID) {
+			if !auth.Allows(secCtx, "Condition", auth.ActionRead) && !auth.Allows(secCtx, "Condition", auth.ActionSearch) &&
+				!auth.Allows(secCtx, "Observation", auth.ActionRead) && !auth.Allows(secCtx, "Observation", auth.ActionSearch) &&
+				!auth.Allows(secCtx, "AllergyIntolerance", auth.ActionRead) && !auth.Allows(secCtx, "AllergyIntolerance", auth.ActionSearch) {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient clinical read scope for CDS Hooks")
+				return
+			}
+		}
+		if auth.IsPatientRestricted(secCtx) {
+			allowedPat := cleanID(secCtx.GetPatientId())
+			if allowedPat == "" || allowedPat != patientID {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden", "patient-scoped token cannot invoke CDS Hooks for another patient")
+				return
+			}
+		}
+		r = r.WithContext(auth.WithSecurityContext(r.Context(), secCtx))
 	}
 
 	if isCRDServiceID(serviceID) {

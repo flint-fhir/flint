@@ -158,7 +158,7 @@ func (t *ParsedToken) VerifyClaims(expectedIssuer, expectedAudience string, now 
 func (t *ParsedToken) VerifyClaimsAudiences(expectedIssuer string, expectedAudiences []string, now time.Time) error {
 	p := t.Payload
 
-	if p.ExpiresAt <= 0 || now.Unix() > p.ExpiresAt {
+	if p.ExpiresAt <= 0 || now.Unix() >= p.ExpiresAt {
 		return ErrTokenExpired
 	}
 
@@ -286,15 +286,31 @@ func (t *ParsedToken) VerifySignature(key any) error {
 
 // JWK represents a single JSON Web Key from a JWKS set.
 type JWK struct {
-	Kty string `json:"kty"`
-	Kid string `json:"kid"`
-	Use string `json:"use,omitempty"`
-	Alg string `json:"alg,omitempty"`
-	N   string `json:"n,omitempty"`
-	E   string `json:"e,omitempty"`
-	Crv string `json:"crv,omitempty"`
-	X   string `json:"x,omitempty"`
-	Y   string `json:"y,omitempty"`
+	Kty    string   `json:"kty"`
+	Kid    string   `json:"kid"`
+	Use    string   `json:"use,omitempty"`
+	KeyOps []string `json:"key_ops,omitempty"`
+	Alg    string   `json:"alg,omitempty"`
+	N      string   `json:"n,omitempty"`
+	E      string   `json:"e,omitempty"`
+	Crv    string   `json:"crv,omitempty"`
+	X      string   `json:"x,omitempty"`
+	Y      string   `json:"y,omitempty"`
+}
+
+func (k *JWK) allowsVerify() bool {
+	if k.Use != "" && k.Use != "sig" {
+		return false
+	}
+	if len(k.KeyOps) > 0 {
+		for _, op := range k.KeyOps {
+			if op == "verify" {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // JWKSet represents a set of JSON Web Keys (RFC 7517).
@@ -323,7 +339,7 @@ func (k *JWK) PublicKey() (crypto.PublicKey, error) {
 		} else {
 			eInt = int(binary.BigEndian.Uint32(eBytes))
 		}
-		if eInt < 3 {
+		if eInt < 3 || eInt%2 == 0 {
 			return nil, fmt.Errorf("invalid RSA public exponent: %d", eInt)
 		}
 
@@ -383,14 +399,23 @@ func (k *JWK) PublicKey() (crypto.PublicKey, error) {
 
 // FindKey locates a signing key matching kid. If kid is empty and only one signing key exists, returns that key.
 func (set *JWKSet) FindKey(kid string) (*JWK, error) {
+	return set.FindKeyForAlg(kid, "")
+}
+
+// FindKeyForAlg locates a signing key matching kid and, when alg is non-empty and the JWK
+// specifies an alg, ensures the algorithms agree.
+func (set *JWKSet) FindKeyForAlg(kid, alg string) (*JWK, error) {
 	if len(set.Keys) == 0 {
 		return nil, ErrKeyNotFound
+	}
+	matchesAlg := func(k *JWK) bool {
+		return alg == "" || k.Alg == "" || k.Alg == alg
 	}
 	if kid == "" {
 		var sigKey *JWK
 		count := 0
 		for i := range set.Keys {
-			if set.Keys[i].Use != "" && set.Keys[i].Use != "sig" {
+			if !set.Keys[i].allowsVerify() || !matchesAlg(&set.Keys[i]) {
 				continue
 			}
 			sigKey = &set.Keys[i]
@@ -403,7 +428,7 @@ func (set *JWKSet) FindKey(kid string) (*JWK, error) {
 	}
 	for i := range set.Keys {
 		if set.Keys[i].Kid == kid {
-			if set.Keys[i].Use != "" && set.Keys[i].Use != "sig" {
+			if !set.Keys[i].allowsVerify() || !matchesAlg(&set.Keys[i]) {
 				continue
 			}
 			return &set.Keys[i], nil

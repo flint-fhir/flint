@@ -192,7 +192,17 @@ func (s *Server) extractPatientRefIDFromProto(msg protoreflect.Message) string {
 	fields := msg.Descriptor().Fields()
 	for _, name := range []protoreflect.Name{"subject", "patient", "beneficiary", "individual", "for", "for_value"} {
 		fd := fields.ByName(name)
-		if fd == nil || !msg.Has(fd) || fd.Kind() != protoreflect.MessageKind || fd.IsList() {
+		if fd == nil || !msg.Has(fd) || fd.Kind() != protoreflect.MessageKind {
+			continue
+		}
+		if fd.IsList() {
+			list := msg.Get(fd).List()
+			for i := 0; i < list.Len(); i++ {
+				target, ok := s.parseLocalReferenceFromProtoRef(list.Get(i).Message())
+				if ok && strings.EqualFold(target.targetType, "Patient") && target.targetID != "" {
+					return target.targetID
+				}
+			}
 			continue
 		}
 		target, ok := s.parseLocalReferenceFromProtoRef(msg.Get(fd).Message())

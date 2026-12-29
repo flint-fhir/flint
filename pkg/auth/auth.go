@@ -185,7 +185,8 @@ func TokenValueMatchesConstraint(candidate, allowedCSV string) bool {
 			continue
 		}
 		if strings.EqualFold(candCode, allowCode) {
-			if allowSys == "" || candSys == "" || strings.EqualFold(candSys, allowSys) {
+			// System-pinned constraints must not match system-less candidate tokens.
+			if allowSys == "" || strings.EqualFold(candSys, allowSys) {
 				return true
 			}
 		}

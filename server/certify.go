@@ -17,10 +17,10 @@ func (s *Server) handleCertify(w http.ResponseWriter, r *http.Request) {
 		tenant = "certify"
 	}
 
-	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx {
-		if auth.IsPatientRestricted(secCtx) {
+	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx && secCtx != nil {
+		if auth.IsPatientRestricted(secCtx) || (!auth.Allows(secCtx, "*", auth.ActionRead) && !auth.Allows(secCtx, "*", auth.ActionSearch)) {
 			writeOperationOutcome(w, http.StatusForbidden, "forbidden",
-				"patient-scoped token cannot invoke system-level $certify operation")
+				"insufficient scope for system-level $certify operation")
 			return
 		}
 	}

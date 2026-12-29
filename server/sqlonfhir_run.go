@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flint-fhir/flint/pkg/auth"
 	"github.com/flint-fhir/flint/store"
 )
 
@@ -332,6 +334,40 @@ func (s *Server) executeViewDefinition(w http.ResponseWriter, r *http.Request, d
 		return
 	}
 
+	// Enforce security policy, SMART scopes, and patient compartment restrictions on SQL-on-FHIR execution.
+	secCtx, hasSecCtx := auth.FromContext(r.Context())
+	if hasSecCtx && secCtx != nil {
+		if s.isResourceTypeDenied(targetType) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+				fmt.Sprintf("resource type %s is disabled by server security policy", targetType))
+			return
+		}
+		if !auth.Allows(secCtx, targetType, auth.ActionRead) && !auth.Allows(secCtx, targetType, auth.ActionSearch) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+				fmt.Sprintf("insufficient scope to execute ViewDefinition on %s", targetType))
+			return
+		}
+		if auth.IsPatientRestricted(secCtx) {
+			allowedPat := cleanID(secCtx.GetPatientId())
+			if allowedPat == "" {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden", "patient-scoped token missing patient_id")
+				return
+			}
+			if !strings.EqualFold(targetType, "Patient") && !store.IsPatientCompartmentResourceType(targetType) {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+					fmt.Sprintf("patient-scoped token cannot execute ViewDefinition on non-compartment resource %s", targetType))
+				return
+			}
+			if opts.patientID != "" && cleanID(opts.patientID) != allowedPat {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+					fmt.Sprintf("patient-scoped token (%s) cannot query Patient/%s", secCtx.GetPatientId(), opts.patientID))
+				return
+			}
+			opts.patientID = allowedPat
+			opts.groupID = ""
+		}
+	}
+
 	constMap := buildViewConstantReplacements(opts.viewDef.Constant)
 	columns := collectViewDefinitionColumns(opts.viewDef.Select)
 
@@ -383,19 +419,34 @@ func (s *Server) executeViewDefinition(w http.ResponseWriter, r *http.Request, d
 				TenantID: tenant,
 				GroupID:  grpID,
 			})
-			if gErr == nil && grpRes != nil {
-				var patIDs []string
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					writeOperationOutcome(w, http.StatusNotFound, "not-found", fmt.Sprintf("Group/%s not found", grpID))
+					return
+				}
+				writeOperationOutcome(w, http.StatusInternalServerError, "exception", "failed to resolve Group for ViewDefinition")
+				return
+			}
+			var patIDs []string
+			if grpRes != nil {
 				for _, m := range grpRes.Matches {
 					if m.ResType == "Patient" {
 						patIDs = append(patIDs, m.ResID)
 					}
 				}
+			}
+			if len(patIDs) == 0 {
+				exportParams.EmptyCohort = true
+			} else {
 				exportParams.PatientIDs = patIDs
 			}
 		}
 
 		err = s.streamExportResources(r.Context(), exportParams, func(sr store.SearchResult) error {
 			if opts.limit > 0 && len(rows) >= opts.limit {
+				return nil
+			}
+			if hasSecCtx && secCtx != nil && !s.resourceAllowedByGranularScope(secCtx, tenant, sr.ResType, sr.ResID, sr.ResourceProto) {
 				return nil
 			}
 			root, pErr := s.protoToFHIRMapWithMeta(sr.ResType, sr.ResourceProto, sr.ResVersion, sr.LastUpdated)
@@ -544,6 +595,13 @@ func (s *Server) executeViewDefinition(w http.ResponseWriter, r *http.Request, d
 // handleSyncAnalytics handles POST/GET /fhir/r4/{tenant}/$sync-analytics to backfill or verify
 // synchronization between the primary transactional store and the analytical replica store.
 func (s *Server) handleSyncAnalytics(w http.ResponseWriter, r *http.Request) {
+	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx && secCtx != nil {
+		if auth.IsPatientRestricted(secCtx) || (!auth.Allows(secCtx, "*", auth.ActionRead) && !auth.Allows(secCtx, "*", auth.ActionSearch)) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+				"insufficient scope for system-level $sync-analytics operation")
+			return
+		}
+	}
 	tenant := r.PathValue("tenant")
 	if r.Method == http.MethodPost && r.Body != nil {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))

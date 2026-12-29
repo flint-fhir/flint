@@ -79,6 +79,14 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
+		// Gate built-in OAuth2 mutation/introspection endpoints when an external TokenValidator is active
+		// unless EnableBuiltInOAuthServer is explicitly enabled.
+		policy := s.SecurityPolicy()
+		if tv := s.getTokenValidator(); isBuiltInOAuthAdminEndpoint(parts) && tv != nil && tv != s.getDevAuth() && !policy.EnableBuiltInOAuthServer {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "built-in OAuth2 endpoint is disabled when an external token validator is configured")
+			return
+		}
+
 		// Allow public endpoints (discovery, metadata, OAuth2 authorize/token/introspect, JWKS)
 		if isPublicEndpoint(r.Method, parts) {
 			next.ServeHTTP(w, r)
@@ -86,7 +94,6 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 
 		authHeader := r.Header.Get("Authorization")
-		policy := s.SecurityPolicy()
 		secCtx, hasExistingSecCtx := auth.FromContext(r.Context())
 		if !hasExistingSecCtx || authHeader != "" {
 			validator := s.getTokenValidator()
@@ -170,10 +177,18 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 
 		// System-level operations without explicit tenant segment: /fhir/r4/$install-ig, /fhir/r4/$load-ig, /fhir/r4/$igs
 		if len(parts) == 3 && (parts[2] == "$install-ig" || parts[2] == "$load-ig" || parts[2] == "$igs") {
-			if secCtx.GetTenantId() != "" && secCtx.GetTenantId() != "default" {
-				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
-					fmt.Sprintf("token tenant %s cannot access system-level operation %s", secCtx.GetTenantId(), parts[2]))
+			if policy.RequireTenantClaim && secCtx.GetTenantId() == "" && len(secCtx.GetTenantGrants()) == 0 && !secCtx.GetOperatorCrossTenant() {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden", "token is missing required tenant claim")
 				return
+			}
+			if len(secCtx.GetTenantGrants()) > 0 || (secCtx.GetTenantId() != "" && secCtx.GetTenantId() != "default") {
+				resolvedSecCtx, tenantErr := resolveRequestTenantSecurityContext(r.Context(), secCtx, "default")
+				if tenantErr != nil {
+					writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+						fmt.Sprintf("token tenant %s cannot access system-level operation %s", secCtx.GetTenantId(), parts[2]))
+					return
+				}
+				secCtx = resolvedSecCtx
 			}
 			if parts[2] == "$igs" {
 				if !isAdminIGReadAllowed(secCtx) {
@@ -192,9 +207,25 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if len(parts) == 3 && parts[2] == "$subscriptions-ws" {
-			if secCtx.GetTenantId() != "" && secCtx.GetTenantId() != "default" {
+			if policy.RequireTenantClaim && secCtx.GetTenantId() == "" && len(secCtx.GetTenantGrants()) == 0 && !secCtx.GetOperatorCrossTenant() {
+				writeOperationOutcome(w, http.StatusForbidden, "forbidden", "token is missing required tenant claim")
+				return
+			}
+			targetTenant := strings.TrimSpace(r.URL.Query().Get("tenant"))
+			if targetTenant == "" {
+				targetTenant = "default"
+			}
+			if len(secCtx.GetTenantGrants()) > 0 || (secCtx.GetTenantId() != "" && secCtx.GetTenantId() != "default") {
+				resolvedSecCtx, tenantErr := resolveRequestTenantSecurityContext(r.Context(), secCtx, targetTenant)
+				if tenantErr != nil {
+					writeOperationOutcome(w, http.StatusForbidden, "forbidden",
+						fmt.Sprintf("token cannot access $subscriptions-ws for tenant %s: %v", targetTenant, tenantErr))
+					return
+				}
+				secCtx = resolvedSecCtx
+			} else if targetTenant != "default" && secCtx.GetTenantId() != "" && secCtx.GetTenantId() != targetTenant && !secCtx.GetOperatorCrossTenant() {
 				writeOperationOutcome(w, http.StatusForbidden, "forbidden",
-					fmt.Sprintf("token tenant %s cannot access system-level operation %s", secCtx.GetTenantId(), parts[2]))
+					fmt.Sprintf("token tenant %s cannot access $subscriptions-ws for tenant %s", secCtx.GetTenantId(), targetTenant))
 				return
 			}
 			if !auth.Allows(secCtx, "Subscription", auth.ActionRead) && !auth.Allows(secCtx, "Subscription", auth.ActionSearch) {
@@ -331,10 +362,25 @@ func isPublicEndpoint(method string, parts []string) bool {
 	if len(parts) == 4 && parts[3] == "cds-services" {
 		return true
 	}
-	if len(parts) >= 4 && (parts[3] == "metadata" || parts[3] == "openapi.json" || parts[3] == "$docs" || parts[3] == "healthz" || parts[3] == "readyz" || parts[3] == "metrics") {
+	if len(parts) == 4 && (parts[3] == "metadata" || parts[3] == "openapi.json" || parts[3] == "$docs" || parts[3] == "healthz" || parts[3] == "readyz" || parts[3] == "metrics") {
+		return true
+	}
+	if len(parts) > 4 && (parts[3] == "openapi.json" || parts[3] == "$docs" || parts[3] == "healthz" || parts[3] == "readyz" || parts[3] == "metrics") {
 		return true
 	}
 	return false
+}
+
+func isBuiltInOAuthAdminEndpoint(parts []string) bool {
+	if len(parts) < 2 || parts[0] != "oauth2" {
+		return false
+	}
+	switch parts[1] {
+	case "register", "udap-trust-anchor", "revoke", "introspect":
+		return true
+	default:
+		return false
+	}
 }
 
 func cleanID(id string) string {

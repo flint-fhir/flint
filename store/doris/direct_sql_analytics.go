@@ -170,8 +170,12 @@ func (s *Store) evaluateObservationStatsSQL(ctx context.Context, params store.Ob
 	conds := []string{"tenant_id = ?", "is_deleted = FALSE", "value_quantity IS NOT NULL"}
 	args := []any{params.TenantID}
 	if params.PatientID != "" {
+		bucketPatID := params.PatientID
+		if resolvedBucket, _, _, bErr := s.resolvePatientCompartmentBucketSQL(ctx, params.TenantID, params.PatientID); bErr == nil && resolvedBucket != "" {
+			bucketPatID = resolvedBucket
+		}
 		conds = append(conds, "patient_id = ?")
-		args = append(args, params.PatientID)
+		args = append(args, bucketPatID)
 	}
 	if params.Code != "" {
 		conds = append(conds, "code = ?")
@@ -182,11 +186,11 @@ func (s *Store) evaluateObservationStatsSQL(ctx context.Context, params store.Ob
 		args = append(args, params.System)
 	}
 	if params.Start != nil {
-		conds = append(conds, "(effective_start IS NULL OR effective_start >= ?)")
+		conds = append(conds, "(effective_start IS NOT NULL AND effective_start >= ?)")
 		args = append(args, params.Start.UTC())
 	}
 	if params.End != nil {
-		conds = append(conds, "(effective_end IS NULL OR effective_end <= ?)")
+		conds = append(conds, "(effective_end IS NOT NULL AND effective_end <= ?)")
 		args = append(args, params.End.UTC())
 	}
 
@@ -356,11 +360,29 @@ func (s *Store) purgePatientCompartmentSQL(ctx context.Context, tenantID, patien
 	if err != nil {
 		return nil, err
 	}
-	extTbl, _ := s.tenantTableRef(ctx, tenantID, "fhir_extension")
-	elemTbl, _ := s.tenantTableRef(ctx, tenantID, "fhir_resource_element")
-	patIDTbl, _ := s.tenantTableRef(ctx, tenantID, "fhir_patient_identifier")
-	obsCompTbl, _ := s.tenantTableRef(ctx, tenantID, "fhir_observation_component")
+	extTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_extension")
+	if err != nil {
+		return nil, err
+	}
+	elemTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_resource_element")
+	if err != nil {
+		return nil, err
+	}
+	patIDTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_patient_identifier")
+	if err != nil {
+		return nil, err
+	}
+	obsCompTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_observation_component")
+	if err != nil {
+		return nil, err
+	}
 
+	// Hard expunge must include MERGED_OUT tombstones (which still carry PHI columns).
+	// Scope by patient_id = ? so unmerged clinical resources keeping an old fhir_patient_ref_id are never destroyed.
+	scanWhere := "tenant_id = ? AND record_status != 'MERGED_OUT' AND patient_id = ?"
+	if hardExpunge {
+		scanWhere = "tenant_id = ? AND patient_id = ?"
+	}
 	var allStubs []rowStub
 	for _, spec := range AllCoreTableSpecs() {
 		if !spec.PatientScoped {
@@ -372,8 +394,8 @@ func (s *Store) purgePatientCompartmentSQL(ctx context.Context, tenantID, patien
 		}
 		stubs, err := s.scanRowStubsFromTableSQL(
 			ctx, tenantID, tblRef, spec.ResType,
-			"tenant_id = ? AND record_status != 'MERGED_OUT' AND (patient_id = ? OR fhir_patient_ref_id = ?)",
-			[]any{tenantID, bucketPatID, fhirPatID}, "",
+			scanWhere,
+			[]any{tenantID, bucketPatID}, "",
 		)
 		if err != nil {
 			return nil, err
@@ -386,13 +408,20 @@ func (s *Store) purgePatientCompartmentSQL(ctx context.Context, tenantID, patien
 	}
 	idxStubs, err := s.scanRowStubsFromTableSQL(
 		ctx, tenantID, idxTbl, "",
-		"tenant_id = ? AND record_status != 'MERGED_OUT' AND (patient_id = ? OR fhir_patient_ref_id = ?)",
-		[]any{tenantID, bucketPatID, fhirPatID}, "",
+		scanWhere,
+		[]any{tenantID, bucketPatID}, "",
 	)
 	if err != nil {
 		return nil, err
 	}
-	allStubs = append(allStubs, idxStubs...)
+	for _, st := range idxStubs {
+		// Never purge shared non-compartment resources (e.g. Group) referencing the patient.
+		if !store.IsPatientCompartmentResourceType(st.resType) && !strings.EqualFold(st.resType, "Patient") {
+			continue
+		}
+		allStubs = append(allStubs, st)
+	}
+	_ = fhirPatID
 
 	now := time.Now().UTC()
 	var purged []store.ResourceRecord
@@ -400,19 +429,36 @@ func (s *Store) purgePatientCompartmentSQL(ctx context.Context, tenantID, patien
 	for _, st := range allStubs {
 		if hardExpunge {
 			tblName, isCore := ResolveTableForResourceType(st.resType)
-			primTbl, _ := s.tenantTableRef(ctx, tenantID, tblName)
-			if isCore {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), tenantID, st.resID)
-			} else {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), tenantID, st.resType, st.resID)
+			primTbl, tErr := s.tenantTableRef(ctx, tenantID, tblName)
+			if tErr != nil {
+				return purged, tErr
 			}
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), tenantID, st.resType, st.resID)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl), tenantID, st.resType, st.resID)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl), tenantID, st.resType, st.resID)
+			if isCore {
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_id = ?`, primTbl), tenantID, st.patientID, st.resID); dErr != nil {
+					return purged, dErr
+				}
+			} else {
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_type = ? AND res_id = ?`, primTbl), tenantID, st.patientID, st.resType, st.resID); dErr != nil {
+					return purged, dErr
+				}
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_type = ? AND res_id = ?`, histTbl), tenantID, st.patientID, st.resType, st.resID); dErr != nil {
+				return purged, dErr
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_type = ? AND res_id = ?`, extTbl), tenantID, st.patientID, st.resType, st.resID); dErr != nil {
+				return purged, dErr
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_type = ? AND res_id = ?`, elemTbl), tenantID, st.patientID, st.resType, st.resID); dErr != nil {
+				return purged, dErr
+			}
 			if strings.EqualFold(st.resType, "Patient") {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, patIDTbl), tenantID, st.resID)
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_id = ?`, patIDTbl), tenantID, st.patientID, st.resID); dErr != nil {
+					return purged, dErr
+				}
 			} else if strings.EqualFold(st.resType, "Observation") {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, obsCompTbl), tenantID, st.resID)
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_id = ?`, obsCompTbl), tenantID, st.patientID, st.resID); dErr != nil {
+					return purged, dErr
+				}
 			}
 			purged = append(purged, store.ResourceRecord{
 				TenantID:    tenantID,
@@ -467,10 +513,22 @@ func (s *Store) expungeResourcesSQL(ctx context.Context, params store.ExpungePar
 	if err != nil {
 		return 0, err
 	}
-	extTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_extension")
-	elemTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_resource_element")
-	patIDTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_patient_identifier")
-	obsCompTbl, _ := s.tenantTableRef(ctx, params.TenantID, "fhir_observation_component")
+	extTbl, err := s.tenantTableRef(ctx, params.TenantID, "fhir_extension")
+	if err != nil {
+		return 0, err
+	}
+	elemTbl, err := s.tenantTableRef(ctx, params.TenantID, "fhir_resource_element")
+	if err != nil {
+		return 0, err
+	}
+	patIDTbl, err := s.tenantTableRef(ctx, params.TenantID, "fhir_patient_identifier")
+	if err != nil {
+		return 0, err
+	}
+	obsCompTbl, err := s.tenantTableRef(ctx, params.TenantID, "fhir_observation_component")
+	if err != nil {
+		return 0, err
+	}
 
 	targets := resolveSearchTableTargets(params.ResType, nil)
 	var allStubs []rowStub
@@ -479,7 +537,10 @@ func (s *Store) expungeResourcesSQL(ctx context.Context, params store.ExpungePar
 		if err != nil {
 			return 0, err
 		}
-		conds := []string{"tenant_id = ?", "record_status != 'MERGED_OUT'"}
+		conds := []string{"tenant_id = ?"}
+		if !params.ExpungeEverything && !params.ExpungeDeletedResources {
+			conds = append(conds, "record_status != 'MERGED_OUT'")
+		}
 		args := []any{params.TenantID}
 		if !tgt.isCore && params.ResType != "" {
 			conds = append(conds, "res_type = ?")
@@ -517,27 +578,59 @@ func (s *Store) expungeResourcesSQL(ctx context.Context, params store.ExpungePar
 		if params.ExpungeEverything || (params.ExpungeDeletedResources && st.isDeleted) {
 			expunged += 1 + hCount
 			tblName, isCore := ResolveTableForResourceType(st.resType)
-			primTbl, _ := s.tenantTableRef(ctx, params.TenantID, tblName)
-			if isCore {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), params.TenantID, st.resID)
-			} else {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), params.TenantID, st.resType, st.resID)
+			primTbl, tErr := s.tenantTableRef(ctx, params.TenantID, tblName)
+			if tErr != nil {
+				return expunged, tErr
 			}
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), params.TenantID, st.resType, st.resID)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl), params.TenantID, st.resType, st.resID)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl), params.TenantID, st.resType, st.resID)
+			if isCore {
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), params.TenantID, st.resID); dErr != nil {
+					return expunged, dErr
+				}
+			} else {
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), params.TenantID, st.resType, st.resID); dErr != nil {
+					return expunged, dErr
+				}
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), params.TenantID, st.resType, st.resID); dErr != nil {
+				return expunged, dErr
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl), params.TenantID, st.resType, st.resID); dErr != nil {
+				return expunged, dErr
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl), params.TenantID, st.resType, st.resID); dErr != nil {
+				return expunged, dErr
+			}
 			if strings.EqualFold(st.resType, "Patient") {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, patIDTbl), params.TenantID, st.resID)
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, patIDTbl), params.TenantID, st.resID); dErr != nil {
+					return expunged, dErr
+				}
 			} else if strings.EqualFold(st.resType, "Observation") {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, obsCompTbl), params.TenantID, st.resID)
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, obsCompTbl), params.TenantID, st.resID); dErr != nil {
+					return expunged, dErr
+				}
 			}
 			continue
 		}
 		if params.ExpungePreviousVersions && hCount > 1 {
 			expunged += hCount - 1
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, histTbl), params.TenantID, st.resType, st.resID, maxVer)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, extTbl), params.TenantID, st.resType, st.resID, maxVer)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, elemTbl), params.TenantID, st.resType, st.resID, maxVer)
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, histTbl), params.TenantID, st.resType, st.resID, maxVer); dErr != nil {
+				return expunged, dErr
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, extTbl), params.TenantID, st.resType, st.resID, maxVer); dErr != nil {
+				return expunged, dErr
+			}
+			if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version < ?`, elemTbl), params.TenantID, st.resType, st.resID, maxVer); dErr != nil {
+				return expunged, dErr
+			}
+			if strings.EqualFold(st.resType, "Patient") {
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ? AND res_version < ?`, patIDTbl), params.TenantID, st.resID, maxVer); dErr != nil {
+					return expunged, dErr
+				}
+			} else if strings.EqualFold(st.resType, "Observation") {
+				if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ? AND res_version < ?`, obsCompTbl), params.TenantID, st.resID, maxVer); dErr != nil {
+					return expunged, dErr
+				}
+			}
 		}
 	}
 	return expunged, nil
@@ -597,7 +690,10 @@ func (s *Store) reindexSQL(ctx context.Context, params store.ReindexParams) (*st
 			return nil, err
 		}
 		newPubGen := ComputePublicationGeneration(0, entry.stub.publicationGeneration, now)
-		canonicalAPID, _ := s.resolveCanonicalPatientIDForInputSQL(ctx, params.TenantID, entry.stub.resType, entry.stub.resID, entry.rawProto, idx)
+		canonicalAPID, _, apidErr := s.resolveCanonicalPatientIDForInputSQL(ctx, params.TenantID, entry.stub.resType, entry.stub.resID, entry.rawProto, idx)
+		if apidErr != nil {
+			return nil, apidErr
+		}
 		enc, err := EncodeResourceToDoris(store.ResourceInput{
 			TenantID:             params.TenantID,
 			ResType:              entry.stub.resType,

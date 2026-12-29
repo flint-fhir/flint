@@ -28,6 +28,10 @@ type SecurityPolicy struct {
 	// and SMART Health Cards issuance endpoints when no Authorization header is provided.
 	DisableUnauthenticatedEndpoints bool
 
+	// EnableBuiltInOAuthServer keeps built-in /oauth2/{register,udap-trust-anchor,revoke,introspect}
+	// endpoints enabled even when an external TokenValidator is configured. Default false (fail closed).
+	EnableBuiltInOAuthServer bool
+
 	// AllowedOrigins restricts CORS Access-Control-Allow-Origin when non-empty.
 	// When empty, Flint keeps wildcard "*" CORS behavior for SMART App Launch compatibility.
 	AllowedOrigins []string

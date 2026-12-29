@@ -43,14 +43,23 @@ func denormalizeMessageMapWithOpts(md protoreflect.MessageDescriptor, m map[stri
 				for subKey, subVal := range choiceMap {
 					subFD := findFieldDescriptor(msgDesc.Fields(), subKey)
 					if subFD != nil && subFD.Kind() == protoreflect.MessageKind && subFD.ContainingOneof() != nil && subFD.ContainingOneof().Name() == "choice" {
-						denormSub := denormalizeSingleValueWithOpts(subFD.Message(), subVal, preserveDecimals)
 						suffixName := subFD.JSONName()
 						if suffixName == "stringValue" {
 							suffixName = "string"
 						}
 						flatKey := fd.JSONName() + strings.ToUpper(suffixName[:1]) + suffixName[1:]
 						delete(m, key)
-						m[flatKey] = denormSub
+						if isPrimitiveWrapperDescriptor(subFD.Message()) {
+							primVal, extOut, hasPrim := denormalizePrimitiveWrapperWithOpts(subFD.Message(), subVal, preserveDecimals)
+							if hasPrim {
+								m[flatKey] = primVal
+							}
+							if len(extOut) > 0 {
+								m["_"+flatKey] = extOut
+							}
+						} else {
+							m[flatKey] = denormalizeSingleValueWithOpts(subFD.Message(), subVal, preserveDecimals)
+						}
 						break
 					}
 				}
@@ -301,8 +310,14 @@ func denormalizeSingleValueWithOpts(msgDesc protoreflect.MessageDescriptor, val 
 			}
 			return rawVal
 		}
-		if len(vMap) == 0 && valFD.Kind() == protoreflect.BoolKind {
-			return false
+		if len(vMap) == 0 {
+			switch valFD.Kind() {
+			case protoreflect.BoolKind:
+				return false
+			case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind,
+				protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+				return float64(0)
+			}
 		}
 	}
 

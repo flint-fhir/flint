@@ -206,6 +206,7 @@ func (s *Server) handleMeasureCollectData(w http.ResponseWriter, r *http.Request
 			}
 			continue
 		}
+		secCtxCol, hasSecCtxCol := auth.FromContext(r.Context())
 		for _, rm := range s.decodeCompartmentMaps(pe) {
 			rt, _ := rm["resourceType"].(string)
 			rid, _ := rm["id"].(string)
@@ -216,6 +217,11 @@ func (s *Server) handleMeasureCollectData(w http.ResponseWriter, r *http.Request
 			case "Patient", "Condition", "Observation", "MedicationRequest", "Encounter", "Procedure":
 			default:
 				continue
+			}
+			if hasSecCtxCol && secCtxCol != nil {
+				if s.isResourceTypeDenied(rt) || (!auth.Allows(secCtxCol, rt, auth.ActionRead) && !auth.Allows(secCtxCol, rt, auth.ActionSearch)) {
+					continue
+				}
 			}
 			refKey := rt + "/" + rid
 			if seenRes[refKey] {
@@ -371,6 +377,13 @@ func (s *Server) handleMeasureSubmitData(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// upsertInternalResourceMap persists a server-generated static artifact without
+// applying the caller's SMART write scopes or patient compartment checks.
+// Only call this for trusted, server-authored resources — never caller payloads.
+func (s *Server) upsertInternalResourceMap(ctx context.Context, tenant string, rm map[string]any) (string, string, int, map[string]any, error) {
+	return s.upsertResourceMap(auth.WithSecurityContext(ctx, nil), tenant, rm)
+}
+
 func (s *Server) upsertResourceMap(ctx context.Context, tenant string, rm map[string]any) (string, string, int, map[string]any, error) {
 	rt, _ := rm["resourceType"].(string)
 	rt = strings.TrimSpace(rt)
@@ -408,6 +421,27 @@ func (s *Server) upsertResourceMap(ctx context.Context, tenant string, rm map[st
 	var idx *store.SearchIndexes
 	if extractor, hasExt := s.extractors[rt]; hasExt {
 		idx, _ = extractor(tenant, rid, protoBytes)
+	}
+	if secCtx, hasSecCtx := auth.FromContext(ctx); hasSecCtx && secCtx != nil {
+		if s.isResourceTypeDenied(rt) {
+			return "", "", 0, nil, fmt.Errorf("%w: resource type %s is disabled by server security policy", errForbiddenCompartment, rt)
+		}
+		if !auth.Allows(secCtx, rt, auth.ActionCreate) && !auth.Allows(secCtx, rt, auth.ActionUpdate) {
+			return "", "", 0, nil, fmt.Errorf("%w: insufficient scope to write %s", errForbiddenCompartment, rt)
+		}
+		if err := s.enforceWriteBoundary(ctx, secCtx, tenant, rt, msg, protoBytes, nil, nil); err != nil {
+			return "", "", 0, nil, err
+		}
+		if auth.IsPatientRestricted(secCtx) {
+			allowedPat := cleanID(secCtx.GetPatientId())
+			if strings.EqualFold(rt, "Patient") || store.IsPatientCompartmentResourceType(rt) {
+				if !store.IndexesBelongToPatientCompartment(rt, rid, idx, allowedPat) {
+					return "", "", 0, nil, fmt.Errorf("%w: %s/%s outside patient compartment %s", errForbiddenCompartment, rt, rid, allowedPat)
+				}
+			} else {
+				return "", "", 0, nil, fmt.Errorf("%w: patient-scoped token cannot write non-compartment resource %s", errForbiddenCompartment, rt)
+			}
+		}
 	}
 	if s.store == nil {
 		return rt, rid, 1, rm, nil

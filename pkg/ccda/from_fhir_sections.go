@@ -53,6 +53,25 @@ func writeProblemsSection(buf *bytes.Buffer, conditions []*map[string]any) {
 		buf.WriteString(`                <statusCode code="completed"/>` + "\n")
 		writeIntervalEffectiveTime(buf, "                ", strVal(c["onsetDateTime"]), strVal(c["abatementDateTime"]))
 		writeCDACodedValue(buf, "                ", c["code"], "2.16.840.1.113883.6.96")
+		var psCode, psDisp string
+		switch st {
+		case "active", "recurrence", "relapse":
+			psCode, psDisp = "55561003", "Active"
+		case "inactive", "remission":
+			psCode, psDisp = "73425007", "Inactive"
+		case "resolved":
+			psCode, psDisp = "413322009", "Resolved"
+		}
+		if psCode != "" {
+			buf.WriteString("                <entryRelationship typeCode=\"REFR\">\n")
+			buf.WriteString("                  <observation classCode=\"OBS\" moodCode=\"EVN\">\n")
+			buf.WriteString(`                    <templateId root="2.16.840.1.113883.10.20.22.4.6"/>` + "\n")
+			buf.WriteString(`                    <code code="33999-4" codeSystem="2.16.840.1.113883.6.1" codeSystemName="LOINC" displayName="Status"/>` + "\n")
+			buf.WriteString(`                    <statusCode code="completed"/>` + "\n")
+			fmt.Fprintf(buf, `                    <value xsi:type="CD" code="%s" codeSystem="2.16.840.1.113883.6.96" codeSystemName="SNOMED CT" displayName="%s"/>`+"\n", psCode, psDisp)
+			buf.WriteString("                  </observation>\n")
+			buf.WriteString("                </entryRelationship>\n")
+		}
 		buf.WriteString("              </observation>\n            </entryRelationship>\n          </act>\n        </entry>\n")
 	}
 	buf.WriteString("      </section>\n    </component>\n")
@@ -79,13 +98,18 @@ func writeAllergiesSection(buf *bytes.Buffer, allergies []*map[string]any) {
 		if idStr == "" {
 			idStr = fmt.Sprintf("allergy-%d", idx+1)
 		}
+		st := firstCodingCode(a["clinicalStatus"])
+		actStatus := "active"
+		if st == "inactive" || st == "resolved" {
+			actStatus = "completed"
+		}
 		buf.WriteString("        <entry typeCode=\"DRIV\">\n")
 		buf.WriteString("          <act classCode=\"ACT\" moodCode=\"EVN\">\n")
 		buf.WriteString(`            <templateId root="2.16.840.1.113883.10.20.22.4.30"/>` + "\n")
 		buf.WriteString(`            <templateId root="2.16.840.1.113883.10.20.22.4.30" extension="2015-08-01"/>` + "\n")
 		fmt.Fprintf(buf, `            <id root="2.16.840.1.113883.19.5" extension="%s-concern"/>`+"\n", escAttr(idStr))
 		buf.WriteString(`            <code code="CONC" codeSystem="2.16.840.1.113883.5.6"/>` + "\n")
-		buf.WriteString(`            <statusCode code="active"/>` + "\n")
+		fmt.Fprintf(buf, `            <statusCode code="%s"/>`+"\n", escAttr(actStatus))
 		writeIntervalEffectiveTime(buf, "            ", strVal(a["onsetDateTime"]), "")
 		buf.WriteString("            <entryRelationship typeCode=\"SUBJ\">\n")
 		buf.WriteString("              <observation classCode=\"OBS\" moodCode=\"EVN\">\n")
@@ -151,6 +175,23 @@ func writeAllergiesSection(buf *bytes.Buffer, allergies []*map[string]any) {
 					buf.WriteString("                  </observation>\n                </entryRelationship>\n")
 				}
 			}
+		}
+		var asCode, asDisp string
+		switch st {
+		case "active":
+			asCode, asDisp = "55561003", "Active"
+		case "inactive":
+			asCode, asDisp = "73425007", "Inactive"
+		case "resolved":
+			asCode, asDisp = "413322009", "Resolved"
+		}
+		if asCode != "" {
+			buf.WriteString("                <entryRelationship typeCode=\"REFR\">\n                  <observation classCode=\"OBS\" moodCode=\"EVN\">\n")
+			buf.WriteString(`                    <templateId root="2.16.840.1.113883.10.20.22.4.28"/>` + "\n")
+			buf.WriteString(`                    <code code="33999-4" codeSystem="2.16.840.1.113883.6.1" codeSystemName="LOINC" displayName="Status"/>` + "\n")
+			buf.WriteString(`                    <statusCode code="completed"/>` + "\n")
+			fmt.Fprintf(buf, `                    <value xsi:type="CD" code="%s" codeSystem="2.16.840.1.113883.6.96" codeSystemName="SNOMED CT" displayName="%s"/>`+"\n", asCode, asDisp)
+			buf.WriteString("                  </observation>\n                </entryRelationship>\n")
 		}
 		buf.WriteString("              </observation>\n            </entryRelationship>\n          </act>\n        </entry>\n")
 	}
@@ -510,13 +551,26 @@ func writeProceduresSection(buf *bytes.Buffer, procs []*map[string]any) {
 	for idx, pPtr := range procs {
 		p := *pPtr
 		idStr := firstStr(strVal(p["id"]), fmt.Sprintf("proc-%d", idx+1))
+		cdaStatus := "completed"
+		negAttr := ""
+		switch strVal(p["status"]) {
+		case "in-progress":
+			cdaStatus = "active"
+		case "stopped":
+			cdaStatus = "aborted"
+		case "not-done":
+			cdaStatus = "cancelled"
+			negAttr = ` negationInd="true"`
+		case "entered-in-error":
+			cdaStatus = "nullified"
+		}
 		buf.WriteString("        <entry typeCode=\"DRIV\">\n")
-		buf.WriteString("          <procedure classCode=\"PROC\" moodCode=\"EVN\">\n")
+		fmt.Fprintf(buf, "          <procedure classCode=\"PROC\" moodCode=\"EVN\"%s>\n", negAttr)
 		buf.WriteString(`            <templateId root="2.16.840.1.113883.10.20.22.4.14"/>` + "\n")
 		buf.WriteString(`            <templateId root="2.16.840.1.113883.10.20.22.4.14" extension="2014-06-09"/>` + "\n")
 		fmt.Fprintf(buf, `            <id root="2.16.840.1.113883.19.5" extension="%s"/>`+"\n", escAttr(idStr))
 		writeCDACodedElement(buf, "            ", "code", p["code"], "2.16.840.1.113883.6.96")
-		buf.WriteString(`            <statusCode code="completed"/>` + "\n")
+		fmt.Fprintf(buf, `            <statusCode code="%s"/>`+"\n", escAttr(cdaStatus))
 		if ts := FormatFHIRToCDATimestamp(firstStr(strVal(p["performedDateTime"]), periodStart(p["performedPeriod"]))); ts != "" {
 			fmt.Fprintf(buf, `            <effectiveTime value="%s"/>`+"\n", escAttr(ts))
 		}

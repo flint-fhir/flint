@@ -94,7 +94,7 @@ var (
 		"enterer": true, "facility": true, "claim": true, "request": true, "requestor": true,
 	})
 	knownDateSearchParams = newAtomicParamSet(map[string]bool{
-		"birthdate": true, "date": true, "onset-date": true,
+		"birthdate": true, "death-date": true, "date": true, "onset-date": true, "abatement-date": true,
 		"authoredon": true, "authored": true, "issued": true, "last-date": true,
 		"collected": true, "period": true, "recorded": true, "created": true,
 		"indexed": true, "target-date": true, "start-date": true,

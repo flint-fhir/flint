@@ -283,6 +283,11 @@ func (s *Server) handleReassignPatientRecordsConnect(w http.ResponseWriter, r *h
 		return
 	}
 
+	if res.MovedRows > 0 {
+		// Best-effort refresh so Doris MTMVs reflect the reassigned patient compartment.
+		_, _, _, _ = s.refreshAnalyticsViews(r.Context(), tenantID, nil, false)
+	}
+
 	s.recordPatientReassignAudit(
 		r.Context(),
 		r,

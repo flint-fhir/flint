@@ -88,8 +88,8 @@ func (s *Store) ReassignPatientRecords(ctx context.Context, params store.Patient
 	}
 
 	txMu := s.tenantTxMu(tenantID)
-	txMu.RLock()
-	defer txMu.RUnlock()
+	txMu.Lock()
+	defer txMu.Unlock()
 
 	unlockPair := s.lockTenantPatientPair(tenantID, fromPatientID, toPatientID)
 	defer unlockPair()
@@ -306,6 +306,40 @@ func (s *Store) reassignPatientRecordsSQL(
 	}
 
 	if len(movedResSet) == 0 {
+		// Retry-idempotency: if a previous attempt tombstoned primaries (Stage 4a) and failed
+		// before Stage 4b, clean up any lingering active sidecars under fromPatientID.
+		for _, tblName := range sidecarTables {
+			sample, ok := newPatientGroupRow(tblName)
+			if !ok {
+				continue
+			}
+			tblRef, err := s.tenantTableRef(ctx, tenantID, tblName)
+			if err != nil {
+				return store.PatientReassignResult{}, err
+			}
+			cols := sample.Columns()
+			selectCols := formatDorisSelectList(cols, sample.Values())
+			patIdx, genIdx, delIdx, statusIdx := findReassignColIndices(cols)
+			staleRows, err := s.queryPatientGroupRowsSQL(ctx, tblName, tblRef, selectCols, tenantID, fromPatientID, origins, false, nil)
+			if err != nil {
+				return store.PatientReassignResult{}, err
+			}
+			if len(staleRows) == 0 {
+				continue
+			}
+			now := time.Now().UTC()
+			var tombRows [][]any
+			for _, r := range staleRows {
+				curGen := extractRowPubGen(r)
+				rowPubGen := ComputePublicationGeneration(effectivePubGen, curGen, now)
+				tb := append([]any(nil), r.Values()...)
+				applyTombstoneValues(tb, fromPatientID, rowPubGen, patIdx, genIdx, delIdx, statusIdx)
+				tombRows = append(tombRows, tb)
+			}
+			if err := s.execChunkedInsertsSQL(ctx, tblRef, cols, tombRows); err != nil {
+				return store.PatientReassignResult{}, fmt.Errorf("doris reassign cleanup sidecar %s: %w", tblName, err)
+			}
+		}
 		return store.PatientReassignResult{}, nil
 	}
 
@@ -480,6 +514,64 @@ func (s *Store) reassignPatientRecordsSQL(
 	}
 	if err := runFlushTasks(ctx, tombSidecarTasks); err != nil {
 		return store.PatientReassignResult{}, err
+	}
+
+	// Preserve merge survivor golden election: if toPatientID already had an active fhir_patient
+	// row before the move, bump its publication_generation strictly above maxMovedPubGen so
+	// mv_fhir_patient_clinical_summary and resolvePatientCompartmentBucketSQL never elect the loser.
+	if len(origins) == 0 {
+		var maxMovedPubGen int64
+		for _, pw := range primaryWrites {
+			if pw.tableName == "fhir_patient" {
+				_, genIdx, _, _ := findReassignColIndices(pw.cols)
+				if genIdx >= 0 {
+					for _, mv := range pw.movedRows {
+						if pg, ok := mv[genIdx].(int64); ok && pg > maxMovedPubGen {
+							maxMovedPubGen = pg
+						}
+					}
+				}
+			}
+		}
+		if maxMovedPubGen > 0 {
+			patTbl, pErr := s.tenantTableRef(ctx, tenantID, "fhir_patient")
+			if pErr != nil {
+				return store.PatientReassignResult{}, pErr
+			}
+			survSample, _ := newPatientGroupRow("fhir_patient")
+			survCols := survSample.Columns()
+			survSel := formatDorisSelectList(survCols, survSample.Values())
+			_, genIdx, _, _ := findReassignColIndices(survCols)
+			movedPatIDs := make(map[string]bool)
+			for k := range movedResSet {
+				if strings.HasPrefix(k, "Patient|") {
+					movedPatIDs[strings.TrimPrefix(k, "Patient|")] = true
+				}
+			}
+			survRows, sErr := s.queryPatientGroupRowsSQL(ctx, "fhir_patient", patTbl, survSel, tenantID, toPatientID, nil, false, nil)
+			if sErr == nil && genIdx >= 0 {
+				var bumpRows [][]any
+				now := time.Now().UTC()
+				for _, sr := range survRows {
+					_, rid := extractRowTypeAndID("fhir_patient", sr)
+					if movedPatIDs[rid] {
+						continue
+					}
+					curGen := extractRowPubGen(sr)
+					if curGen <= maxMovedPubGen {
+						bumped := ComputePublicationGeneration(0, maxMovedPubGen, now)
+						vals := append([]any(nil), sr.Values()...)
+						vals[genIdx] = bumped
+						bumpRows = append(bumpRows, vals)
+					}
+				}
+				if len(bumpRows) > 0 {
+					if bErr := s.execChunkedInsertsSQL(ctx, patTbl, survCols, bumpRows); bErr != nil {
+						return store.PatientReassignResult{}, fmt.Errorf("doris reassign bump survivor fhir_patient: %w", bErr)
+					}
+				}
+			}
+		}
 	}
 
 	return store.PatientReassignResult{

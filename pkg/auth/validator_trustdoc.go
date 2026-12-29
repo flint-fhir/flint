@@ -224,7 +224,8 @@ func NewTrustDocValidator(cfg TrustDocConfig) (*TrustDocValidator, error) {
 		if iss.RoleToScopes != nil {
 			issuerRoleToScopes = mergeStringMaps(iss.RoleToScopes)
 		} else {
-			issuerRoleToScopes = mergeStringMaps(cfg.RoleToScopes, cfg.Document.RoleToScopes)
+			// Runtime RoleToScopes overrides static document defaults (matching Principals precedence).
+			issuerRoleToScopes = mergeStringMaps(cfg.Document.RoleToScopes, cfg.RoleToScopes)
 		}
 
 		rt := &trustIssuerRuntime{
