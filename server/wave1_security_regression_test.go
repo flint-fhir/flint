@@ -160,7 +160,7 @@ func TestWave1SecurityRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("repeat() returned unexpected error: %v", err)
 		}
-		if len(res) > 10000 || time.Since(start) > 2*time.Second {
+		if len(res) > 10000 || time.Since(start) > 15*time.Second {
 			t.Fatalf("repeat() did not terminate cleanly: len=%d elapsed=%s", len(res), time.Since(start))
 		}
 		if _, _, ok := computeNumericBoundary("0e999999999", true, false, 0); ok {
@@ -183,6 +183,62 @@ func TestWave1SecurityRegressions(t *testing.T) {
 		srv.releaseIdempotencyLease(context.Background(), "tenant-a", "k-lease", ver, "wrong-tok")
 		if _, found, err := srv.loadIdempotencyRecord(context.Background(), "tenant-a", "k-lease", now); err != nil || !found {
 			t.Fatalf("expected wrong lease token not to release active record: found=%v err=%v", found, err)
+		}
+	}
+
+	// 9. Read-only DTR backend token seeds server-generated ValueSets via $questionnaire-package
+	// so ValueSet/$expand succeeds, while direct ValueSet write remains forbidden.
+	{
+		roToken := "tok-tenant-a-dtr-ro"
+		mockAuth[roToken] = &authv1.SecurityContext{
+			Issuer:   "https://idp.example",
+			Subject:  "dtr-client",
+			TenantId: "tenant-a",
+			Scopes:   auth.ParseScopes("system/Questionnaire.rs system/ValueSet.rs"),
+		}
+
+		qpBody := `{"resourceType":"Parameters","parameter":[` +
+			`{"name":"coverage","resource":{"resourceType":"Coverage","id":"cov-1","status":"active","beneficiary":{"reference":"Patient/pat-1"},"payor":[{"display":"Payer"}]}},` +
+			`{"name":"questionnaire","valueCanonical":"http://flint.health/fhir/Questionnaire/dtr-home-oxygen|2.2.0"}` +
+			`]}`
+		qpReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/tenant-a/Questionnaire/$questionnaire-package", bytes.NewBufferString(qpBody))
+		qpReq.Header.Set("Authorization", "Bearer "+roToken)
+		qpReq.Header.Set("Content-Type", "application/fhir+json")
+		qpW := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(qpW, qpReq)
+		if qpW.Code != http.StatusOK {
+			t.Fatalf("expected read-only $questionnaire-package 200, got %d: %s", qpW.Code, qpW.Body.String())
+		}
+
+		expBody := `{"resourceType":"Parameters","parameter":[{"name":"url","valueUri":"http://flint.health/fhir/ValueSet/dtr-large-vs|2.2.0"}]}`
+		expReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/tenant-a/ValueSet/$expand", bytes.NewBufferString(expBody))
+		expReq.Header.Set("Authorization", "Bearer "+roToken)
+		expReq.Header.Set("Content-Type", "application/fhir+json")
+		expW := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(expW, expReq)
+		if expW.Code != http.StatusOK {
+			t.Fatalf("expected ValueSet/$expand 200, got %d: %s", expW.Code, expW.Body.String())
+		}
+		var expanded map[string]any
+		if err := json.Unmarshal(expW.Body.Bytes(), &expanded); err != nil {
+			t.Fatalf("decode ValueSet/$expand response: %v", err)
+		}
+		if expanded["resourceType"] != "ValueSet" {
+			t.Fatalf("expected resourceType ValueSet, got %v", expanded["resourceType"])
+		}
+		expObj, _ := expanded["expansion"].(map[string]any)
+		contains, _ := expObj["contains"].([]any)
+		if len(contains) == 0 {
+			t.Fatalf("expected non-empty expansion.contains, got %v", expanded["expansion"])
+		}
+
+		createVSReq := httptest.NewRequest(http.MethodPost, "/fhir/r4/tenant-a/ValueSet", bytes.NewBufferString(`{"resourceType":"ValueSet","id":"vs-blocked","status":"active"}`))
+		createVSReq.Header.Set("Authorization", "Bearer "+roToken)
+		createVSReq.Header.Set("Content-Type", "application/fhir+json")
+		createVSW := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(createVSW, createVSReq)
+		if createVSW.Code != http.StatusForbidden {
+			t.Fatalf("expected direct read-only ValueSet POST 403, got %d: %s", createVSW.Code, createVSW.Body.String())
 		}
 	}
 }

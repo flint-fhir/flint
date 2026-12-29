@@ -377,6 +377,13 @@ func (s *Server) handleMeasureSubmitData(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// upsertInternalResourceMap persists a server-generated static artifact without
+// applying the caller's SMART write scopes or patient compartment checks.
+// Only call this for trusted, server-authored resources — never caller payloads.
+func (s *Server) upsertInternalResourceMap(ctx context.Context, tenant string, rm map[string]any) (string, string, int, map[string]any, error) {
+	return s.upsertResourceMap(auth.WithSecurityContext(ctx, nil), tenant, rm)
+}
+
 func (s *Server) upsertResourceMap(ctx context.Context, tenant string, rm map[string]any) (string, string, int, map[string]any, error) {
 	rt, _ := rm["resourceType"].(string)
 	rt = strings.TrimSpace(rt)
