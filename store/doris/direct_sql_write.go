@@ -62,7 +62,10 @@ func (s *Store) writeUnlockedSQL(ctx context.Context, input store.ResourceInput,
 	newVersion := curVersion + 1
 	now := time.Now().UTC()
 	newPubGen := ComputePublicationGeneration(input.PublicationGeneration, prevPubGen, now)
-	canonicalAPID, _ := s.resolveCanonicalPatientIDForInputSQL(ctx, input.TenantID, input.ResType, input.ResID, input.ResourceProto, input.SearchIndexes)
+	canonicalAPID, _, err := s.resolveCanonicalPatientIDForInputSQL(ctx, input.TenantID, input.ResType, input.ResID, input.ResourceProto, input.SearchIndexes)
+	if err != nil {
+		return nil, fmt.Errorf("doris resolve canonical patient id: %w", err)
+	}
 
 	enc, err := EncodeResourceToDoris(input, int(newVersion), now, false, "ACTIVE", canonicalAPID, prevOrigin, newPubGen)
 	if err != nil {
@@ -74,13 +77,14 @@ func (s *Store) writeUnlockedSQL(ctx context.Context, input store.ResourceInput,
 			return nil, fmt.Errorf("doris archive history elements: %w", err)
 		}
 	}
-	if exists && prevPatID != "" && prevPatID != enc.PatientID && strings.EqualFold(input.ResType, "Patient") {
-		if err := s.persistPatientAPIDTombstoneSQL(ctx, input.TenantID, prevPatID, input.ResID, prevOrigin, newVersion, now, newPubGen); err != nil {
-			return nil, fmt.Errorf("doris patient apid tombstone: %w", err)
-		}
-	}
 	if err := s.flushEncodedBatchSQL(ctx, input.TenantID, []*EncodedResource{enc}); err != nil {
 		return nil, err
+	}
+	// Tombstone old patient_id bucket AFTER flush succeeds (prevents vanishing on flush error).
+	if exists && curStub != nil && prevPatID != "" && prevPatID != enc.PatientID {
+		if err := s.persistAPIDChangeTombstoneSQL(ctx, input.TenantID, *curStub, newVersion, now, newPubGen); err != nil {
+			return nil, fmt.Errorf("doris apid change tombstone: %w", err)
+		}
 	}
 
 	return &store.ResourceRecord{
@@ -183,6 +187,7 @@ func (s *Store) writeBatchSQL(ctx context.Context, inputs []store.ResourceInput)
 
 	now := time.Now().UTC()
 	encoded := make([]*EncodedResource, 0, len(inputs))
+	changedPrev := make(map[string]rowStub)
 	for _, in := range inputs {
 		key := resKey(in.TenantID, in.ResType, in.ResID)
 		prevStub, exists := existingStubs[key]
@@ -206,7 +211,11 @@ func (s *Store) writeBatchSQL(ctx context.Context, inputs []store.ResourceInput)
 			if apid, ok := pendingAPID[patRefID]; ok {
 				canonicalAPID = apid
 			} else {
-				canonicalAPID, _ = s.resolveCanonicalPatientIDForInputSQL(ctx, in.TenantID, in.ResType, in.ResID, in.ResourceProto, in.SearchIndexes)
+				var apidErr error
+				canonicalAPID, _, apidErr = s.resolveCanonicalPatientIDForInputSQL(ctx, in.TenantID, in.ResType, in.ResID, in.ResourceProto, in.SearchIndexes)
+				if apidErr != nil {
+					return apidErr
+				}
 			}
 		}
 		enc, err := EncodeResourceToDoris(in, int(newVer), now, false, "ACTIVE", canonicalAPID, prevOrigin, newPubGen)
@@ -218,15 +227,26 @@ func (s *Store) writeBatchSQL(ctx context.Context, inputs []store.ResourceInput)
 				return err
 			}
 		}
-		if exists && prevPatID != "" && prevPatID != enc.PatientID && strings.EqualFold(in.ResType, "Patient") {
-			if err := s.persistPatientAPIDTombstoneSQL(ctx, tenantID, prevPatID, in.ResID, prevOrigin, newVer, now, newPubGen); err != nil {
-				return err
+		if exists && prevPatID != "" && prevPatID != enc.PatientID {
+			if _, seen := changedPrev[key]; !seen {
+				changedPrev[key] = prevStub
 			}
 		}
 		existingStubs[key] = stubFromEncodedResource(enc)
 		encoded = append(encoded, enc)
 	}
-	return s.flushEncodedBatchSQL(ctx, tenantID, encoded)
+	if err := s.flushEncodedBatchSQL(ctx, tenantID, encoded); err != nil {
+		return err
+	}
+	for key, prevStub := range changedPrev {
+		cur := existingStubs[key]
+		if cur.patientID != "" && cur.patientID != prevStub.patientID {
+			if err := s.persistAPIDChangeTombstoneSQL(ctx, tenantID, prevStub, cur.resVersion, now, cur.publicationGeneration); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) deleteUnlockedSQL(ctx context.Context, tenantID, resType, resID string, expectedVersion int, beforeMutate func(tenantID, resType, resID string) error) (*store.ResourceRecord, error) {

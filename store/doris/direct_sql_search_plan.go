@@ -110,10 +110,13 @@ func buildDirectSearchWhereSQL(isCore bool, resTypes []string, params store.Sear
 				ids = append(ids, cleaned)
 			}
 		}
-		if len(ids) == 1 {
+		if len(ids) == 0 {
+			// Empty/whitespace CSV like _id="," must match zero rows, never all rows.
+			conds = append(conds, "1 = 0")
+		} else if len(ids) == 1 {
 			conds = append(conds, "res_id = ?")
 			args = append(args, ids[0])
-		} else if len(ids) > 1 {
+		} else {
 			ph := make([]string, len(ids))
 			for i, id := range ids {
 				ph[i] = "?"
@@ -385,26 +388,10 @@ func canPushFullSearchAndPaginationSQL(targets []searchTableTarget, params store
 	}
 
 	strMerged := mergeSearchFilterValues(params.StringFilters, params.Strings)
-	for spKey, vals := range strMerged {
-		if !strings.HasSuffix(spKey, ":exact") {
-			return "", false
-		}
-		baseName := strings.TrimSuffix(spKey, ":exact")
-		if strings.Contains(baseName, ":") {
-			return "", false
-		}
-		for _, rawStr := range vals {
-			hasItem := false
-			for _, item := range store.SplitSearchORValues(rawStr) {
-				if strings.ToLower(strings.TrimSpace(store.UnescapeFHIRSearchString(item))) != "" {
-					hasItem = true
-					break
-				}
-			}
-			if !hasItem {
-				return "", false
-			}
-		}
+	if len(strMerged) > 0 {
+		// string_tokens stores lowercased values, so :exact (case-sensitive) and partial
+		// string modifiers must be evaluated in Go over hydrated resources.
+		return "", false
 	}
 
 	tokMerged := mergeSearchFilterValues(params.TokenFilters, params.Tokens)

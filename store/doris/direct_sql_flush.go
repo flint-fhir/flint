@@ -256,35 +256,73 @@ func (s *Store) flushEncodedBatchSQL(ctx context.Context, tenantID string, encod
 	return runFlushTasks(ctx, historyTasks)
 }
 
-// persistPatientAPIDTombstoneSQL tombstones the old (prevPatientID, resID) MoW row
-// when a Patient's canonical urn:azra:apid changes on update, setting record_status='MERGED_OUT'.
-func (s *Store) persistPatientAPIDTombstoneSQL(ctx context.Context, tenantID, prevPatientID, resID, prevOrigin string, newVer int32, now time.Time, pubGen int64) error {
-	if prevPatientID == "" {
+// persistAPIDChangeTombstoneSQL tombstones the old (prevStub.patientID, resID) MoW row
+// across Patient and all patient-scoped clinical tables (plus old sidecars) after a new
+// canonical urn:azra:apid bucket row has been flushed.
+func (s *Store) persistAPIDChangeTombstoneSQL(ctx context.Context, tenantID string, prevStub rowStub, newVer int32, now time.Time, pubGen int64) error {
+	if prevStub.patientID == "" {
 		return nil
 	}
 	tomb, err := EncodeResourceToDoris(
 		store.ResourceInput{
 			TenantID:             tenantID,
-			ResType:              "Patient",
-			ResID:                resID,
-			OriginSourceRecordID: prevOrigin,
+			ResType:              prevStub.resType,
+			ResID:                prevStub.resID,
+			OriginSourceRecordID: prevStub.originSourceRecordID,
 		},
 		int(newVer),
 		now,
 		true,
 		"MERGED_OUT",
-		prevPatientID,
-		prevOrigin,
+		prevStub.patientID,
+		prevStub.originSourceRecordID,
 		pubGen,
 	)
-	if err != nil || tomb.CoreRow == nil {
-		return err
-	}
-	tblRef, err := s.tenantTableRef(ctx, tenantID, "fhir_patient")
 	if err != nil {
 		return err
 	}
-	return s.execChunkedInsertsSQL(ctx, tblRef, tomb.CoreRow.Columns(), [][]any{tomb.CoreRow.Values()})
+	tblName, isCore := ResolveTableForResourceType(prevStub.resType)
+	tblRef, err := s.tenantTableRef(ctx, tenantID, tblName)
+	if err != nil {
+		return err
+	}
+	if isCore && tomb.CoreRow != nil {
+		if err := s.execChunkedInsertsSQL(ctx, tblRef, tomb.CoreRow.Columns(), [][]any{tomb.CoreRow.Values()}); err != nil {
+			return err
+		}
+	} else if !isCore && tomb.IndexRow != nil {
+		if err := s.execChunkedInsertsSQL(ctx, tblRef, tomb.IndexRow.Columns(), [][]any{tomb.IndexRow.Values()}); err != nil {
+			return err
+		}
+	}
+	// Mark previous patient_id sidecars deleted so unscoped historical queries cannot resurrect them.
+	for _, scTblName := range []string{"fhir_extension", "fhir_resource_element"} {
+		scRef, tErr := s.tenantTableRef(ctx, tenantID, scTblName)
+		if tErr != nil {
+			return tErr
+		}
+		if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_type = ? AND res_id = ?`, scRef), tenantID, prevStub.patientID, prevStub.resType, prevStub.resID); dErr != nil {
+			return dErr
+		}
+	}
+	if strings.EqualFold(prevStub.resType, "Patient") {
+		patIDTbl, tErr := s.tenantTableRef(ctx, tenantID, "fhir_patient_identifier")
+		if tErr != nil {
+			return tErr
+		}
+		if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_id = ?`, patIDTbl), tenantID, prevStub.patientID, prevStub.resID); dErr != nil {
+			return dErr
+		}
+	} else if strings.EqualFold(prevStub.resType, "Observation") {
+		obsCompTbl, tErr := s.tenantTableRef(ctx, tenantID, "fhir_observation_component")
+		if tErr != nil {
+			return tErr
+		}
+		if dErr := s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND patient_id = ? AND res_id = ?`, obsCompTbl), tenantID, prevStub.patientID, prevStub.resID); dErr != nil {
+			return dErr
+		}
+	}
+	return nil
 }
 
 // reconstructHistoricalVersionSQL reconstructs a specific historical version from

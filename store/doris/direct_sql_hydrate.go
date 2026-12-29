@@ -26,9 +26,10 @@ func (s *Store) hydrateRowStubsSQL(ctx context.Context, tenantID string, stubs [
 	}
 
 	type verKey struct {
-		resType string
-		resID   string
-		resVer  int32
+		patientID string
+		resType   string
+		resID     string
+		resVer    int32
 	}
 
 	var extIDs, elemIDs, patIDs, obsIDs []string
@@ -70,7 +71,7 @@ func (s *Store) hydrateRowStubsSQL(ctx context.Context, tenantID string, stubs [
 	extsByKey := make(map[verKey][]dorisschema.FhirExtensionRowDoris)
 	if len(extIDs) > 0 {
 		if err := s.fetchExtensionsBatchSQL(ctx, tenantID, extIDs, func(r dorisschema.FhirExtensionRowDoris) {
-			k := verKey{r.ResType, r.ResID, r.ResVersion}
+			k := verKey{r.PatientID, r.ResType, r.ResID, r.ResVersion}
 			extsByKey[k] = append(extsByKey[k], r)
 		}); err != nil {
 			return nil, err
@@ -80,7 +81,7 @@ func (s *Store) hydrateRowStubsSQL(ctx context.Context, tenantID string, stubs [
 	elemsByKey := make(map[verKey][]dorisschema.FhirResourceElementRowDoris)
 	if len(elemIDs) > 0 {
 		if err := s.fetchElementsBatchSQL(ctx, tenantID, elemIDs, func(r dorisschema.FhirResourceElementRowDoris) {
-			k := verKey{r.ResType, r.ResID, r.ResVersion}
+			k := verKey{r.PatientID, r.ResType, r.ResID, r.ResVersion}
 			elemsByKey[k] = append(elemsByKey[k], r)
 		}); err != nil {
 			return nil, err
@@ -90,7 +91,7 @@ func (s *Store) hydrateRowStubsSQL(ctx context.Context, tenantID string, stubs [
 	patIDsByKey := make(map[verKey][]dorisschema.FhirPatientIdentifierRowDoris)
 	if len(patIDs) > 0 {
 		if err := s.fetchPatientIdentifiersBatchSQL(ctx, tenantID, patIDs, func(r dorisschema.FhirPatientIdentifierRowDoris) {
-			k := verKey{"Patient", r.ResID, r.ResVersion}
+			k := verKey{r.PatientID, "Patient", r.ResID, r.ResVersion}
 			patIDsByKey[k] = append(patIDsByKey[k], r)
 		}); err != nil {
 			return nil, err
@@ -100,7 +101,7 @@ func (s *Store) hydrateRowStubsSQL(ctx context.Context, tenantID string, stubs [
 	obsCompsByKey := make(map[verKey][]dorisschema.FhirObservationComponentRowDoris)
 	if len(obsIDs) > 0 {
 		if err := s.fetchObservationComponentsBatchSQL(ctx, tenantID, obsIDs, func(r dorisschema.FhirObservationComponentRowDoris) {
-			k := verKey{"Observation", r.ResID, r.ResVersion}
+			k := verKey{r.PatientID, "Observation", r.ResID, r.ResVersion}
 			obsCompsByKey[k] = append(obsCompsByKey[k], r)
 		}); err != nil {
 			return nil, err
@@ -109,7 +110,7 @@ func (s *Store) hydrateRowStubsSQL(ctx context.Context, tenantID string, stubs [
 
 	entries := make([]storedEntry, 0, len(stubs))
 	for _, st := range stubs {
-		k := verKey{st.resType, st.resID, st.resVersion}
+		k := verKey{st.patientID, st.resType, st.resID, st.resVersion}
 		var protoBytes []byte
 		if !st.isDeleted {
 			var err error
@@ -306,32 +307,32 @@ func (s *Store) resolveCanonicalPatientIDForInputSQL(
 	tenantID, resType, resID string,
 	protoBytes []byte,
 	idx *store.SearchIndexes,
-) (canonicalAPID string, fhirPatRefID string) {
+) (canonicalAPID string, fhirPatRefID string, err error) {
 	if strings.EqualFold(resType, "Patient") {
 		apid := ExtractCanonicalAPID(protoBytes)
 		if apid == "" {
 			apid = resID
 		}
-		return apid, resID
+		return apid, resID, nil
 	}
 
 	var pm protoreflect.Message
 	if len(protoBytes) > 0 {
 		if md := fhirutil.AllR4ResourceDescriptors()[resType]; md != nil {
 			dyn := dynamicpb.NewMessage(md)
-			if err := proto.Unmarshal(protoBytes, dyn); err == nil {
+			if uErr := proto.Unmarshal(protoBytes, dyn); uErr == nil {
 				pm = dyn.ProtoReflect()
 			}
 		}
 	}
 	fhirPatRefID, _ = extractPrimaryRefs(resType, resID, idx, pm)
 	if fhirPatRefID == "" {
-		return "", ""
+		return "", "", nil
 	}
 
 	patTbl, err := s.tenantTableRef(ctx, tenantID, "fhir_patient")
 	if err != nil {
-		return fhirPatRefID, fhirPatRefID
+		return "", "", err
 	}
 	q := fmt.Sprintf(
 		`SELECT patient_id FROM %s WHERE tenant_id = ? AND res_id = ? AND record_status != 'MERGED_OUT' ORDER BY publication_generation DESC, res_version DESC LIMIT 1`,
@@ -339,19 +340,22 @@ func (s *Store) resolveCanonicalPatientIDForInputSQL(
 	)
 	rows, err := s.queryDorisSQL(ctx, q, tenantID, fhirPatRefID)
 	if err != nil {
-		return fhirPatRefID, fhirPatRefID
+		return "", "", err
 	}
 	defer func() { _ = rows.Close() }()
 	var apid string
 	if rows.Next() {
-		if err := rows.Scan(&apid); err != nil {
-			return fhirPatRefID, fhirPatRefID
+		if scanErr := rows.Scan(&apid); scanErr != nil {
+			return "", "", scanErr
 		}
 	}
-	if err := rows.Err(); err == nil && strings.TrimSpace(apid) != "" {
-		return strings.TrimSpace(apid), fhirPatRefID
+	if err := rows.Err(); err != nil {
+		return "", "", err
 	}
-	return fhirPatRefID, fhirPatRefID
+	if strings.TrimSpace(apid) != "" {
+		return strings.TrimSpace(apid), fhirPatRefID, nil
+	}
+	return fhirPatRefID, fhirPatRefID, nil
 }
 
 // resolvePatientCompartmentBucketSQL resolves BOTH the canonical Azra patient_id

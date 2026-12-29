@@ -144,13 +144,13 @@ func (s *Store) writeUnlocked(ctx context.Context, input store.ResourceInput) (*
 		if exists && !curDeleted {
 			_ = s.archiveCoreStubToElementsSQL(ctx, input.TenantID, existing.stub, newPubGen)
 		}
-		if prevPatientID != "" && prevPatientID != enc.PatientID && strings.EqualFold(input.ResType, "Patient") {
-			if err := s.persistPatientAPIDTombstoneSQL(ctx, input.TenantID, prevPatientID, input.ResID, prevOrigin, int32(newVersion), now, newPubGen); err != nil {
-				return nil, err
-			}
-		}
 		if err := s.flushEncodedBatchSQL(ctx, input.TenantID, []*EncodedResource{enc}); err != nil {
 			return nil, err
+		}
+		if prevPatientID != "" && prevPatientID != enc.PatientID {
+			if err := s.persistAPIDChangeTombstoneSQL(ctx, input.TenantID, existing.stub, int32(newVersion), now, newPubGen); err != nil {
+				return nil, err
+			}
 		}
 	}
 

@@ -259,6 +259,8 @@ func appendDorisExactStringConditions(conds []string, args []any, params store.S
 			var orParts []string
 			var orArgs []any
 			for _, item := range store.SplitSearchORValues(rawStr) {
+				// string_tokens is lowercased, so lowercase here as a superset pre-filter;
+				// exact case sensitivity is enforced in Go by store.MatchIndexString.
 				needle := strings.ToLower(strings.TrimSpace(store.UnescapeFHIRSearchString(item)))
 				if needle == "" {
 					continue

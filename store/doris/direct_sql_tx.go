@@ -26,19 +26,25 @@ func isUnconditionalBundleWrite(op store.BundleOperation) bool {
 
 func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.BundleOperation) ([]store.BundleOpResult, error) {
 	type snapTarget struct {
-		tenantID string
-		resType  string
-		resID    string
-		prev     *storedEntry
+		tenantID      string
+		resType       string
+		resID         string
+		prev          *storedEntry
+		writtenPubGen int64
 	}
-	snaps := make(map[string]snapTarget)
+	snaps := make(map[string]*snapTarget)
+	noteWrittenPubGen := func(tenantID, resType, resID string, pubGen int64) {
+		if st, ok := snaps[resKey(tenantID, resType, resID)]; ok && pubGen > st.writtenPubGen {
+			st.writtenPubGen = pubGen
+		}
+	}
 	captureSnapFromStub := func(tenantID, resType, resID string, stub *rowStub) error {
 		k := resKey(tenantID, resType, resID)
 		if _, seen := snaps[k]; seen {
 			return nil
 		}
 		if stub == nil {
-			snaps[k] = snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: nil}
+			snaps[k] = &snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: nil}
 			return nil
 		}
 		hydrated, err := s.hydrateRowStubsSQL(ctx, tenantID, []rowStub{*stub}, store.DefaultIndexExtractors())
@@ -46,11 +52,11 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 			return err
 		}
 		if len(hydrated) == 0 {
-			snaps[k] = snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: nil}
+			snaps[k] = &snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: nil}
 			return nil
 		}
 		cp := hydrated[0]
-		snaps[k] = snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: &cp}
+		snaps[k] = &snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: &cp, writtenPubGen: cp.stub.publicationGeneration}
 		return nil
 	}
 	beforeMutate := func(tenantID, resType, resID string) error {
@@ -60,7 +66,7 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 		}
 		stub, err := s.readCurrentRowStubSQL(ctx, tenantID, resType, resID)
 		if errors.Is(err, store.ErrNotFound) {
-			snaps[k] = snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: nil}
+			snaps[k] = &snapTarget{tenantID: tenantID, resType: resType, resID: resID, prev: nil}
 			return nil
 		}
 		if err != nil {
@@ -70,41 +76,75 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 	}
 
 	rollback := func() {
+		// Use a non-canceled bounded context so caller timeout/cancel never leaves a bundle half-committed.
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
 		for _, snap := range snaps {
 			primTblName, isCore := ResolveTableForResourceType(snap.resType)
-			primTbl, _ := s.tenantTableRef(ctx, snap.tenantID, primTblName)
-			histTbl, _ := s.tenantTableRef(ctx, snap.tenantID, "fhir_resource_history")
-			extTbl, _ := s.tenantTableRef(ctx, snap.tenantID, "fhir_extension")
-			elemTbl, _ := s.tenantTableRef(ctx, snap.tenantID, "fhir_resource_element")
-			patIDTbl, _ := s.tenantTableRef(ctx, snap.tenantID, "fhir_patient_identifier")
-			obsCompTbl, _ := s.tenantTableRef(ctx, snap.tenantID, "fhir_observation_component")
+			primTbl, _ := s.tenantTableRef(rbCtx, snap.tenantID, primTblName)
+			histTbl, _ := s.tenantTableRef(rbCtx, snap.tenantID, "fhir_resource_history")
+			extTbl, _ := s.tenantTableRef(rbCtx, snap.tenantID, "fhir_extension")
+			elemTbl, _ := s.tenantTableRef(rbCtx, snap.tenantID, "fhir_resource_element")
+			patIDTbl, _ := s.tenantTableRef(rbCtx, snap.tenantID, "fhir_patient_identifier")
+			obsCompTbl, _ := s.tenantTableRef(rbCtx, snap.tenantID, "fhir_observation_component")
 
 			if snap.prev == nil {
 				if isCore {
-					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resID)
+					_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resID)
 				} else {
-					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resType, snap.resID)
+					_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resType, snap.resID)
 				}
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), snap.tenantID, snap.resType, snap.resID)
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl), snap.tenantID, snap.resType, snap.resID)
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl), snap.tenantID, snap.resType, snap.resID)
+				_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, histTbl), snap.tenantID, snap.resType, snap.resID)
+				_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, extTbl), snap.tenantID, snap.resType, snap.resID)
+				_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, elemTbl), snap.tenantID, snap.resType, snap.resID)
 				if strings.EqualFold(snap.resType, "Patient") {
-					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, patIDTbl), snap.tenantID, snap.resID)
+					_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, patIDTbl), snap.tenantID, snap.resID)
 				} else if strings.EqualFold(snap.resType, "Observation") {
-					_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, obsCompTbl), snap.tenantID, snap.resID)
+					_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, obsCompTbl), snap.tenantID, snap.resID)
 				}
 				continue
 			}
 			prev := *snap.prev
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, histTbl), snap.tenantID, snap.resType, snap.resID, prev.stub.resVersion)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, extTbl), snap.tenantID, snap.resType, snap.resID, prev.stub.resVersion)
-			_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, elemTbl), snap.tenantID, snap.resType, snap.resID, prev.stub.resVersion)
+			_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, histTbl), snap.tenantID, snap.resType, snap.resID, prev.stub.resVersion)
+			_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, extTbl), snap.tenantID, snap.resType, snap.resID, prev.stub.resVersion)
+			_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ? AND res_version > ?`, elemTbl), snap.tenantID, snap.resType, snap.resID, prev.stub.resVersion)
+			if strings.EqualFold(snap.resType, "Patient") {
+				_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ? AND res_version > ?`, patIDTbl), snap.tenantID, snap.resID, prev.stub.resVersion)
+			} else if strings.EqualFold(snap.resType, "Observation") {
+				_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ? AND res_version > ?`, obsCompTbl), snap.tenantID, snap.resID, prev.stub.resVersion)
+			}
 			if isCore {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resID)
+				_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resID)
 			} else {
-				_ = s.execDorisSQL(ctx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resType, snap.resID)
+				_ = s.execDorisSQL(rbCtx, fmt.Sprintf(`DELETE FROM %s WHERE tenant_id = ? AND res_type = ? AND res_id = ?`, primTbl), snap.tenantID, snap.resType, snap.resID)
 			}
 			if prev.encoded != nil {
+				// Bump publication_generation strictly above the failed write so Doris MoW
+				// sequence_col accepts the restored row instead of suppressing it behind the tombstone.
+				maxGen := prev.stub.publicationGeneration
+				if snap.writtenPubGen > maxGen {
+					maxGen = snap.writtenPubGen
+				}
+				rbPubGen := ComputePublicationGeneration(0, maxGen, time.Now().UTC())
+				prev.encoded.PublicationGeneration = rbPubGen
+				if prev.encoded.CoreRow != nil {
+					setCorePatientIDAndGen(prev.encoded.CoreRow, prev.stub.patientID, rbPubGen)
+				}
+				if prev.encoded.IndexRow != nil {
+					prev.encoded.IndexRow.PublicationGeneration = rbPubGen
+				}
+				for idx := range prev.encoded.Extensions {
+					prev.encoded.Extensions[idx].PublicationGeneration = rbPubGen
+				}
+				for idx := range prev.encoded.Elements {
+					prev.encoded.Elements[idx].PublicationGeneration = rbPubGen
+				}
+				for idx := range prev.encoded.PatientIdentifiers {
+					prev.encoded.PatientIdentifiers[idx].PublicationGeneration = rbPubGen
+				}
+				for idx := range prev.encoded.ObsComponents {
+					prev.encoded.ObsComponents[idx].PublicationGeneration = rbPubGen
+				}
 				prev.encoded.HistoryRow = dorisschema.FhirResourceHistoryRowDoris{
 					PatientID:             prev.stub.patientID,
 					ResID:                 prev.stub.resID,
@@ -116,9 +156,9 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 					RecordStatus:          prev.stub.recordStatus,
 					LastUpdated:           prev.stub.lastUpdated,
 					OriginSourceRecordID:  prev.stub.originSourceRecordID,
-					PublicationGeneration: prev.stub.publicationGeneration,
+					PublicationGeneration: rbPubGen,
 				}
-				_ = s.flushEncodedBatchSQL(ctx, snap.tenantID, []*EncodedResource{prev.encoded})
+				_ = s.flushEncodedBatchSQL(rbCtx, snap.tenantID, []*EncodedResource{prev.encoded})
 			}
 		}
 	}
@@ -172,7 +212,6 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 					curDeleted bool
 					prevOrigin string
 					prevPubGen int64
-					prevPatID  string
 				)
 				if !exists {
 					created = true
@@ -185,7 +224,6 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 					curDeleted = prevStub.isDeleted
 					prevOrigin = prevStub.originSourceRecordID
 					prevPubGen = prevStub.publicationGeneration
-					prevPatID = prevStub.patientID
 					if curDeleted {
 						created = true
 					} else if in.CreateOnly {
@@ -208,7 +246,12 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 					if apid, ok := pendingAPID[patRefID]; ok {
 						canonicalAPID = apid
 					} else {
-						canonicalAPID, _ = s.resolveCanonicalPatientIDForInputSQL(ctx, in.TenantID, in.ResType, in.ResID, in.ResourceProto, in.SearchIndexes)
+						var apidErr error
+						canonicalAPID, _, apidErr = s.resolveCanonicalPatientIDForInputSQL(ctx, in.TenantID, in.ResType, in.ResID, in.ResourceProto, in.SearchIndexes)
+						if apidErr != nil {
+							rollback()
+							return nil, fmt.Errorf("entry[%d] resolve patient %s/%s: %w", idx, in.ResType, in.ResID, apidErr)
+						}
 					}
 				}
 				enc, err := EncodeResourceToDoris(in, int(newVersion), now, false, "ACTIVE", canonicalAPID, prevOrigin, newPubGen)
@@ -216,24 +259,22 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 					rollback()
 					return nil, fmt.Errorf("entry[%d] encode %s/%s: %w", idx, in.ResType, in.ResID, err)
 				}
-				if exists && !curDeleted {
+				if exists {
+					// Always snapshot existing rows (including soft-deleted) so rollback never wipes history.
 					if err := captureSnapFromStub(in.TenantID, in.ResType, in.ResID, &prevStub); err != nil {
 						rollback()
 						return nil, err
 					}
-					if err := s.archiveCoreStubToElementsSQL(ctx, tenantID, prevStub, newPubGen); err != nil {
-						rollback()
-						return nil, err
+					if !curDeleted {
+						if err := s.archiveCoreStubToElementsSQL(ctx, tenantID, prevStub, newPubGen); err != nil {
+							rollback()
+							return nil, err
+						}
 					}
 				} else {
 					_ = captureSnapFromStub(in.TenantID, in.ResType, in.ResID, nil)
 				}
-				if exists && prevPatID != "" && prevPatID != enc.PatientID && strings.EqualFold(in.ResType, "Patient") {
-					if err := s.persistPatientAPIDTombstoneSQL(ctx, tenantID, prevPatID, in.ResID, prevOrigin, newVersion, now, newPubGen); err != nil {
-						rollback()
-						return nil, err
-					}
-				}
+				noteWrittenPubGen(in.TenantID, in.ResType, in.ResID, newPubGen)
 				batchEncoded = append(batchEncoded, enc)
 
 				rec := store.ResourceRecord{
@@ -265,6 +306,16 @@ func (s *Store) executeTransactionBundleSQL(ctx context.Context, ops []store.Bun
 			if err := s.flushEncodedBatchSQL(ctx, tenantID, batchEncoded); err != nil {
 				rollback()
 				return nil, fmt.Errorf("entry[%d] resource %s/%s: %w", i, ops[i].Input.ResType, ops[i].Input.ResID, err)
+			}
+			// Tombstone old patient_id buckets AFTER flush succeeds (covers Patient and all clinical tables).
+			for _, enc := range batchEncoded {
+				k := resKey(enc.TenantID, enc.ResType, enc.ResID)
+				if prevStub, exists := prefetched[k]; exists && prevStub.patientID != "" && prevStub.patientID != enc.PatientID {
+					if err := s.persistAPIDChangeTombstoneSQL(ctx, tenantID, prevStub, enc.ResVersion, now, enc.PublicationGeneration); err != nil {
+						rollback()
+						return nil, fmt.Errorf("entry[%d] apid tombstone %s/%s: %w", i, enc.ResType, enc.ResID, err)
+					}
+				}
 			}
 
 			results = append(results, runResults...)

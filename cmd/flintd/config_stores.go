@@ -171,6 +171,11 @@ func openDorisStore(getenv func(string) string, openDB func(driverName, dsn stri
 
 	dorisDSN := strings.TrimSpace(getenv("FLINT_DORIS_DSN"))
 	if dorisDSN != "" {
+		if dbName == "" {
+			if parsedDB := doris.ExtractDSNDatabase(dorisDSN); parsedDB != "" {
+				dbName = parsedDB
+			}
+		}
 		normalizedDSN, err := doris.NormalizeDSN(dorisDSN, doris.DSNOptions{
 			DefaultDatabase:              dbName,
 			GroupCommit:                  groupCommit,
