@@ -794,6 +794,7 @@ message FhirPractitionerRow {
     unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
+    bucket_tier: "TENANT_SMALL_BUCKETS"
     bloom_filter_columns: ["res_id"]
   };
   DirectoryEnvelope env = 1 [(proto2type.field).column = {inline_nested: true}];
@@ -821,6 +822,7 @@ message FhirOrganizationRow {
     unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
+    bucket_tier: "TENANT_SMALL_BUCKETS"
     bloom_filter_columns: ["res_id"]
   };
   DirectoryEnvelope env = 1 [(proto2type.field).column = {inline_nested: true}];
@@ -846,6 +848,7 @@ message FhirLocationRow {
     unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
+    bucket_tier: "TENANT_SMALL_BUCKETS"
     bloom_filter_columns: ["res_id"]
   };
   DirectoryEnvelope env = 1 [(proto2type.field).column = {inline_nested: true}];
@@ -872,6 +875,7 @@ message FhirMedicationRow {
     unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
+    bucket_tier: "TENANT_SMALL_BUCKETS"
     bloom_filter_columns: ["res_id"]
   };
   DirectoryEnvelope env = 1 [(proto2type.field).column = {inline_nested: true}];
@@ -895,6 +899,7 @@ message FhirPractitionerRoleRow {
     unique_key_columns: ["res_id", "tenant_id"]
     sequence_col: "publication_generation"
     distributed_by_column: "res_id"
+    bucket_tier: "TENANT_SMALL_BUCKETS"
     bloom_filter_columns: ["res_id"]
   };
   DirectoryEnvelope env = 1 [(proto2type.field).column = {inline_nested: true}];

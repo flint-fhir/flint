@@ -61,6 +61,58 @@ message TableOptions {
   optional string singleton_check_name = 24;
   // Optional override for the singleton table CHECK constraint expression (default: (singleton = true)).
   optional string singleton_check_expr = 25;
+
+  // Physical database name for GLOBAL_PLATFORM-scoped tables (e.g. "candela").
+  string database_name = 26;
+  // Explicit Apache Doris / StarRocks hash bucket count (overrides AUTO when > 0).
+  int32 buckets = 27;
+  // Dynamic partition time unit (e.g. "DAY", "WEEK", "MONTH", "YEAR", "HOUR").
+  string dynamic_partition_time_unit = 28;
+  // Dynamic partition start offset relative to current time (e.g. -365).
+  int32 dynamic_partition_start = 29;
+  // Dynamic partition end offset relative to current time (e.g. 7).
+  int32 dynamic_partition_end = 30;
+  // Dynamic partition name prefix (e.g. "p").
+  string dynamic_partition_prefix = 31;
+
+  // Business or clinical domain for data catalog discovery (e.g. "clinical", "eligibility", "terminology").
+  // Decoded from field 32 on TableOptions (ext 1307) and field 30 on legacy TableMeta (ext 50201).
+  string domain = 32;
+  // Catalog governance tags attached to this table (e.g. "phi:direct", "compliance:hipaa").
+  // Decoded from field 33 on TableOptions (ext 1307) and field 31 on legacy TableMeta (ext 50201).
+  repeated string tags = 33;
+  // Logical table-level semantic relation specs (e.g. "patient_id -> patients.patient_id [N:1] [entity=patient]").
+  // Decoded from field 34 on TableOptions (ext 1307) and field 32 on legacy TableMeta (ext 50201).
+  repeated string semantic_relations = 34;
+
+  // Multi-column hash distribution columns for Doris / StarRocks (e.g. ["tenant_id", "report_id_hash"]).
+  repeated string distributed_by_columns = 35;
+  // Doris 4.x AUTO PARTITION time unit ("HOUR", "DAY", "WEEK", "MONTH", "YEAR").
+  // Emits: AUTO PARTITION BY RANGE (date_trunc(`<col>`, '<lower_unit>')) ()
+  // Mutually exclusive with dynamic_partition_time_unit.
+  string auto_partition_time_unit = 36;
+  // Explicit group_commit_interval_ms property (> 0 emits for any scope, overriding TENANT default "2000").
+  int32 group_commit_interval_ms = 37;
+  // Doris compaction policy ("time_series" for DUPLICATE KEY only, or "size_based").
+  string compaction_policy = 38;
+  // Optional Doris light_schema_change table property.
+  optional bool light_schema_change = 39;
+  // Enable Doris hybrid row+column storage for SHORT-CIRCUIT point lookups (Doris-only; forbidden on AGGREGATE KEY).
+  bool store_row_column = 40;
+  // Restrict row-store persistence to a column subset when store_row_column is true.
+  repeated string row_store_columns = 41;
+  // Doris 4.2 CLUSTER BY sort-key columns on UNIQUE KEY MoW tables (Doris-only).
+  repeated string cluster_key = 42;
+  // Tenant bucket tier placeholder ("TENANT_BUCKETS", "TENANT_SMALL_BUCKETS", "TENANT_CONFIG_BUCKETS").
+  string bucket_tier = 43;
+  // Explicit dynamic_partition.create_history_partition property (recommended true whenever history_partition_num > 0).
+  optional bool dynamic_partition_create_history_partition = 44;
+  // Explicit dynamic_partition.history_partition_num count (> 0).
+  int32 dynamic_partition_history_partition_num = 45;
+  // Omit group_commit_interval_ms property even for TENANT scope (e.g., deterministic Stream Load tables).
+  bool disable_group_commit = 46;
+  // Doris 4.2 ANN vector index quantizer (e.g., "flat", "sq8", "sq4", "pq").
+  string ann_quantizer = 47;
 }
 
 // IndexDef defines a single or composite relational index on a table.
@@ -203,6 +255,46 @@ message ColumnOptions {
   bool identity = 20;
   // Override column nullability in Apache Doris / Iceberg (default: inferred from proto optional/oneof/WKT).
   optional bool doris_nullable = 21;
+
+  // Data sensitivity classification tier (wire-compatible with ColumnMeta.classification = 30).
+  DataClassification classification = 30;
+  // Row-level security scope dimension (wire-compatible with ColumnMeta.rls_dimension = 31).
+  RlsDimension rls_dimension = 31;
+  // Catalog governance tags attached to this column (wire-compatible with ColumnMeta.tags = 32).
+  repeated string tags = 32;
+  // Logical entity / foreign-key relationship (wire-compatible with ColumnMeta.semantic_ref = 33).
+  SemanticRef semantic_ref = 33;
+}
+
+// DataClassification classifies column data sensitivity for catalog governance,
+// lineage taint propagation, and Apache Gravitino `classification:*` tagging.
+enum DataClassification {
+  DATA_CLASSIFICATION_UNSPECIFIED = 0;
+  DATA_CLASSIFICATION_PUBLIC = 1;
+  DATA_CLASSIFICATION_INTERNAL = 2;
+  DATA_CLASSIFICATION_CONFIDENTIAL = 3;
+  DATA_CLASSIFICATION_PII = 4;
+  DATA_CLASSIFICATION_PHI = 5;
+  DATA_CLASSIFICATION_PART2_PROTECTED = 6;
+}
+
+// RlsDimension identifies the row-level security scope dimension represented
+// by a column for BI filtering and Apache Gravitino `rls:*` tagging.
+enum RlsDimension {
+  RLS_DIMENSION_UNSPECIFIED = 0;
+  RLS_DIMENSION_TENANT_ID = 1;
+  RLS_DIMENSION_SERVICING_FACILITY = 2;
+  RLS_DIMENSION_NAVIGATED_FACILITY = 3;
+  RLS_DIMENSION_PROGRAM_KEY = 4;
+}
+
+// SemanticRef declares a logical entity / foreign-key relationship from a
+// column to another table and column across Doris, Iceberg, or PostgreSQL.
+message SemanticRef {
+  string target_table = 1;
+  string target_column = 2;
+  string cardinality = 3;
+  string entity = 4;
 }
 
 // ComputedField defines a derived field that is automatically populated

@@ -38,6 +38,9 @@ const DefaultTenantBuckets = 16
 // DefaultDirectoryBuckets is the default bucket count for non-patient reference directory tables.
 const DefaultDirectoryBuckets = 2
 
+// DefaultConfigBuckets is the default bucket count for low-volume config/control tables.
+const DefaultConfigBuckets = 1
+
 // DefaultColocateGroup is the default Apache Doris colocation group shared by all
 // patient-scoped core, hot-child, and shared extension/element/index/history tables.
 const DefaultColocateGroup = "azra_patient_group"
@@ -80,6 +83,8 @@ func DatabaseFromSlug(slug string) (string, error) {
 type SchemaOptions struct {
 	ReplicationNum        int
 	TenantBuckets         int
+	DirectoryBuckets      int
+	ConfigBuckets         int
 	ColocateGroup         string
 	StorageVaultName      string
 	GroupCommitIntervalMs int
@@ -97,6 +102,20 @@ func (o SchemaOptions) effectiveTenantBuckets() int {
 		return DefaultTenantBuckets
 	}
 	return o.TenantBuckets
+}
+
+func (o SchemaOptions) effectiveDirectoryBuckets() int {
+	if o.DirectoryBuckets <= 0 {
+		return DefaultDirectoryBuckets
+	}
+	return o.DirectoryBuckets
+}
+
+func (o SchemaOptions) effectiveConfigBuckets() int {
+	if o.ConfigBuckets <= 0 {
+		return DefaultConfigBuckets
+	}
+	return o.ConfigBuckets
 }
 
 func (o SchemaOptions) effectiveColocateGroup() string {
@@ -335,10 +354,21 @@ func renderDorisTableDDL(desc dorisschema.DorisTableDescriptor, opts SchemaOptio
 	if distCol == "" && len(uks) > 0 {
 		distCol = uks[0]
 	}
-	buckets := DefaultDirectoryBuckets
+	buckets := opts.effectiveDirectoryBuckets()
 	colocateGroup := ""
-	if desc.ColocateGroup != "" {
+	switch desc.BucketTier {
+	case "TENANT_CONFIG_BUCKETS":
+		buckets = opts.effectiveConfigBuckets()
+	case "TENANT_SMALL_BUCKETS":
+		buckets = opts.effectiveDirectoryBuckets()
+	case "TENANT_BUCKETS":
 		buckets = opts.effectiveTenantBuckets()
+	default:
+		if desc.ColocateGroup != "" {
+			buckets = opts.effectiveTenantBuckets()
+		}
+	}
+	if desc.ColocateGroup != "" {
 		colocateGroup = opts.effectiveColocateGroup()
 	}
 

@@ -22,6 +22,126 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// DataClassification classifies column data sensitivity for catalog governance,
+// lineage taint propagation, and Apache Gravitino `classification:*` tagging.
+type DataClassification int32
+
+const (
+	DataClassification_DATA_CLASSIFICATION_UNSPECIFIED     DataClassification = 0
+	DataClassification_DATA_CLASSIFICATION_PUBLIC          DataClassification = 1
+	DataClassification_DATA_CLASSIFICATION_INTERNAL        DataClassification = 2
+	DataClassification_DATA_CLASSIFICATION_CONFIDENTIAL    DataClassification = 3
+	DataClassification_DATA_CLASSIFICATION_PII             DataClassification = 4
+	DataClassification_DATA_CLASSIFICATION_PHI             DataClassification = 5
+	DataClassification_DATA_CLASSIFICATION_PART2_PROTECTED DataClassification = 6
+)
+
+// Enum value maps for DataClassification.
+var (
+	DataClassification_name = map[int32]string{
+		0: "DATA_CLASSIFICATION_UNSPECIFIED",
+		1: "DATA_CLASSIFICATION_PUBLIC",
+		2: "DATA_CLASSIFICATION_INTERNAL",
+		3: "DATA_CLASSIFICATION_CONFIDENTIAL",
+		4: "DATA_CLASSIFICATION_PII",
+		5: "DATA_CLASSIFICATION_PHI",
+		6: "DATA_CLASSIFICATION_PART2_PROTECTED",
+	}
+	DataClassification_value = map[string]int32{
+		"DATA_CLASSIFICATION_UNSPECIFIED":     0,
+		"DATA_CLASSIFICATION_PUBLIC":          1,
+		"DATA_CLASSIFICATION_INTERNAL":        2,
+		"DATA_CLASSIFICATION_CONFIDENTIAL":    3,
+		"DATA_CLASSIFICATION_PII":             4,
+		"DATA_CLASSIFICATION_PHI":             5,
+		"DATA_CLASSIFICATION_PART2_PROTECTED": 6,
+	}
+)
+
+func (x DataClassification) Enum() *DataClassification {
+	p := new(DataClassification)
+	*p = x
+	return p
+}
+
+func (x DataClassification) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DataClassification) Descriptor() protoreflect.EnumDescriptor {
+	return file_proto_proto2type_options_proto_enumTypes[0].Descriptor()
+}
+
+func (DataClassification) Type() protoreflect.EnumType {
+	return &file_proto_proto2type_options_proto_enumTypes[0]
+}
+
+func (x DataClassification) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DataClassification.Descriptor instead.
+func (DataClassification) EnumDescriptor() ([]byte, []int) {
+	return file_proto_proto2type_options_proto_rawDescGZIP(), []int{0}
+}
+
+// RlsDimension identifies the row-level security scope dimension represented
+// by a column for BI filtering and Apache Gravitino `rls:*` tagging.
+type RlsDimension int32
+
+const (
+	RlsDimension_RLS_DIMENSION_UNSPECIFIED        RlsDimension = 0
+	RlsDimension_RLS_DIMENSION_TENANT_ID          RlsDimension = 1
+	RlsDimension_RLS_DIMENSION_SERVICING_FACILITY RlsDimension = 2
+	RlsDimension_RLS_DIMENSION_NAVIGATED_FACILITY RlsDimension = 3
+	RlsDimension_RLS_DIMENSION_PROGRAM_KEY        RlsDimension = 4
+)
+
+// Enum value maps for RlsDimension.
+var (
+	RlsDimension_name = map[int32]string{
+		0: "RLS_DIMENSION_UNSPECIFIED",
+		1: "RLS_DIMENSION_TENANT_ID",
+		2: "RLS_DIMENSION_SERVICING_FACILITY",
+		3: "RLS_DIMENSION_NAVIGATED_FACILITY",
+		4: "RLS_DIMENSION_PROGRAM_KEY",
+	}
+	RlsDimension_value = map[string]int32{
+		"RLS_DIMENSION_UNSPECIFIED":        0,
+		"RLS_DIMENSION_TENANT_ID":          1,
+		"RLS_DIMENSION_SERVICING_FACILITY": 2,
+		"RLS_DIMENSION_NAVIGATED_FACILITY": 3,
+		"RLS_DIMENSION_PROGRAM_KEY":        4,
+	}
+)
+
+func (x RlsDimension) Enum() *RlsDimension {
+	p := new(RlsDimension)
+	*p = x
+	return p
+}
+
+func (x RlsDimension) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RlsDimension) Descriptor() protoreflect.EnumDescriptor {
+	return file_proto_proto2type_options_proto_enumTypes[1].Descriptor()
+}
+
+func (RlsDimension) Type() protoreflect.EnumType {
+	return &file_proto_proto2type_options_proto_enumTypes[1]
+}
+
+func (x RlsDimension) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RlsDimension.Descriptor instead.
+func (RlsDimension) EnumDescriptor() ([]byte, []int) {
+	return file_proto_proto2type_options_proto_rawDescGZIP(), []int{1}
+}
+
 type OptionalBool int32
 
 const (
@@ -55,11 +175,11 @@ func (x OptionalBool) String() string {
 }
 
 func (OptionalBool) Descriptor() protoreflect.EnumDescriptor {
-	return file_proto_proto2type_options_proto_enumTypes[0].Descriptor()
+	return file_proto_proto2type_options_proto_enumTypes[2].Descriptor()
 }
 
 func (OptionalBool) Type() protoreflect.EnumType {
-	return &file_proto_proto2type_options_proto_enumTypes[0]
+	return &file_proto_proto2type_options_proto_enumTypes[2]
 }
 
 func (x OptionalBool) Number() protoreflect.EnumNumber {
@@ -68,7 +188,7 @@ func (x OptionalBool) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use OptionalBool.Descriptor instead.
 func (OptionalBool) EnumDescriptor() ([]byte, []int) {
-	return file_proto_proto2type_options_proto_rawDescGZIP(), []int{0}
+	return file_proto_proto2type_options_proto_rawDescGZIP(), []int{2}
 }
 
 type MessageOptions struct {
@@ -165,8 +285,57 @@ type TableOptions struct {
 	SingletonCheckName *string `protobuf:"bytes,24,opt,name=singleton_check_name,json=singletonCheckName,proto3,oneof" json:"singleton_check_name,omitempty"`
 	// Optional override for the singleton table CHECK constraint expression (default: (singleton = true)).
 	SingletonCheckExpr *string `protobuf:"bytes,25,opt,name=singleton_check_expr,json=singletonCheckExpr,proto3,oneof" json:"singleton_check_expr,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Physical database name for GLOBAL_PLATFORM-scoped tables (e.g. "candela").
+	DatabaseName string `protobuf:"bytes,26,opt,name=database_name,json=databaseName,proto3" json:"database_name,omitempty"`
+	// Explicit Apache Doris / StarRocks hash bucket count (overrides AUTO when > 0).
+	Buckets int32 `protobuf:"varint,27,opt,name=buckets,proto3" json:"buckets,omitempty"`
+	// Dynamic partition time unit (e.g. "DAY", "WEEK", "MONTH", "YEAR", "HOUR").
+	DynamicPartitionTimeUnit string `protobuf:"bytes,28,opt,name=dynamic_partition_time_unit,json=dynamicPartitionTimeUnit,proto3" json:"dynamic_partition_time_unit,omitempty"`
+	// Dynamic partition start offset relative to current time (e.g. -365).
+	DynamicPartitionStart int32 `protobuf:"varint,29,opt,name=dynamic_partition_start,json=dynamicPartitionStart,proto3" json:"dynamic_partition_start,omitempty"`
+	// Dynamic partition end offset relative to current time (e.g. 7).
+	DynamicPartitionEnd int32 `protobuf:"varint,30,opt,name=dynamic_partition_end,json=dynamicPartitionEnd,proto3" json:"dynamic_partition_end,omitempty"`
+	// Dynamic partition name prefix (e.g. "p").
+	DynamicPartitionPrefix string `protobuf:"bytes,31,opt,name=dynamic_partition_prefix,json=dynamicPartitionPrefix,proto3" json:"dynamic_partition_prefix,omitempty"`
+	// Business or clinical domain for data catalog discovery (e.g. "clinical", "eligibility", "terminology").
+	// Decoded from field 32 on TableOptions (ext 1307) and field 30 on legacy TableMeta (ext 50201).
+	Domain string `protobuf:"bytes,32,opt,name=domain,proto3" json:"domain,omitempty"`
+	// Catalog governance tags attached to this table (e.g. "phi:direct", "compliance:hipaa").
+	// Decoded from field 33 on TableOptions (ext 1307) and field 31 on legacy TableMeta (ext 50201).
+	Tags []string `protobuf:"bytes,33,rep,name=tags,proto3" json:"tags,omitempty"`
+	// Logical table-level semantic relation specs (e.g. "patient_id -> patients.patient_id [N:1] [entity=patient]").
+	// Decoded from field 34 on TableOptions (ext 1307) and field 32 on legacy TableMeta (ext 50201).
+	SemanticRelations []string `protobuf:"bytes,34,rep,name=semantic_relations,json=semanticRelations,proto3" json:"semantic_relations,omitempty"`
+	// Multi-column hash distribution columns for Doris / StarRocks (e.g. ["tenant_id", "report_id_hash"]).
+	DistributedByColumns []string `protobuf:"bytes,35,rep,name=distributed_by_columns,json=distributedByColumns,proto3" json:"distributed_by_columns,omitempty"`
+	// Doris 4.x AUTO PARTITION time unit ("HOUR", "DAY", "WEEK", "MONTH", "YEAR").
+	// Emits: AUTO PARTITION BY RANGE (date_trunc(`<col>`, '<lower_unit>')) ()
+	// Mutually exclusive with dynamic_partition_time_unit.
+	AutoPartitionTimeUnit string `protobuf:"bytes,36,opt,name=auto_partition_time_unit,json=autoPartitionTimeUnit,proto3" json:"auto_partition_time_unit,omitempty"`
+	// Explicit group_commit_interval_ms property (> 0 emits for any scope, overriding TENANT default "2000").
+	GroupCommitIntervalMs int32 `protobuf:"varint,37,opt,name=group_commit_interval_ms,json=groupCommitIntervalMs,proto3" json:"group_commit_interval_ms,omitempty"`
+	// Doris compaction policy ("time_series" for DUPLICATE KEY only, or "size_based").
+	CompactionPolicy string `protobuf:"bytes,38,opt,name=compaction_policy,json=compactionPolicy,proto3" json:"compaction_policy,omitempty"`
+	// Optional Doris light_schema_change table property.
+	LightSchemaChange *bool `protobuf:"varint,39,opt,name=light_schema_change,json=lightSchemaChange,proto3,oneof" json:"light_schema_change,omitempty"`
+	// Enable Doris hybrid row+column storage for SHORT-CIRCUIT point lookups (Doris-only; forbidden on AGGREGATE KEY).
+	StoreRowColumn bool `protobuf:"varint,40,opt,name=store_row_column,json=storeRowColumn,proto3" json:"store_row_column,omitempty"`
+	// Restrict row-store persistence to a column subset when store_row_column is true.
+	RowStoreColumns []string `protobuf:"bytes,41,rep,name=row_store_columns,json=rowStoreColumns,proto3" json:"row_store_columns,omitempty"`
+	// Doris 4.2 CLUSTER BY sort-key columns on UNIQUE KEY MoW tables (Doris-only).
+	ClusterKey []string `protobuf:"bytes,42,rep,name=cluster_key,json=clusterKey,proto3" json:"cluster_key,omitempty"`
+	// Tenant bucket tier placeholder ("TENANT_BUCKETS", "TENANT_SMALL_BUCKETS", "TENANT_CONFIG_BUCKETS").
+	BucketTier string `protobuf:"bytes,43,opt,name=bucket_tier,json=bucketTier,proto3" json:"bucket_tier,omitempty"`
+	// Explicit dynamic_partition.create_history_partition property (recommended true whenever history_partition_num > 0).
+	DynamicPartitionCreateHistoryPartition *bool `protobuf:"varint,44,opt,name=dynamic_partition_create_history_partition,json=dynamicPartitionCreateHistoryPartition,proto3,oneof" json:"dynamic_partition_create_history_partition,omitempty"`
+	// Explicit dynamic_partition.history_partition_num count (> 0).
+	DynamicPartitionHistoryPartitionNum int32 `protobuf:"varint,45,opt,name=dynamic_partition_history_partition_num,json=dynamicPartitionHistoryPartitionNum,proto3" json:"dynamic_partition_history_partition_num,omitempty"`
+	// Omit group_commit_interval_ms property even for TENANT scope (e.g., deterministic Stream Load tables).
+	DisableGroupCommit bool `protobuf:"varint,46,opt,name=disable_group_commit,json=disableGroupCommit,proto3" json:"disable_group_commit,omitempty"`
+	// Doris 4.2 ANN vector index quantizer (e.g., "flat", "sq8", "sq4", "pq").
+	AnnQuantizer  string `protobuf:"bytes,47,opt,name=ann_quantizer,json=annQuantizer,proto3" json:"ann_quantizer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TableOptions) Reset() {
@@ -370,6 +539,160 @@ func (x *TableOptions) GetSingletonCheckName() string {
 func (x *TableOptions) GetSingletonCheckExpr() string {
 	if x != nil && x.SingletonCheckExpr != nil {
 		return *x.SingletonCheckExpr
+	}
+	return ""
+}
+
+func (x *TableOptions) GetDatabaseName() string {
+	if x != nil {
+		return x.DatabaseName
+	}
+	return ""
+}
+
+func (x *TableOptions) GetBuckets() int32 {
+	if x != nil {
+		return x.Buckets
+	}
+	return 0
+}
+
+func (x *TableOptions) GetDynamicPartitionTimeUnit() string {
+	if x != nil {
+		return x.DynamicPartitionTimeUnit
+	}
+	return ""
+}
+
+func (x *TableOptions) GetDynamicPartitionStart() int32 {
+	if x != nil {
+		return x.DynamicPartitionStart
+	}
+	return 0
+}
+
+func (x *TableOptions) GetDynamicPartitionEnd() int32 {
+	if x != nil {
+		return x.DynamicPartitionEnd
+	}
+	return 0
+}
+
+func (x *TableOptions) GetDynamicPartitionPrefix() string {
+	if x != nil {
+		return x.DynamicPartitionPrefix
+	}
+	return ""
+}
+
+func (x *TableOptions) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *TableOptions) GetTags() []string {
+	if x != nil {
+		return x.Tags
+	}
+	return nil
+}
+
+func (x *TableOptions) GetSemanticRelations() []string {
+	if x != nil {
+		return x.SemanticRelations
+	}
+	return nil
+}
+
+func (x *TableOptions) GetDistributedByColumns() []string {
+	if x != nil {
+		return x.DistributedByColumns
+	}
+	return nil
+}
+
+func (x *TableOptions) GetAutoPartitionTimeUnit() string {
+	if x != nil {
+		return x.AutoPartitionTimeUnit
+	}
+	return ""
+}
+
+func (x *TableOptions) GetGroupCommitIntervalMs() int32 {
+	if x != nil {
+		return x.GroupCommitIntervalMs
+	}
+	return 0
+}
+
+func (x *TableOptions) GetCompactionPolicy() string {
+	if x != nil {
+		return x.CompactionPolicy
+	}
+	return ""
+}
+
+func (x *TableOptions) GetLightSchemaChange() bool {
+	if x != nil && x.LightSchemaChange != nil {
+		return *x.LightSchemaChange
+	}
+	return false
+}
+
+func (x *TableOptions) GetStoreRowColumn() bool {
+	if x != nil {
+		return x.StoreRowColumn
+	}
+	return false
+}
+
+func (x *TableOptions) GetRowStoreColumns() []string {
+	if x != nil {
+		return x.RowStoreColumns
+	}
+	return nil
+}
+
+func (x *TableOptions) GetClusterKey() []string {
+	if x != nil {
+		return x.ClusterKey
+	}
+	return nil
+}
+
+func (x *TableOptions) GetBucketTier() string {
+	if x != nil {
+		return x.BucketTier
+	}
+	return ""
+}
+
+func (x *TableOptions) GetDynamicPartitionCreateHistoryPartition() bool {
+	if x != nil && x.DynamicPartitionCreateHistoryPartition != nil {
+		return *x.DynamicPartitionCreateHistoryPartition
+	}
+	return false
+}
+
+func (x *TableOptions) GetDynamicPartitionHistoryPartitionNum() int32 {
+	if x != nil {
+		return x.DynamicPartitionHistoryPartitionNum
+	}
+	return 0
+}
+
+func (x *TableOptions) GetDisableGroupCommit() bool {
+	if x != nil {
+		return x.DisableGroupCommit
+	}
+	return false
+}
+
+func (x *TableOptions) GetAnnQuantizer() string {
+	if x != nil {
+		return x.AnnQuantizer
 	}
 	return ""
 }
@@ -886,6 +1209,14 @@ type ColumnOptions struct {
 	Identity bool `protobuf:"varint,20,opt,name=identity,proto3" json:"identity,omitempty"`
 	// Override column nullability in Apache Doris / Iceberg (default: inferred from proto optional/oneof/WKT).
 	DorisNullable *bool `protobuf:"varint,21,opt,name=doris_nullable,json=dorisNullable,proto3,oneof" json:"doris_nullable,omitempty"`
+	// Data sensitivity classification tier (wire-compatible with ColumnMeta.classification = 30).
+	Classification DataClassification `protobuf:"varint,30,opt,name=classification,proto3,enum=proto2type.DataClassification" json:"classification,omitempty"`
+	// Row-level security scope dimension (wire-compatible with ColumnMeta.rls_dimension = 31).
+	RlsDimension RlsDimension `protobuf:"varint,31,opt,name=rls_dimension,json=rlsDimension,proto3,enum=proto2type.RlsDimension" json:"rls_dimension,omitempty"`
+	// Catalog governance tags attached to this column (wire-compatible with ColumnMeta.tags = 32).
+	Tags []string `protobuf:"bytes,32,rep,name=tags,proto3" json:"tags,omitempty"`
+	// Logical entity / foreign-key relationship (wire-compatible with ColumnMeta.semantic_ref = 33).
+	SemanticRef   *SemanticRef `protobuf:"bytes,33,opt,name=semantic_ref,json=semanticRef,proto3" json:"semantic_ref,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1068,6 +1399,104 @@ func (x *ColumnOptions) GetDorisNullable() bool {
 	return false
 }
 
+func (x *ColumnOptions) GetClassification() DataClassification {
+	if x != nil {
+		return x.Classification
+	}
+	return DataClassification_DATA_CLASSIFICATION_UNSPECIFIED
+}
+
+func (x *ColumnOptions) GetRlsDimension() RlsDimension {
+	if x != nil {
+		return x.RlsDimension
+	}
+	return RlsDimension_RLS_DIMENSION_UNSPECIFIED
+}
+
+func (x *ColumnOptions) GetTags() []string {
+	if x != nil {
+		return x.Tags
+	}
+	return nil
+}
+
+func (x *ColumnOptions) GetSemanticRef() *SemanticRef {
+	if x != nil {
+		return x.SemanticRef
+	}
+	return nil
+}
+
+// SemanticRef declares a logical entity / foreign-key relationship from a
+// column to another table and column across Doris, Iceberg, or PostgreSQL.
+type SemanticRef struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TargetTable   string                 `protobuf:"bytes,1,opt,name=target_table,json=targetTable,proto3" json:"target_table,omitempty"`
+	TargetColumn  string                 `protobuf:"bytes,2,opt,name=target_column,json=targetColumn,proto3" json:"target_column,omitempty"`
+	Cardinality   string                 `protobuf:"bytes,3,opt,name=cardinality,proto3" json:"cardinality,omitempty"`
+	Entity        string                 `protobuf:"bytes,4,opt,name=entity,proto3" json:"entity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SemanticRef) Reset() {
+	*x = SemanticRef{}
+	mi := &file_proto_proto2type_options_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SemanticRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SemanticRef) ProtoMessage() {}
+
+func (x *SemanticRef) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_proto2type_options_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SemanticRef.ProtoReflect.Descriptor instead.
+func (*SemanticRef) Descriptor() ([]byte, []int) {
+	return file_proto_proto2type_options_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *SemanticRef) GetTargetTable() string {
+	if x != nil {
+		return x.TargetTable
+	}
+	return ""
+}
+
+func (x *SemanticRef) GetTargetColumn() string {
+	if x != nil {
+		return x.TargetColumn
+	}
+	return ""
+}
+
+func (x *SemanticRef) GetCardinality() string {
+	if x != nil {
+		return x.Cardinality
+	}
+	return ""
+}
+
+func (x *SemanticRef) GetEntity() string {
+	if x != nil {
+		return x.Entity
+	}
+	return ""
+}
+
 // ComputedField defines a derived field that is automatically populated
 // from another field during FromDomain() conversion.
 type ComputedField struct {
@@ -1082,7 +1511,7 @@ type ComputedField struct {
 
 func (x *ComputedField) Reset() {
 	*x = ComputedField{}
-	mi := &file_proto_proto2type_options_proto_msgTypes[8]
+	mi := &file_proto_proto2type_options_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1094,7 +1523,7 @@ func (x *ComputedField) String() string {
 func (*ComputedField) ProtoMessage() {}
 
 func (x *ComputedField) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_proto2type_options_proto_msgTypes[8]
+	mi := &file_proto_proto2type_options_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1107,7 +1536,7 @@ func (x *ComputedField) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ComputedField.ProtoReflect.Descriptor instead.
 func (*ComputedField) Descriptor() ([]byte, []int) {
-	return file_proto_proto2type_options_proto_rawDescGZIP(), []int{8}
+	return file_proto_proto2type_options_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ComputedField) GetSource() string {
@@ -1137,7 +1566,7 @@ type IndexDef_IndexPart struct {
 
 func (x *IndexDef_IndexPart) Reset() {
 	*x = IndexDef_IndexPart{}
-	mi := &file_proto_proto2type_options_proto_msgTypes[9]
+	mi := &file_proto_proto2type_options_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1149,7 +1578,7 @@ func (x *IndexDef_IndexPart) String() string {
 func (*IndexDef_IndexPart) ProtoMessage() {}
 
 func (x *IndexDef_IndexPart) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_proto2type_options_proto_msgTypes[9]
+	mi := &file_proto_proto2type_options_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1232,7 +1661,7 @@ const file_proto_proto2type_options_proto_rawDesc = "" +
 	"proto2type\x1a google/protobuf/descriptor.proto\"T\n" +
 	"\x0eMessageOptions\x12\x12\n" +
 	"\x04skip\x18\x01 \x01(\bR\x04skip\x12.\n" +
-	"\x05table\x18\x02 \x01(\v2\x18.proto2type.TableOptionsR\x05table\"\xaf\t\n" +
+	"\x05table\x18\x02 \x01(\v2\x18.proto2type.TableOptionsR\x05table\"\xa5\x12\n" +
 	"\fTableOptions\x12\x1d\n" +
 	"\n" +
 	"table_name\x18\x01 \x01(\tR\ttableName\x12%\n" +
@@ -1260,9 +1689,35 @@ const file_proto_proto2type_options_proto_rawDesc = "" +
 	"\fis_singleton\x18\x16 \x01(\bR\visSingleton\x12<\n" +
 	"\fforeign_keys\x18\x17 \x03(\v2\x19.proto2type.ForeignKeyDefR\vforeignKeys\x125\n" +
 	"\x14singleton_check_name\x18\x18 \x01(\tH\x00R\x12singletonCheckName\x88\x01\x01\x125\n" +
-	"\x14singleton_check_expr\x18\x19 \x01(\tH\x01R\x12singletonCheckExpr\x88\x01\x01B\x17\n" +
+	"\x14singleton_check_expr\x18\x19 \x01(\tH\x01R\x12singletonCheckExpr\x88\x01\x01\x12#\n" +
+	"\rdatabase_name\x18\x1a \x01(\tR\fdatabaseName\x12\x18\n" +
+	"\abuckets\x18\x1b \x01(\x05R\abuckets\x12=\n" +
+	"\x1bdynamic_partition_time_unit\x18\x1c \x01(\tR\x18dynamicPartitionTimeUnit\x126\n" +
+	"\x17dynamic_partition_start\x18\x1d \x01(\x05R\x15dynamicPartitionStart\x122\n" +
+	"\x15dynamic_partition_end\x18\x1e \x01(\x05R\x13dynamicPartitionEnd\x128\n" +
+	"\x18dynamic_partition_prefix\x18\x1f \x01(\tR\x16dynamicPartitionPrefix\x12\x16\n" +
+	"\x06domain\x18  \x01(\tR\x06domain\x12\x12\n" +
+	"\x04tags\x18! \x03(\tR\x04tags\x12-\n" +
+	"\x12semantic_relations\x18\" \x03(\tR\x11semanticRelations\x124\n" +
+	"\x16distributed_by_columns\x18# \x03(\tR\x14distributedByColumns\x127\n" +
+	"\x18auto_partition_time_unit\x18$ \x01(\tR\x15autoPartitionTimeUnit\x127\n" +
+	"\x18group_commit_interval_ms\x18% \x01(\x05R\x15groupCommitIntervalMs\x12+\n" +
+	"\x11compaction_policy\x18& \x01(\tR\x10compactionPolicy\x123\n" +
+	"\x13light_schema_change\x18' \x01(\bH\x02R\x11lightSchemaChange\x88\x01\x01\x12(\n" +
+	"\x10store_row_column\x18( \x01(\bR\x0estoreRowColumn\x12*\n" +
+	"\x11row_store_columns\x18) \x03(\tR\x0frowStoreColumns\x12\x1f\n" +
+	"\vcluster_key\x18* \x03(\tR\n" +
+	"clusterKey\x12\x1f\n" +
+	"\vbucket_tier\x18+ \x01(\tR\n" +
+	"bucketTier\x12_\n" +
+	"*dynamic_partition_create_history_partition\x18, \x01(\bH\x03R&dynamicPartitionCreateHistoryPartition\x88\x01\x01\x12T\n" +
+	"'dynamic_partition_history_partition_num\x18- \x01(\x05R#dynamicPartitionHistoryPartitionNum\x120\n" +
+	"\x14disable_group_commit\x18. \x01(\bR\x12disableGroupCommit\x12#\n" +
+	"\rann_quantizer\x18/ \x01(\tR\fannQuantizerB\x17\n" +
 	"\x15_singleton_check_nameB\x17\n" +
-	"\x15_singleton_check_expr\"\xc8\x02\n" +
+	"\x15_singleton_check_exprB\x16\n" +
+	"\x14_light_schema_changeB-\n" +
+	"+_dynamic_partition_create_history_partition\"\xc8\x02\n" +
 	"\bIndexDef\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\acolumns\x18\x02 \x03(\tR\acolumns\x12\x16\n" +
@@ -1312,7 +1767,7 @@ const file_proto_proto2type_options_proto_rawDesc = "" +
 	"\x05index\x18\f \x01(\bR\x05index\x12\x16\n" +
 	"\x06unique\x18\r \x01(\bR\x06unique\x127\n" +
 	"\vforeign_key\x18\x0e \x01(\v2\x16.proto2type.ForeignKeyR\n" +
-	"foreignKey\"\xa7\x06\n" +
+	"foreignKey\"\xfe\a\n" +
 	"\rColumnOptions\x12\x1d\n" +
 	"\n" +
 	"doris_type\x18\x01 \x01(\tR\tdorisType\x12!\n" +
@@ -1339,12 +1794,35 @@ const file_proto_proto2type_options_proto_rawDesc = "" +
 	"foreignKey\x12#\n" +
 	"\rpostgres_type\x18\x13 \x01(\tR\fpostgresType\x12\x1a\n" +
 	"\bidentity\x18\x14 \x01(\bR\bidentity\x12*\n" +
-	"\x0edoris_nullable\x18\x15 \x01(\bH\x01R\rdorisNullable\x88\x01\x01B\x10\n" +
+	"\x0edoris_nullable\x18\x15 \x01(\bH\x01R\rdorisNullable\x88\x01\x01\x12F\n" +
+	"\x0eclassification\x18\x1e \x01(\x0e2\x1e.proto2type.DataClassificationR\x0eclassification\x12=\n" +
+	"\rrls_dimension\x18\x1f \x01(\x0e2\x18.proto2type.RlsDimensionR\frlsDimension\x12\x12\n" +
+	"\x04tags\x18  \x03(\tR\x04tags\x12:\n" +
+	"\fsemantic_ref\x18! \x01(\v2\x17.proto2type.SemanticRefR\vsemanticRefB\x10\n" +
 	"\x0e_default_valueB\x11\n" +
-	"\x0f_doris_nullable\"E\n" +
+	"\x0f_doris_nullable\"\x8f\x01\n" +
+	"\vSemanticRef\x12!\n" +
+	"\ftarget_table\x18\x01 \x01(\tR\vtargetTable\x12#\n" +
+	"\rtarget_column\x18\x02 \x01(\tR\ftargetColumn\x12 \n" +
+	"\vcardinality\x18\x03 \x01(\tR\vcardinality\x12\x16\n" +
+	"\x06entity\x18\x04 \x01(\tR\x06entity\"E\n" +
 	"\rComputedField\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x1c\n" +
-	"\ttransform\x18\x02 \x01(\tR\ttransform*^\n" +
+	"\ttransform\x18\x02 \x01(\tR\ttransform*\x84\x02\n" +
+	"\x12DataClassification\x12#\n" +
+	"\x1fDATA_CLASSIFICATION_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aDATA_CLASSIFICATION_PUBLIC\x10\x01\x12 \n" +
+	"\x1cDATA_CLASSIFICATION_INTERNAL\x10\x02\x12$\n" +
+	" DATA_CLASSIFICATION_CONFIDENTIAL\x10\x03\x12\x1b\n" +
+	"\x17DATA_CLASSIFICATION_PII\x10\x04\x12\x1b\n" +
+	"\x17DATA_CLASSIFICATION_PHI\x10\x05\x12'\n" +
+	"#DATA_CLASSIFICATION_PART2_PROTECTED\x10\x06*\xb5\x01\n" +
+	"\fRlsDimension\x12\x1d\n" +
+	"\x19RLS_DIMENSION_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17RLS_DIMENSION_TENANT_ID\x10\x01\x12$\n" +
+	" RLS_DIMENSION_SERVICING_FACILITY\x10\x02\x12$\n" +
+	" RLS_DIMENSION_NAVIGATED_FACILITY\x10\x03\x12\x1d\n" +
+	"\x19RLS_DIMENSION_PROGRAM_KEY\x10\x04*^\n" +
 	"\fOptionalBool\x12\x1d\n" +
 	"\x19OPTIONAL_BOOL_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12OPTIONAL_BOOL_TRUE\x10\x01\x12\x17\n" +
@@ -1370,45 +1848,51 @@ func file_proto_proto2type_options_proto_rawDescGZIP() []byte {
 	return file_proto_proto2type_options_proto_rawDescData
 }
 
-var file_proto_proto2type_options_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_proto_proto2type_options_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_proto_proto2type_options_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_proto_proto2type_options_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_proto_proto2type_options_proto_goTypes = []any{
-	(OptionalBool)(0),                   // 0: proto2type.OptionalBool
-	(*MessageOptions)(nil),              // 1: proto2type.MessageOptions
-	(*TableOptions)(nil),                // 2: proto2type.TableOptions
-	(*IndexDef)(nil),                    // 3: proto2type.IndexDef
-	(*ForeignKeyDef)(nil),               // 4: proto2type.ForeignKeyDef
-	(*CheckDef)(nil),                    // 5: proto2type.CheckDef
-	(*ForeignKey)(nil),                  // 6: proto2type.ForeignKey
-	(*FieldOptions)(nil),                // 7: proto2type.FieldOptions
-	(*ColumnOptions)(nil),               // 8: proto2type.ColumnOptions
-	(*ComputedField)(nil),               // 9: proto2type.ComputedField
-	(*IndexDef_IndexPart)(nil),          // 10: proto2type.IndexDef.IndexPart
-	(*descriptorpb.MessageOptions)(nil), // 11: google.protobuf.MessageOptions
-	(*descriptorpb.FieldOptions)(nil),   // 12: google.protobuf.FieldOptions
+	(DataClassification)(0),             // 0: proto2type.DataClassification
+	(RlsDimension)(0),                   // 1: proto2type.RlsDimension
+	(OptionalBool)(0),                   // 2: proto2type.OptionalBool
+	(*MessageOptions)(nil),              // 3: proto2type.MessageOptions
+	(*TableOptions)(nil),                // 4: proto2type.TableOptions
+	(*IndexDef)(nil),                    // 5: proto2type.IndexDef
+	(*ForeignKeyDef)(nil),               // 6: proto2type.ForeignKeyDef
+	(*CheckDef)(nil),                    // 7: proto2type.CheckDef
+	(*ForeignKey)(nil),                  // 8: proto2type.ForeignKey
+	(*FieldOptions)(nil),                // 9: proto2type.FieldOptions
+	(*ColumnOptions)(nil),               // 10: proto2type.ColumnOptions
+	(*SemanticRef)(nil),                 // 11: proto2type.SemanticRef
+	(*ComputedField)(nil),               // 12: proto2type.ComputedField
+	(*IndexDef_IndexPart)(nil),          // 13: proto2type.IndexDef.IndexPart
+	(*descriptorpb.MessageOptions)(nil), // 14: google.protobuf.MessageOptions
+	(*descriptorpb.FieldOptions)(nil),   // 15: google.protobuf.FieldOptions
 }
 var file_proto_proto2type_options_proto_depIdxs = []int32{
-	2,  // 0: proto2type.MessageOptions.table:type_name -> proto2type.TableOptions
-	3,  // 1: proto2type.TableOptions.indexes:type_name -> proto2type.IndexDef
-	5,  // 2: proto2type.TableOptions.checks:type_name -> proto2type.CheckDef
-	4,  // 3: proto2type.TableOptions.foreign_keys:type_name -> proto2type.ForeignKeyDef
-	10, // 4: proto2type.IndexDef.parts:type_name -> proto2type.IndexDef.IndexPart
-	0,  // 5: proto2type.FieldOptions.omitempty:type_name -> proto2type.OptionalBool
-	0,  // 6: proto2type.FieldOptions.enum_as_string:type_name -> proto2type.OptionalBool
-	9,  // 7: proto2type.FieldOptions.computed:type_name -> proto2type.ComputedField
-	8,  // 8: proto2type.FieldOptions.column:type_name -> proto2type.ColumnOptions
-	6,  // 9: proto2type.FieldOptions.foreign_key:type_name -> proto2type.ForeignKey
-	0,  // 10: proto2type.ColumnOptions.nullable:type_name -> proto2type.OptionalBool
-	6,  // 11: proto2type.ColumnOptions.foreign_key:type_name -> proto2type.ForeignKey
-	11, // 12: proto2type.message:extendee -> google.protobuf.MessageOptions
-	12, // 13: proto2type.field:extendee -> google.protobuf.FieldOptions
-	1,  // 14: proto2type.message:type_name -> proto2type.MessageOptions
-	7,  // 15: proto2type.field:type_name -> proto2type.FieldOptions
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	14, // [14:16] is the sub-list for extension type_name
-	12, // [12:14] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	4,  // 0: proto2type.MessageOptions.table:type_name -> proto2type.TableOptions
+	5,  // 1: proto2type.TableOptions.indexes:type_name -> proto2type.IndexDef
+	7,  // 2: proto2type.TableOptions.checks:type_name -> proto2type.CheckDef
+	6,  // 3: proto2type.TableOptions.foreign_keys:type_name -> proto2type.ForeignKeyDef
+	13, // 4: proto2type.IndexDef.parts:type_name -> proto2type.IndexDef.IndexPart
+	2,  // 5: proto2type.FieldOptions.omitempty:type_name -> proto2type.OptionalBool
+	2,  // 6: proto2type.FieldOptions.enum_as_string:type_name -> proto2type.OptionalBool
+	12, // 7: proto2type.FieldOptions.computed:type_name -> proto2type.ComputedField
+	10, // 8: proto2type.FieldOptions.column:type_name -> proto2type.ColumnOptions
+	8,  // 9: proto2type.FieldOptions.foreign_key:type_name -> proto2type.ForeignKey
+	2,  // 10: proto2type.ColumnOptions.nullable:type_name -> proto2type.OptionalBool
+	8,  // 11: proto2type.ColumnOptions.foreign_key:type_name -> proto2type.ForeignKey
+	0,  // 12: proto2type.ColumnOptions.classification:type_name -> proto2type.DataClassification
+	1,  // 13: proto2type.ColumnOptions.rls_dimension:type_name -> proto2type.RlsDimension
+	11, // 14: proto2type.ColumnOptions.semantic_ref:type_name -> proto2type.SemanticRef
+	14, // 15: proto2type.message:extendee -> google.protobuf.MessageOptions
+	15, // 16: proto2type.field:extendee -> google.protobuf.FieldOptions
+	3,  // 17: proto2type.message:type_name -> proto2type.MessageOptions
+	9,  // 18: proto2type.field:type_name -> proto2type.FieldOptions
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	17, // [17:19] is the sub-list for extension type_name
+	15, // [15:17] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_proto_proto2type_options_proto_init() }
@@ -1423,8 +1907,8 @@ func file_proto_proto2type_options_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_proto2type_options_proto_rawDesc), len(file_proto_proto2type_options_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   10,
+			NumEnums:      3,
+			NumMessages:   11,
 			NumExtensions: 2,
 			NumServices:   0,
 		},
