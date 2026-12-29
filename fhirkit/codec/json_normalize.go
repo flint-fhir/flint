@@ -45,10 +45,13 @@ func normalizeMessageMap(md protoreflect.MessageDescriptor, m map[string]any) {
 			if extMap, ok := val.(map[string]any); ok {
 				if fd := findFieldDescriptor(fields, baseKey); fd != nil && fd.Kind() == protoreflect.MessageKind && !fd.IsList() {
 					normalizeMessageMap(fd.Message(), extMap)
+					if needsNoValueMarker(fd.Message()) {
+						appendPrimitiveHasNoValueExt(extMap)
+					}
 					delete(m, key)
 					delete(m, baseKey)
 					m[fd.JSONName()] = extMap
-				} else if fd == nil && normalizeChoiceField(fields, m, baseKey, extMap) {
+				} else if fd == nil && normalizeChoiceField(fields, m, baseKey, extMap, true) {
 					delete(m, key)
 				}
 			}
@@ -58,7 +61,7 @@ func normalizeMessageMap(md protoreflect.MessageDescriptor, m map[string]any) {
 		fd := findFieldDescriptor(fields, key)
 		if fd == nil {
 			// Check FHIR choice[x] fields (e.g., "valueQuantity" -> field "value" with message containing "quantity")
-			if normalizeChoiceField(fields, m, key, val) {
+			if normalizeChoiceField(fields, m, key, val, false) {
 				continue
 			}
 			continue
@@ -85,6 +88,9 @@ func normalizeMessageMap(md protoreflect.MessageDescriptor, m map[string]any) {
 					normalizeMessageMap(msgDesc, elemExt)
 				}
 				if elem == nil && elemExt != nil {
+					if needsNoValueMarker(msgDesc) {
+						appendPrimitiveHasNoValueExt(elemExt)
+					}
 					arr[i] = elemExt
 				} else {
 					arr[i] = normalizeSingleValue(msgDesc, elem, elemExt)
@@ -271,7 +277,44 @@ func normalizeReferenceMap(md protoreflect.MessageDescriptor, m map[string]any) 
 	m["uri"] = map[string]any{"value": refStr}
 }
 
-func normalizeChoiceField(fields protoreflect.FieldDescriptors, m map[string]any, key string, val any) bool {
+const primitiveHasNoValueExtURL = "https://g.co/fhir/StructureDefinition/primitiveHasNoValue"
+
+func needsNoValueMarker(md protoreflect.MessageDescriptor) bool {
+	if !isPrimitiveWrapperDescriptor(md) {
+		return false
+	}
+	valFD := md.Fields().ByName("value")
+	if valFD == nil {
+		return false
+	}
+	switch valFD.Kind() {
+	case protoreflect.BoolKind,
+		protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind,
+		protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+		return true
+	default:
+		return false
+	}
+}
+
+func appendPrimitiveHasNoValueExt(extMap map[string]any) {
+	if extMap == nil {
+		return
+	}
+	marker := map[string]any{
+		"url": map[string]any{"value": primitiveHasNoValueExtURL},
+		"value": map[string]any{
+			"boolean": map[string]any{"value": true},
+		},
+	}
+	if existing, ok := extMap["extension"].([]any); ok {
+		extMap["extension"] = append(existing, marker)
+	} else {
+		extMap["extension"] = []any{marker}
+	}
+}
+
+func normalizeChoiceField(fields protoreflect.FieldDescriptors, m map[string]any, key string, val any, standaloneExt bool) bool {
 	// Look for a choice[x] container field whose name is a prefix of key (e.g., "valueQuantity" -> "value", "effectiveDateTime" -> "effective", "onsetDateTime" -> "onset", "deceasedBoolean" -> "deceased")
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
@@ -301,7 +344,20 @@ func normalizeChoiceField(fields protoreflect.FieldDescriptors, m map[string]any
 			continue
 		}
 
-		normalizedSub := normalizeSingleValue(subFD.Message(), val, nil)
+		var extMap map[string]any
+		if !standaloneExt {
+			if rawExt, ok := m["_"+key].(map[string]any); ok {
+				extMap = rawExt
+				normalizeMessageMap(subFD.Message(), extMap)
+				delete(m, "_"+key)
+			}
+		}
+		normalizedSub := normalizeSingleValue(subFD.Message(), val, extMap)
+		if standaloneExt && needsNoValueMarker(subFD.Message()) {
+			if normMap, ok := normalizedSub.(map[string]any); ok {
+				appendPrimitiveHasNoValueExt(normMap)
+			}
+		}
 		delete(m, key)
 		m[prefix] = map[string]any{
 			subFD.JSONName(): normalizedSub,

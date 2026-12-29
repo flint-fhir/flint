@@ -179,7 +179,9 @@ func RewriteURNReferences(rawJSON []byte, urnToTarget map[string]string) ([]byte
 		return rawJSON, nil
 	}
 	var root any
-	if err := json.Unmarshal(rawJSON, &root); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(rawJSON))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err != nil {
 		return rawJSON, err
 	}
 	if rewriteURNNode(root, urnToTarget, "") {

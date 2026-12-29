@@ -10,6 +10,9 @@ import (
 // ErrUnsupportedMessageType indicates an HL7 v2 message type outside the supported clinical set.
 var ErrUnsupportedMessageType = errors.New("hl7v2: unsupported message type")
 
+// ErrMultiplePIDSegments indicates a single HL7 v2 message contained more than one PID segment.
+var ErrMultiplePIDSegments = errors.New("hl7v2: multiple PID segments in a single message are not supported")
+
 // MapOptions configures deterministic HL7 v2 -> FHIR R4 transaction Bundle mapping.
 type MapOptions struct {
 	Tenant              string
@@ -93,10 +96,14 @@ func MapToFHIRBundle(msg *Message, opts MapOptions) (*MapResult, error) {
 	}
 
 	// 2. Patient (PID + PD1 + NK1)
-	pid := msg.Segment("PID")
-	if pid == nil {
+	pids := msg.SegmentsByName("PID")
+	if len(pids) == 0 {
 		return nil, errors.New("hl7v2: missing required PID segment")
 	}
+	if len(pids) > 1 {
+		return nil, fmt.Errorf("%w: found %d PID segments", ErrMultiplePIDSegments, len(pids))
+	}
+	pid := pids[0]
 	patID, patMap := b.mapPatient(pid, msg.SegmentsByName("NK1"), orgID, msgKey)
 	b.upsert("Patient", patID, patMap)
 

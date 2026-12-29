@@ -372,7 +372,28 @@ func writeCCDAAuthor(buf *bytes.Buffer, prac map[string]any, fallbackAuthorName,
 	buf.WriteString("  <author>\n")
 	fmt.Fprintf(buf, `    <time value="%s"/>`+"\n", escAttr(FormatFHIRToCDATimestamp(now.Format(time.RFC3339))))
 	buf.WriteString("    <assignedAuthor>\n")
-	buf.WriteString(`      <id root="2.16.840.1.113883.4.6" extension="1234567890"/>` + "\n")
+	var npi string
+	if prac != nil {
+		if ids, ok := prac["identifier"].([]any); ok {
+			for _, rawID := range ids {
+				idm, ok := rawID.(map[string]any)
+				if !ok {
+					continue
+				}
+				if sys, _ := idm["system"].(string); strings.TrimSpace(sys) == "http://hl7.org/fhir/sid/us-npi" {
+					if val, _ := idm["value"].(string); strings.TrimSpace(val) != "" {
+						npi = strings.TrimSpace(val)
+						break
+					}
+				}
+			}
+		}
+	}
+	if npi != "" {
+		fmt.Fprintf(buf, `      <id root="2.16.840.1.113883.4.6" extension="%s"/>`+"\n", escAttr(npi))
+	} else {
+		buf.WriteString(`      <id root="2.16.840.1.113883.4.6" nullFlavor="NI"/>` + "\n")
+	}
 	buf.WriteString("      <assignedPerson>\n")
 	if prac != nil {
 		if names, ok := prac["name"].([]any); ok && len(names) > 0 {

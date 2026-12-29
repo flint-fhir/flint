@@ -22,6 +22,40 @@ func formatProtoTemporalToISO(vMap map[string]any) string {
 	return formatProtoTemporalToISOWithType("", vMap)
 }
 
+func parseProtoTimezone(raw any) *time.Location {
+	tz, _ := raw.(string)
+	tz = strings.TrimSpace(tz)
+	if tz == "" || tz == "UTC" || tz == "Z" {
+		return time.UTC
+	}
+	if len(tz) == 6 && (tz[0] == '+' || tz[0] == '-') && tz[3] == ':' {
+		hrs, errH := strconv.Atoi(tz[1:3])
+		mins, errM := strconv.Atoi(tz[4:6])
+		if errH == nil && errM == nil {
+			off := hrs*3600 + mins*60
+			if tz[0] == '-' {
+				off = -off
+			}
+			return time.FixedZone(tz, off)
+		}
+	}
+	if len(tz) == 5 && (tz[0] == '+' || tz[0] == '-') {
+		hrs, errH := strconv.Atoi(tz[1:3])
+		mins, errM := strconv.Atoi(tz[3:5])
+		if errH == nil && errM == nil {
+			off := hrs*3600 + mins*60
+			if tz[0] == '-' {
+				off = -off
+			}
+			return time.FixedZone(tz[:3]+":"+tz[3:], off)
+		}
+	}
+	if loc, err := time.LoadLocation(tz); err == nil {
+		return loc
+	}
+	return time.UTC
+}
+
 func formatProtoTemporalToISOWithType(fullName string, vMap map[string]any) string {
 	precision, _ := vMap["precision"].(string)
 	var us int64
@@ -42,8 +76,8 @@ func formatProtoTemporalToISOWithType(fullName string, vMap map[string]any) stri
 		}
 	}
 
-	t := time.UnixMicro(us).UTC()
 	if fullName == "google.fhir.r4.core.Time" {
+		t := time.UnixMicro(us).UTC()
 		switch precision {
 		case "MILLISECOND":
 			return t.Format("15:04:05.000")
@@ -53,6 +87,8 @@ func formatProtoTemporalToISOWithType(fullName string, vMap map[string]any) stri
 			return t.Format("15:04:05")
 		}
 	}
+	loc := parseProtoTimezone(vMap["timezone"])
+	t := time.UnixMicro(us).In(loc)
 	switch precision {
 	case "YEAR":
 		return t.Format("2006")
@@ -61,7 +97,10 @@ func formatProtoTemporalToISOWithType(fullName string, vMap map[string]any) stri
 	case "DAY":
 		return t.Format("2006-01-02")
 	case "SECOND":
-		return t.Format("2006-01-02T15:04:05Z")
+		if loc == time.UTC {
+			return t.Format("2006-01-02T15:04:05Z")
+		}
+		return t.Format(time.RFC3339)
 	case "MILLISECOND", "MICROSECOND":
 		return t.Format(time.RFC3339Nano)
 	default:
@@ -155,6 +194,8 @@ func denormalizePrimitiveWrapperWithOpts(msgDesc protoreflect.MessageDescriptor,
 		extOut["extension"] = denormExts
 	}
 
+	hasNoVal, extOut := stripPrimitiveHasNoValueExt(extOut)
+
 	stripped := make(map[string]any, len(vMap))
 	for k, v := range vMap {
 		if k == "id" || k == "extension" {
@@ -176,13 +217,54 @@ func denormalizePrimitiveWrapperWithOpts(msgDesc protoreflect.MessageDescriptor,
 		if _, hasVal := stripped["value"]; hasVal {
 			return denormalizeSingleValueWithOpts(msgDesc, stripped, preserveDecimals), extOut, true
 		}
-		if len(stripped) == 0 && len(extOut) == 0 && valFD.Kind() == protoreflect.BoolKind {
-			return false, nil, true
+		if !hasNoVal && len(stripped) == 0 {
+			switch valFD.Kind() {
+			case protoreflect.BoolKind:
+				return false, extOut, true
+			case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind,
+				protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+				return float64(0), extOut, true
+			}
 		}
 		return nil, extOut, false
 	}
 
 	return denormalizeSingleValueWithOpts(msgDesc, stripped, preserveDecimals), extOut, len(stripped) > 0
+}
+
+func stripPrimitiveHasNoValueExt(extOut map[string]any) (bool, map[string]any) {
+	if len(extOut) == 0 {
+		return false, extOut
+	}
+	rawExts, ok := extOut["extension"].([]any)
+	if !ok || len(rawExts) == 0 {
+		return false, extOut
+	}
+	var filtered []any
+	hasNoVal := false
+	for _, item := range rawExts {
+		if em, ok := item.(map[string]any); ok {
+			if em["url"] == primitiveHasNoValueExtURL {
+				if bv, ok := em["valueBoolean"].(bool); ok && bv {
+					hasNoVal = true
+					continue
+				}
+			}
+		}
+		filtered = append(filtered, item)
+	}
+	if !hasNoVal {
+		return false, extOut
+	}
+	if len(filtered) > 0 {
+		extOut["extension"] = filtered
+	} else {
+		delete(extOut, "extension")
+	}
+	if len(extOut) == 0 {
+		return true, nil
+	}
+	return true, extOut
 }
 
 func resolveEnumValueString(ed protoreflect.EnumDescriptor, s string) (string, bool) {
@@ -284,6 +366,11 @@ func parseTemporalToProtoMap(fullName, s string, extMap map[string]any) map[stri
 	}
 	if err != nil {
 		return nil
+	}
+
+	if fullName == "google.fhir.r4.core.Date" && len(s) > 10 {
+		t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		precision = "DAY"
 	}
 
 	out := map[string]any{
