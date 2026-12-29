@@ -1080,7 +1080,8 @@ func TestSecurityHardening_IdempotencyDistributedLeaseAndNilLogger(t *testing.T)
 			"Idempotency-Key": "nil-logger-save-fail",
 		}, map[string]any{"resourceType": "Patient"})
 		assert.Equal(t, http.StatusCreated, respSaveFail.StatusCode)
-		assert.Equal(t, int32(1), saveFailStore.putCalls.Load())
+		// Lost CAS during completion must NOT fall back to an unconditional PutClusterState overwrite.
+		assert.Equal(t, int32(0), saveFailStore.putCalls.Load())
 
 		// Storeless server with nil logger handles in-memory lease claim and release without panic.
 		srvMem := server.New(nil, nil)

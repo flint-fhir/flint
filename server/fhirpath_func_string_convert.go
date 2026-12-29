@@ -402,10 +402,25 @@ func evalFHIRPathStringAndConvertFunc(current []any, scopeInput []any, ctx fhirP
 			if !ok1 || !ok2 {
 				return nil
 			}
+			const maxReplaceOutBytes = 1 << 20
 			var out []any
 			for _, item := range current {
 				if s, ok := unwrapFHIRTyped(item).(string); ok {
-					out = append(out, strings.ReplaceAll(s, pat, rep))
+					if pat != "" {
+						if count := strings.Count(s, pat); count > 0 {
+							est := len(s) + count*(len(rep)-len(pat))
+							if est > maxReplaceOutBytes {
+								return nil
+							}
+						}
+					} else if len(s)+len(rep)*(len(s)+1) > maxReplaceOutBytes {
+						return nil
+					}
+					replaced := strings.ReplaceAll(s, pat, rep)
+					if len(replaced) > maxReplaceOutBytes {
+						return nil
+					}
+					out = append(out, replaced)
 				}
 			}
 			return out

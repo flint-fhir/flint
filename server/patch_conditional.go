@@ -60,6 +60,13 @@ func (s *Server) handleConditionalUpdate(w http.ResponseWriter, r *http.Request)
 	}
 
 	secCtx, hasSecCtx := auth.FromContext(r.Context())
+	if hasSecCtx && secCtx != nil {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 	if hasSecCtx && auth.IsPatientRestricted(secCtx) {
 		if err := validateAndScopeIfNoneExistForPatient(&condParams, resType, cleanID(secCtx.GetPatientId()), secCtx.GetPatientId()); err != nil {
 			writeOperationOutcome(w, http.StatusForbidden, "forbidden", err.Error())
@@ -187,7 +194,9 @@ func (s *Server) handleConditionalUpdate(w http.ResponseWriter, r *http.Request)
 			if extractor, ok := s.extractors[resType]; ok {
 				finalIdx, _ = extractor(tenant, finalResID, finalProtoBytes)
 			}
-			s.enrichProvenancePatientIndex(r.Context(), tenant, resType, finalIdx)
+			if strings.EqualFold(resType, "Provenance") {
+				s.enrichProvenancePatientIndex(r.Context(), tenant, finalResID, finalIdx)
+			}
 
 			if hasSecCtx && auth.IsPatientRestricted(secCtx) {
 				if strings.EqualFold(resType, "Patient") || store.IsPatientCompartmentResourceType(resType) {
@@ -292,6 +301,13 @@ func (s *Server) handleConditionalPatch(w http.ResponseWriter, r *http.Request) 
 	}
 
 	secCtx, hasSecCtx := auth.FromContext(r.Context())
+	if hasSecCtx && secCtx != nil {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 	if hasSecCtx && auth.IsPatientRestricted(secCtx) {
 		if err := validateAndScopeIfNoneExistForPatient(&condParams, resType, cleanID(secCtx.GetPatientId()), secCtx.GetPatientId()); err != nil {
 			writeOperationOutcome(w, http.StatusForbidden, "forbidden", err.Error())
@@ -390,6 +406,13 @@ func (s *Server) handleConditionalDelete(w http.ResponseWriter, r *http.Request)
 	}
 
 	secCtx, hasSecCtx := auth.FromContext(r.Context())
+	if hasSecCtx && secCtx != nil {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 	if hasSecCtx && auth.IsPatientRestricted(secCtx) {
 		if err := validateAndScopeIfNoneExistForPatient(&condParams, resType, cleanID(secCtx.GetPatientId()), secCtx.GetPatientId()); err != nil {
 			writeOperationOutcome(w, http.StatusForbidden, "forbidden", err.Error())

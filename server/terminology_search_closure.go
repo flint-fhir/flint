@@ -259,8 +259,15 @@ type closureConceptEntry struct {
 	AddedAtVersion int
 }
 
+const (
+	maxClosureTables         = 256
+	maxClosureConceptsPerTbl = 5000
+	maxClosureTxResources    = 64
+)
+
 type closureTableState struct {
 	Version     int
+	LastUsed    time.Time
 	Concepts    []closureConceptEntry
 	TxResources []map[string]any
 }
@@ -269,6 +276,47 @@ var (
 	closureTablesMu sync.Mutex
 	closureTables   = map[string]*closureTableState{}
 )
+
+func evictOldestClosureTableLocked() {
+	var oldestKey string
+	var oldestAt time.Time
+	for k, st := range closureTables {
+		if oldestKey == "" || st.LastUsed.Before(oldestAt) {
+			oldestKey = k
+			oldestAt = st.LastUsed
+		}
+	}
+	if oldestKey != "" {
+		delete(closureTables, oldestKey)
+	}
+}
+
+func appendClosureTxResourcesBounded(dst, src []map[string]any) []map[string]any {
+	seen := make(map[string]struct{}, len(dst))
+	for _, m := range dst {
+		if u, _ := m["url"].(string); u != "" {
+			v, _ := m["version"].(string)
+			rt, _ := m["resourceType"].(string)
+			seen[rt+"|"+u+"|"+v] = struct{}{}
+		}
+	}
+	for _, m := range src {
+		if len(dst) >= maxClosureTxResources {
+			break
+		}
+		if u, _ := m["url"].(string); u != "" {
+			v, _ := m["version"].(string)
+			rt, _ := m["resourceType"].(string)
+			k := rt + "|" + u + "|" + v
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+		}
+		dst = append(dst, m)
+	}
+	return dst
+}
 
 // handleClosure handles POST /fhir/r4/{tenant}/$closure per HL7 FHIR R4 OperationDefinition/ConceptMap-closure (§4.8.15.6).
 // Maintains a stateful transitive concept subsumption closure table identified by 'name',
@@ -427,13 +475,22 @@ func (s *Server) handleClosure(w http.ResponseWriter, r *http.Request) {
 	}
 	state, exists := closureTables[tableKey]
 	if resetFlag {
-		state = &closureTableState{Version: 0, TxResources: closureTxResources}
+		state = &closureTableState{Version: 0, LastUsed: time.Now().UTC(), TxResources: appendClosureTxResourcesBounded(nil, closureTxResources)}
+		if !exists && len(closureTables) >= maxClosureTables {
+			evictOldestClosureTableLocked()
+		}
 		closureTables[tableKey] = state
 	} else if !exists {
-		state = &closureTableState{Version: 1, TxResources: closureTxResources}
+		if len(closureTables) >= maxClosureTables {
+			evictOldestClosureTableLocked()
+		}
+		state = &closureTableState{Version: 1, LastUsed: time.Now().UTC(), TxResources: appendClosureTxResourcesBounded(nil, closureTxResources)}
 		closureTables[tableKey] = state
-	} else if len(closureTxResources) > 0 {
-		state.TxResources = append(state.TxResources, closureTxResources...)
+	} else {
+		state.LastUsed = time.Now().UTC()
+		if len(closureTxResources) > 0 {
+			state.TxResources = appendClosureTxResourcesBounded(state.TxResources, closureTxResources)
+		}
 	}
 
 	minVersionFilter := 0
@@ -481,6 +538,12 @@ func (s *Server) handleClosure(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !alreadyPresent {
+			if len(state.Concepts) >= maxClosureConceptsPerTbl {
+				closureTablesMu.Unlock()
+				writeOperationOutcome(w, http.StatusRequestEntityTooLarge, "too-costly",
+					fmt.Sprintf("$closure table exceeds maximum concept limit of %d", maxClosureConceptsPerTbl))
+				return
+			}
 			state.Concepts = append(state.Concepts, closureConceptEntry{
 				System:         ic.System,
 				Code:           ic.Code,

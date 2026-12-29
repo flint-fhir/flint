@@ -72,7 +72,21 @@ func NewOIDCValidator(cfg OIDCConfig) (*OIDCValidator, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	} else if client.CheckRedirect == nil {
+		cloned := *client
+		cloned.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &cloned
+	}
+	if cfg.MinRSABits <= 0 {
+		cfg.MinRSABits = 2048
 	}
 	algs := cfg.SigningAlgorithms
 	if len(algs) == 0 {
@@ -136,10 +150,10 @@ func (v *OIDCValidator) validateJWT(ctx context.Context, bearerToken string) (*P
 	}
 
 	// 4. Locate signing key (with non-blocking, rate-limited rotation refresh on cache miss)
-	key, err := jwks.FindKey(token.Header.Kid)
+	key, err := jwks.FindKeyForAlg(token.Header.Kid, token.Header.Alg)
 	if err != nil {
 		if v.cfg.StaticJWKS == nil {
-			key, err = v.refreshKeyOnMiss(ctx, token.Header.Kid)
+			key, err = v.refreshKeyOnMiss(ctx, token.Header.Kid, token.Header.Alg)
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("find signing key %q: %w", token.Header.Kid, err)
@@ -213,7 +227,7 @@ func (v *OIDCValidator) validateJWT(ctx context.Context, bearerToken string) (*P
 	}, nil
 }
 
-func (v *OIDCValidator) refreshKeyOnMiss(ctx context.Context, kid string) (*JWK, error) {
+func (v *OIDCValidator) refreshKeyOnMiss(ctx context.Context, kid, alg string) (*JWK, error) {
 	v.refreshMu.Lock()
 	defer v.refreshMu.Unlock()
 
@@ -226,7 +240,7 @@ func (v *OIDCValidator) refreshKeyOnMiss(ctx context.Context, kid string) (*JWK,
 	var key *JWK
 	var err error
 	if cached != nil {
-		if key, err = cached.FindKey(kid); err == nil {
+		if key, err = cached.FindKeyForAlg(kid, alg); err == nil {
 			return key, nil
 		}
 	} else {
@@ -250,7 +264,7 @@ func (v *OIDCValidator) refreshKeyOnMiss(ctx context.Context, kid string) (*JWK,
 	if refErr != nil {
 		return nil, err
 	}
-	return refreshed.FindKey(kid)
+	return refreshed.FindKeyForAlg(kid, alg)
 }
 
 func (v *OIDCValidator) getJWKS(ctx context.Context) (*JWKSet, error) {

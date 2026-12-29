@@ -338,6 +338,15 @@ func (s *Server) persistFHIRMapResource(r *http.Request, tenant, resType string,
 	}
 
 	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx {
+		if s.isResourceTypeDenied(resType) {
+			return "", fmt.Errorf("%w: resource type %s is disabled by server security policy", errForbiddenCompartment, resType)
+		}
+		if !auth.Allows(secCtx, resType, auth.ActionCreate) && !auth.Allows(secCtx, resType, auth.ActionUpdate) {
+			return "", fmt.Errorf("%w: insufficient scope to write %s", errForbiddenCompartment, resType)
+		}
+		if err := s.enforceWriteBoundary(r.Context(), secCtx, tenant, resType, msg, protoBytes, nil, nil); err != nil {
+			return "", err
+		}
 		if auth.IsPatientRestricted(secCtx) {
 			allowedPatientID := cleanID(secCtx.GetPatientId())
 			if strings.EqualFold(resType, "Patient") || store.IsPatientCompartmentResourceType(resType) {

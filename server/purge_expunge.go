@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/flint-fhir/flint/pkg/auth"
 	automq "github.com/flint-fhir/flint/pkg/cdc"
 	"github.com/flint-fhir/flint/store"
 )
@@ -47,6 +48,18 @@ func (s *Server) handlePatientPurge(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+	}
+
+	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx && secCtx != nil {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, "Patient"); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+		if hardExpunge && auth.IsPatientRestricted(secCtx) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "patient-scoped token cannot invoke physical hard-expunge $purge")
+			return
 		}
 	}
 
@@ -171,6 +184,18 @@ func (s *Server) handleExpunge(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+	}
+
+	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx && secCtx != nil {
+		targetType := resType
+		if targetType == "" {
+			targetType = "*"
+		}
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, targetType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
 		}
 	}
 

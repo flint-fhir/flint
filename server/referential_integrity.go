@@ -547,22 +547,25 @@ func (s *Server) enforceInboundDeleteOrCascade(
 			errReferentialIntegrityDeleteBlocked, resType, resID, strings.Join(names, ", "))
 	}
 
-	// Enforce patient-compartment access on every dependent before cascade-deleting
-	if secCtx, ok := auth.FromContext(ctx); ok && auth.IsPatientRestricted(secCtx) {
+	// Enforce delete scope (for all callers) and patient-compartment access on every dependent before cascade-deleting
+	if secCtx, ok := auth.FromContext(ctx); ok && secCtx != nil {
+		restricted := auth.IsPatientRestricted(secCtx)
 		for _, dep := range dependents {
 			if !auth.Allows(secCtx, dep.ResType, auth.ActionDelete) {
 				return 0, fmt.Errorf("%w: insufficient scope to cascade-delete %s/%s", errForbiddenCompartment, dep.ResType, dep.ResID)
 			}
-			if strings.EqualFold(dep.ResType, "Patient") && cleanID(dep.ResID) != cleanID(secCtx.GetPatientId()) {
-				return 0, fmt.Errorf("%w: %s/%s", errForbiddenCompartment, dep.ResType, dep.ResID)
-			}
-			if !strings.EqualFold(dep.ResType, "Patient") && store.IsPatientCompartmentResourceType(dep.ResType) {
-				exists, allowed, cErr := s.checkExistingResourceCompartment(ctx, tenant, dep.ResType, dep.ResID, secCtx.GetPatientId())
-				if cErr != nil {
-					return 0, cErr
-				}
-				if exists && !allowed {
+			if restricted {
+				if strings.EqualFold(dep.ResType, "Patient") && cleanID(dep.ResID) != cleanID(secCtx.GetPatientId()) {
 					return 0, fmt.Errorf("%w: %s/%s", errForbiddenCompartment, dep.ResType, dep.ResID)
+				}
+				if !strings.EqualFold(dep.ResType, "Patient") && store.IsPatientCompartmentResourceType(dep.ResType) {
+					exists, allowed, cErr := s.checkExistingResourceCompartment(ctx, tenant, dep.ResType, dep.ResID, secCtx.GetPatientId())
+					if cErr != nil {
+						return 0, cErr
+					}
+					if exists && !allowed {
+						return 0, fmt.Errorf("%w: %s/%s", errForbiddenCompartment, dep.ResType, dep.ResID)
+					}
 				}
 			}
 		}

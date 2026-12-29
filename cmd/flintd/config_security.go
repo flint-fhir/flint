@@ -205,9 +205,15 @@ func configureSecurityPolicy(srv *server.Server, logger *slog.Logger, getenv fun
 	if err != nil {
 		return err
 	}
-	disableUnauth, err := parseOptionalBool(getenv("FLINT_DISABLE_UNAUTH_ENDPOINTS"), "FLINT_DISABLE_UNAUTH_ENDPOINTS")
+	rawDisableUnauth := strings.TrimSpace(getenv("FLINT_DISABLE_UNAUTH_ENDPOINTS"))
+	disableUnauth, err := parseOptionalBool(rawDisableUnauth, "FLINT_DISABLE_UNAUTH_ENDPOINTS")
 	if err != nil {
 		return err
+	}
+	// Fail closed by default: when FLINT_REQUIRE_AUTH=true and FLINT_DISABLE_UNAUTH_ENDPOINTS
+	// is not explicitly configured, disable anonymous access to bulk-publish/UDS+/Health Cards.
+	if requireAuth && rawDisableUnauth == "" {
+		disableUnauth = true
 	}
 	requireTenantHeader, err := parseOptionalBool(getenv("FLINT_REQUIRE_TENANT_HEADER"), "FLINT_REQUIRE_TENANT_HEADER")
 	if err != nil {

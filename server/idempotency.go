@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/flint-fhir/flint/pkg/auth"
 	"github.com/flint-fhir/flint/store"
+	"github.com/google/uuid"
 )
 
 const (
@@ -25,6 +28,7 @@ const (
 
 type idempotencyStoredRecord struct {
 	State        string    `json:"state,omitempty"`
+	LeaseToken   string    `json:"lease_token,omitempty"`
 	RequestHash  string    `json:"request_hash"`
 	StatusCode   int       `json:"status_code"`
 	ContentType  string    `json:"content_type,omitempty"`
@@ -101,12 +105,18 @@ func (s *Server) idempotencyMiddleware(next http.Handler) http.Handler {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 
+		var callerScopeKey string
+		if secCtx, ok := auth.FromContext(r.Context()); ok && secCtx != nil {
+			callerScopeKey = computeIdempotencyCallerKey(secCtx)
+		}
 		reqHash := computeIdempotencyRequestHash(r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("If-None-Exist"), body)
-		keySum := sha256.Sum256([]byte(idemKey))
+		keyMaterial := callerScopeKey + "\n" + idemKey
+		keySum := sha256.Sum256([]byte(keyMaterial))
 		keyHash := hex.EncodeToString(keySum[:])
 
 		now := time.Now().UTC()
-		claimVer, existing, claimed, err := s.claimIdempotencyLease(r.Context(), tenant, keyHash, reqHash, now)
+		leaseToken := uuid.NewString()
+		claimVer, existing, claimed, err := s.claimIdempotencyLease(r.Context(), tenant, keyHash, reqHash, leaseToken, now)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn("failed to claim idempotency lease", "error", err, "tenant", tenant)
@@ -134,7 +144,7 @@ func (s *Server) idempotencyMiddleware(next http.Handler) http.Handler {
 		persisted := false
 		defer func() {
 			if !persisted {
-				s.releaseIdempotencyLease(context.WithoutCancel(r.Context()), tenant, keyHash)
+				s.releaseIdempotencyLease(context.WithoutCancel(r.Context()), tenant, keyHash, claimVer, leaseToken)
 			}
 		}()
 
@@ -149,6 +159,7 @@ func (s *Server) idempotencyMiddleware(next http.Handler) http.Handler {
 			exp := now.Add(s.effectiveIdempotencyTTL())
 			rec := idempotencyStoredRecord{
 				State:        idempotencyStateCompleted,
+				LeaseToken:   leaseToken,
 				RequestHash:  reqHash,
 				StatusCode:   cw.statusCode,
 				ContentType:  cw.header.Get("Content-Type"),
@@ -172,6 +183,24 @@ func (s *Server) idempotencyMiddleware(next http.Handler) http.Handler {
 		w.WriteHeader(cw.statusCode)
 		_, _ = w.Write(cw.buf.Bytes())
 	})
+}
+
+func computeIdempotencyCallerKey(secCtx *auth.SecurityContext) string {
+	scopes := make([]string, 0, len(secCtx.GetScopes()))
+	for _, sc := range secCtx.GetScopes() {
+		scopes = append(scopes, sc.GetRaw())
+	}
+	slices.Sort(scopes)
+	stringsJoin := strings.Join(scopes, " ")
+	h := sha256.New()
+	h.Write([]byte(secCtx.GetIssuer()))
+	h.Write([]byte{'\n'})
+	h.Write([]byte(secCtx.GetSubject()))
+	h.Write([]byte{'\n'})
+	h.Write([]byte(cleanID(secCtx.GetPatientId())))
+	h.Write([]byte{'\n'})
+	h.Write([]byte(stringsJoin))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func computeIdempotencyRequestHash(method, canonicalPath, rawQuery, ifNoneExist string, body []byte) string {
@@ -223,10 +252,11 @@ func (s *Server) loadIdempotencyRecord(ctx context.Context, tenant, keyHash stri
 	return rec, true, nil
 }
 
-func (s *Server) claimIdempotencyLease(ctx context.Context, tenant, keyHash, reqHash string, now time.Time) (int64, *idempotencyStoredRecord, bool, error) {
+func (s *Server) claimIdempotencyLease(ctx context.Context, tenant, keyHash, reqHash, leaseToken string, now time.Time) (int64, *idempotencyStoredRecord, bool, error) {
 	leaseExp := now.Add(defaultIdempotencyLeaseTTL)
 	pending := idempotencyStoredRecord{
 		State:       idempotencyStateInProgress,
+		LeaseToken:  leaseToken,
 		RequestHash: reqHash,
 		CreatedAt:   now,
 		ExpiresAt:   leaseExp,
@@ -321,11 +351,13 @@ func (s *Server) completeIdempotencyRecord(ctx context.Context, tenant, keyHash 
 			ExpiresAt: &exp,
 		}
 		_, swapped, casErr := s.store.CompareAndSwapClusterState(ctx, claimVersion, csRec)
-		if casErr == nil && swapped {
-			return nil
+		if casErr != nil {
+			return casErr
 		}
-		_, putErr := s.store.PutClusterState(ctx, csRec)
-		return putErr
+		if !swapped {
+			return fmt.Errorf("idempotency lease lost before completion")
+		}
+		return nil
 	}
 	s.idemMem.mu.Lock()
 	if s.idemMem.entries == nil {
@@ -340,14 +372,36 @@ func (s *Server) completeIdempotencyRecord(ctx context.Context, tenant, keyHash 
 	return nil
 }
 
-func (s *Server) releaseIdempotencyLease(ctx context.Context, tenant, keyHash string) {
+func (s *Server) releaseIdempotencyLease(ctx context.Context, tenant, keyHash string, claimVersion int64, leaseToken string) {
 	ns := idempotencyNamespacePrefix + tenant
 	if s.store != nil {
+		// Only delete if we still own the in-progress lease (do not delete a newer winner's record).
+		cs, ok, err := s.store.GetClusterState(ctx, ns, keyHash)
+		if err != nil || !ok {
+			return
+		}
+		if claimVersion > 0 && cs.Version != claimVersion {
+			return
+		}
+		var rec idempotencyStoredRecord
+		if uErr := json.Unmarshal(cs.Value, &rec); uErr == nil {
+			if rec.State != idempotencyStateInProgress || (leaseToken != "" && rec.LeaseToken != "" && rec.LeaseToken != leaseToken) {
+				return
+			}
+		}
 		_, _ = s.store.DeleteClusterState(ctx, ns, keyHash)
 		return
 	}
 	s.idemMem.mu.Lock()
-	delete(s.idemMem.entries, ns+"|"+keyHash)
+	memKey := ns + "|" + keyHash
+	if raw, ok := s.idemMem.entries[memKey]; ok {
+		var rec idempotencyStoredRecord
+		if uErr := json.Unmarshal(raw, &rec); uErr == nil &&
+			rec.State == idempotencyStateInProgress &&
+			(leaseToken == "" || rec.LeaseToken == "" || rec.LeaseToken == leaseToken) {
+			delete(s.idemMem.entries, memKey)
+		}
+	}
 	s.idemMem.mu.Unlock()
 }
 

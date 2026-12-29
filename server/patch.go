@@ -254,7 +254,9 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request) {
 		if extractor, ok := s.extractors[resType]; ok {
 			idx, _ = extractor(tenant, resID, protoBytes)
 		}
-		s.enrichProvenancePatientIndex(r.Context(), tenant, resType, idx)
+		if strings.EqualFold(resType, "Provenance") {
+			s.enrichProvenancePatientIndex(r.Context(), tenant, resID, idx)
+		}
 		setAuditPatientID(r.Context(), extractPatientIDFromIndexes(resType, resID, idx))
 
 		if secCtx, ok := auth.FromContext(r.Context()); ok {

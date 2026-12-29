@@ -111,8 +111,10 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 		path := strings.Trim(r.URL.Path, "/")
 		parts := strings.Split(path, "/")
 
-		// Only audit FHIR tenant endpoints, skipping public discovery endpoints
-		if len(parts) < 3 || parts[0] != "fhir" || parts[1] != "r4" || isPublicEndpoint(r.Method, parts) {
+		// Audit FHIR tenant endpoints and /cds-services/* invocations, skipping public discovery endpoints.
+		isCDSInvoke := len(parts) >= 2 && parts[0] == "cds-services" && r.Method == http.MethodPost
+		isFHIR := len(parts) >= 3 && parts[0] == "fhir" && parts[1] == "r4"
+		if (!isFHIR && !isCDSInvoke) || isPublicEndpoint(r.Method, parts) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -123,9 +125,9 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(arw, r.WithContext(ctx))
 
-		tenantID := parts[2]
-		if strings.HasPrefix(tenantID, "$") || tenantID == "cds-services" {
-			tenantID = "default"
+		tenantID := "default"
+		if isFHIR && len(parts) >= 3 && !strings.HasPrefix(parts[2], "$") && parts[2] != "cds-services" {
+			tenantID = parts[2]
 		}
 		actionCode, subtypeCode, entityType, entityID, entityVersion := audit.ClassifyHTTPInteraction(
 			r.Method,

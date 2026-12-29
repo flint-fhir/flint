@@ -227,17 +227,15 @@ func (s *Server) processBundleEntry(st *bundleExecState, i int) (aborted bool) {
 			responseEntries[i] = bundleErrorResponse(http.StatusForbidden, msg)
 			return false
 		}
-		if method != "DELETE" {
-			if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
-				statusCode, issueCode := writeBoundaryOutcome(wbErr)
-				msg := fmt.Sprintf("entry[%d]: %v", i, wbErr)
-				if isTransaction {
-					writeOperationOutcome(w, statusCode, issueCode, msg)
-					return true
-				}
-				responseEntries[i] = bundleErrorResponseWithCode(statusCode, issueCode, msg)
-				return false
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			msg := fmt.Sprintf("entry[%d]: %v", i, wbErr)
+			if isTransaction {
+				writeOperationOutcome(w, statusCode, issueCode, msg)
+				return true
 			}
+			responseEntries[i] = bundleErrorResponseWithCode(statusCode, issueCode, msg)
+			return false
 		}
 	}
 

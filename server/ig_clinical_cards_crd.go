@@ -92,8 +92,12 @@ func (s *Server) handlePatientHealthCardsIssue(w http.ResponseWriter, r *http.Re
 	}
 
 	if hasSecCtx && secCtx != nil {
-		if !auth.Allows(secCtx, "Patient", auth.ActionRead) && !auth.Allows(secCtx, "Patient", auth.ActionSearch) {
-			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient scope for Patient/$health-cards-issue")
+		if !auth.Allows(secCtx, "Patient", auth.ActionRead) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient scope for Patient/$health-cards-issue (requires Patient read scope)")
+			return
+		}
+		if !auth.Allows(secCtx, "Immunization", auth.ActionRead) && !auth.Allows(secCtx, "Immunization", auth.ActionSearch) {
+			writeOperationOutcome(w, http.StatusForbidden, "forbidden", "insufficient scope for Patient/$health-cards-issue (requires Immunization read/search scope)")
 			return
 		}
 		if auth.IsPatientRestricted(secCtx) && cleanID(secCtx.GetPatientId()) != cleanID(patID) {

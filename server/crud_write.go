@@ -209,7 +209,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			if s.logger != nil {
-				s.logger.Error("conditional create", "error", err, "type", resType, "ifNoneExist", ifNoneExist)
+				s.logger.Error("conditional create", "error", err, "type", resType)
 			}
 			writeOperationOutcome(w, http.StatusInternalServerError, "exception", "conditional create failed")
 			return
@@ -522,6 +522,14 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	tenant := r.PathValue("tenant")
 	resType := r.PathValue("resourceType")
 	resID := r.PathValue("id")
+
+	if secCtx, hasSecCtx := auth.FromContext(r.Context()); hasSecCtx && secCtx != nil {
+		if wbErr := s.enforceWriteBoundaryRole(secCtx, tenant, resType); wbErr != nil {
+			statusCode, issueCode := writeBoundaryOutcome(wbErr)
+			writeOperationOutcome(w, statusCode, issueCode, wbErr.Error())
+			return
+		}
+	}
 
 	cascade, cascadeErr := parseCascadeDelete(r.URL.Query())
 	if cascadeErr != nil {

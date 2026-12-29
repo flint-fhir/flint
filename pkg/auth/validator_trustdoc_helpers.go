@@ -209,18 +209,28 @@ func applyGrantMapClaims(
 	}
 
 	if resolved != "" {
-		secCtx.TenantId = resolved
 		if grant, ok := secCtx.TenantGrants[resolved]; ok {
+			secCtx.TenantId = resolved
 			secCtx.Roles = slices.Clone(grant.Roles)
 			secCtx.Scopes = cloneScopes(grant.Scopes)
 		} else if secCtx.OperatorCrossTenant {
+			secCtx.TenantId = resolved
 			if platformGrant, ok := secCtx.TenantGrants[cfg.PlatformTenant]; ok {
 				secCtx.Roles = slices.Clone(platformGrant.Roles)
 				secCtx.Scopes = cloneScopes(platformGrant.Scopes)
 			}
+		} else {
+			// Active tenant is not present in grantsClaim (or grantsClaim is empty): fail closed.
+			secCtx.TenantId = ""
+			secCtx.Roles = nil
+			secCtx.Scopes = nil
 		}
 	} else {
-		secCtx.Scopes = baseScopes
+		if len(secCtx.TenantGrants) > 0 {
+			secCtx.Scopes = baseScopes
+		} else {
+			secCtx.Scopes = nil
+		}
 		if secCtx.OperatorCrossTenant {
 			if platformGrant, ok := secCtx.TenantGrants[cfg.PlatformTenant]; ok {
 				secCtx.Roles = slices.Clone(platformGrant.Roles)
@@ -264,21 +274,39 @@ func applyListClaims(
 			Scopes: cloneScopes(mergedScopes),
 		}
 	}
-	if activeSlug != "" {
-		if active == "" || slices.Contains(allowed, active) {
-			secCtx.TenantGrants[activeSlug] = &authv1.TenantGrant{
-				Roles:  slices.Clone(roles),
-				Scopes: cloneScopes(mergedScopes),
-			}
+	activeAuthorized := active != "" && slices.Contains(allowed, active)
+	activeSlugAuthorized := activeSlug != "" && (activeAuthorized || (active == "" && slices.Contains(allowed, activeSlug)))
+	if activeSlugAuthorized {
+		secCtx.TenantGrants[activeSlug] = &authv1.TenantGrant{
+			Roles:  slices.Clone(roles),
+			Scopes: cloneScopes(mergedScopes),
 		}
 	}
 
-	resolved := activeSlug
-	if resolved == "" {
-		resolved = active
+	if len(allowed) == 0 {
+		// Fail closed: no tenants in tenantsClaim.
+		secCtx.TenantId = ""
+		secCtx.Roles = nil
+		secCtx.Scopes = nil
+		return nil
 	}
-	if resolved == "" && len(allowed) == 1 {
+
+	resolved := ""
+	switch {
+	case activeSlugAuthorized:
+		resolved = activeSlug
+	case activeAuthorized:
+		resolved = active
+	case active == "" && activeSlug == "" && len(allowed) == 1:
 		resolved = allowed[0]
+	}
+
+	if resolved == "" && (active != "" || activeSlug != "") {
+		// Explicit active tenant/slug was not authorized by tenantsClaim: fail closed.
+		secCtx.TenantId = ""
+		secCtx.Roles = nil
+		secCtx.Scopes = nil
+		return nil
 	}
 
 	secCtx.TenantId = resolved

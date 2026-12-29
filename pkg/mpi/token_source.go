@@ -186,39 +186,48 @@ func (s *ZitadelTokenSource) TenantToken(ctx context.Context, tenantID string, m
 		return "", errors.New("mpi: minTTL must not be negative")
 	}
 
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
-		now := s.now()
-		s.mu.Lock()
-		if entry, ok := s.cache[tenantID]; ok && s.isCacheEntryValid(entry, minTTL, now) {
-			s.mu.Unlock()
-			return entry.token, nil
-		}
-
-		if existing, ok := s.inflight[tenantID]; ok {
-			s.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-existing.done:
-			}
-			if existing.err != nil {
-				return "", existing.err
-			}
-			if s.isCacheEntryValid(existing.entry, minTTL, s.now()) || minTTL == 0 || existing.entry.expiry.Sub(s.now()) >= minTTL {
-				return existing.entry.token, nil
-			}
-			// Token returned by concurrent call does not satisfy caller's stricter minTTL; loop to refresh.
-			continue
-		}
-
-		call := &inflightTokenCall{done: make(chan struct{})}
-		s.inflight[tenantID] = call
+	now := s.now()
+	s.mu.Lock()
+	if entry, ok := s.cache[tenantID]; ok && s.isCacheEntryValid(entry, minTTL, now) {
 		s.mu.Unlock()
+		return entry.token, nil
+	}
 
+	if existing, ok := s.inflight[tenantID]; ok {
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-existing.done:
+		}
+		if existing.err != nil {
+			return "", existing.err
+		}
+		now := s.now()
+		if s.isCacheEntryValid(existing.entry, minTTL, now) {
+			return existing.entry.token, nil
+		}
+		if existing.entry.expiry.Sub(now) <= 0 {
+			return "", errors.New("mpi: issued tenant token is already expired")
+		}
+		if minTTL > 0 && existing.entry.expiry.Sub(now) < minTTL {
+			return "", fmt.Errorf("mpi: issued tenant token lifetime (%s) is shorter than required minTTL (%s)",
+				existing.entry.expiry.Sub(now).Truncate(time.Second), minTTL)
+		}
+		return existing.entry.token, nil
+	}
+
+	call := &inflightTokenCall{done: make(chan struct{})}
+	s.inflight[tenantID] = call
+	s.mu.Unlock()
+
+	// Run mint in a goroutine so the leader honors caller ctx cancellation/timeout
+	// (e.g. RemoteMatcher's 3s deadline) while shared mint completes bounded in the background.
+	go func() {
 		mintCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.requestTimeout())
 		entry, err := s.mint(mintCtx, tenantID)
 		cancel()
@@ -232,19 +241,26 @@ func (s *ZitadelTokenSource) TenantToken(ctx context.Context, tenantID string, m
 		call.err = err
 		close(call.done)
 		s.mu.Unlock()
+	}()
 
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		if err != nil {
-			return "", err
-		}
-		if minTTL > 0 && entry.expiry.Sub(s.now()) < minTTL {
-			return "", fmt.Errorf("mpi: issued tenant token lifetime (%s) is shorter than required minTTL (%s)",
-				entry.expiry.Sub(s.now()).Truncate(time.Second), minTTL)
-		}
-		return entry.token, nil
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-call.done:
 	}
+
+	if call.err != nil {
+		return "", call.err
+	}
+	now = s.now()
+	if call.entry.expiry.Sub(now) <= 0 {
+		return "", errors.New("mpi: issued tenant token is already expired")
+	}
+	if minTTL > 0 && call.entry.expiry.Sub(now) < minTTL {
+		return "", fmt.Errorf("mpi: issued tenant token lifetime (%s) is shorter than required minTTL (%s)",
+			call.entry.expiry.Sub(now).Truncate(time.Second), minTTL)
+	}
+	return call.entry.token, nil
 }
 
 func (s *ZitadelTokenSource) isCacheEntryValid(entry cachedTenantToken, minTTL time.Duration, now time.Time) bool {

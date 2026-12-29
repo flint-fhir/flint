@@ -406,25 +406,11 @@ func matchesCDSAudience(r *http.Request, aud auth.Audience) bool {
 	if r == nil || len(aud) == 0 {
 		return false
 	}
-	candidates := []string{
-		strings.TrimRight(requestBaseURL(r)+r.URL.Path, "/"),
-	}
-	if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
-		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-			scheme = "https"
-		}
-		candidates = append(candidates, strings.TrimRight(scheme+"://"+xfh+r.URL.Path, "/"))
-	}
+	want := strings.TrimRight(requestBaseURL(r)+r.URL.Path, "/")
 	for _, got := range aud {
 		gotNorm := strings.TrimRight(strings.TrimSpace(got), "/")
-		if gotNorm == "" {
-			continue
-		}
-		for _, want := range candidates {
-			if gotNorm == want {
-				return true
-			}
+		if gotNorm != "" && gotNorm == want {
+			return true
 		}
 	}
 	return false
