@@ -6164,7 +6164,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\x0e_encounter_refB\a\n" +
 	"\x05_sentB\v\n" +
 	"\t_receivedB\r\n" +
-	"\v_sender_ref\"\xf7\b\n" +
+	"\v_sender_ref\"\x8e\t\n" +
 	"\x13FhirPractitionerRow\x12<\n" +
 	"\x03env\x18\x01 \x01(\v2!.flint.doris.v1.DirectoryEnvelopeB\a\xdaQ\x04R\x020\x01R\x03env\x12E\n" +
 	"\x06common\x18\x02 \x01(\v2$.flint.doris.v1.ClinicalCommonFieldsB\a\xdaQ\x04R\x020\x01R\x06common\x12+\n" +
@@ -6195,8 +6195,8 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\remail_primary\x18\r \x01(\tB\x13\xdaQ\x10R\x0e\n" +
 	"\fVARCHAR(256)H\bR\femailPrimary\x88\x01\x01\x12Y\n" +
 	"\x13qualification_codes\x18\x0e \x03(\tB(\xdaQ%R#\n" +
-	"\x13ARRAY<VARCHAR(128)>\x12\fLIST<STRING>R\x12qualificationCodes:h\xdaQe\x12c\n" +
-	"\x11fhir_practitioner\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\x13ARRAY<VARCHAR(128)>\x12\fLIST<STRING>R\x12qualificationCodes:\x7f\xdaQ|\x12z\n" +
+	"\x11fhir_practitioner\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_id\xda\x02\x14TENANT_SMALL_BUCKETSB\t\n" +
 	"\a_activeB\x06\n" +
 	"\x04_npiB\x0e\n" +
 	"\f_family_nameB\f\n" +
@@ -6206,7 +6206,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\v_birth_dateB\x11\n" +
 	"\x0f_birth_date_rawB\x10\n" +
 	"\x0e_phone_primaryB\x10\n" +
-	"\x0e_email_primary\"\xba\a\n" +
+	"\x0e_email_primary\"\xd1\a\n" +
 	"\x13FhirOrganizationRow\x12<\n" +
 	"\x03env\x18\x01 \x01(\v2!.flint.doris.v1.DirectoryEnvelopeB\a\xdaQ\x04R\x020\x01R\x03env\x12E\n" +
 	"\x06common\x18\x02 \x01(\v2$.flint.doris.v1.ClinicalCommonFieldsB\a\xdaQ\x04R\x020\x01R\x06common\x12+\n" +
@@ -6232,8 +6232,8 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\vVARCHAR(32)H\x06R\n" +
 	"postalCode\x88\x01\x01\x12<\n" +
 	"\rphone_primary\x18\f \x01(\tB\x12\xdaQ\x0fR\r\n" +
-	"\vVARCHAR(64)H\aR\fphonePrimary\x88\x01\x01:h\xdaQe\x12c\n" +
-	"\x11fhir_organization\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\vVARCHAR(64)H\aR\fphonePrimary\x88\x01\x01:\x7f\xdaQ|\x12z\n" +
+	"\x11fhir_organization\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_id\xda\x02\x14TENANT_SMALL_BUCKETSB\t\n" +
 	"\a_activeB\a\n" +
 	"\x05_nameB\x15\n" +
 	"\x13_primary_identifierB\x0e\n" +
@@ -6241,7 +6241,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\x05_cityB\b\n" +
 	"\x06_stateB\x0e\n" +
 	"\f_postal_codeB\x10\n" +
-	"\x0e_phone_primary\"\xe7\a\n" +
+	"\x0e_phone_primary\"\xfe\a\n" +
 	"\x0fFhirLocationRow\x12<\n" +
 	"\x03env\x18\x01 \x01(\v2!.flint.doris.v1.DirectoryEnvelopeB\a\xdaQ\x04R\x020\x01R\x03env\x12E\n" +
 	"\x06common\x18\x02 \x01(\v2$.flint.doris.v1.ClinicalCommonFieldsB\a\xdaQ\x04R\x020\x01R\x06common\x121\n" +
@@ -6269,8 +6269,8 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\vVARCHAR(32)H\aR\n" +
 	"postalCode\x88\x01\x01\x12<\n" +
 	"\rphone_primary\x18\r \x01(\tB\x12\xdaQ\x0fR\r\n" +
-	"\vVARCHAR(64)H\bR\fphonePrimary\x88\x01\x01:d\xdaQa\x12_\n" +
-	"\rfhir_location\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\vVARCHAR(64)H\bR\fphonePrimary\x88\x01\x01:{\xdaQx\x12v\n" +
+	"\rfhir_location\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_id\xda\x02\x14TENANT_SMALL_BUCKETSB\t\n" +
 	"\a_statusB\a\n" +
 	"\x05_nameB\a\n" +
 	"\x05_modeB\x13\n" +
@@ -6279,7 +6279,7 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\x05_cityB\b\n" +
 	"\x06_stateB\x0e\n" +
 	"\f_postal_codeB\x10\n" +
-	"\x0e_phone_primary\"\x87\a\n" +
+	"\x0e_phone_primary\"\x9e\a\n" +
 	"\x11FhirMedicationRow\x12<\n" +
 	"\x03env\x18\x01 \x01(\v2!.flint.doris.v1.DirectoryEnvelopeB\a\xdaQ\x04R\x020\x01R\x03env\x12E\n" +
 	"\x06common\x18\x02 \x01(\v2$.flint.doris.v1.ClinicalCommonFieldsB\a\xdaQ\x04R\x020\x01R\x06common\x121\n" +
@@ -6299,15 +6299,15 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\vVARCHAR(64)H\x04R\x0ebatchLotNumber\x88\x01\x01\x12I\n" +
 	"\x14batch_expiration_raw\x18\n" +
 	" \x01(\tB\x12\xdaQ\x0fR\r\n" +
-	"\vVARCHAR(64)H\x05R\x12batchExpirationRaw\x88\x01\x01:f\xdaQc\x12a\n" +
-	"\x0ffhir_medication\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\vVARCHAR(64)H\x05R\x12batchExpirationRaw\x88\x01\x01:}\xdaQz\x12x\n" +
+	"\x0ffhir_medication\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_id\xda\x02\x14TENANT_SMALL_BUCKETSB\t\n" +
 	"\a_statusB\x0f\n" +
 	"\r_code_displayB\f\n" +
 	"\n" +
 	"_form_codeB\x13\n" +
 	"\x11_manufacturer_refB\x13\n" +
 	"\x11_batch_lot_numberB\x17\n" +
-	"\x15_batch_expiration_raw\"\x9e\a\n" +
+	"\x15_batch_expiration_raw\"\xb7\a\n" +
 	"\x17FhirPractitionerRoleRow\x12<\n" +
 	"\x03env\x18\x01 \x01(\v2!.flint.doris.v1.DirectoryEnvelopeB\a\xdaQ\x04R\x020\x01R\x03env\x12E\n" +
 	"\x06common\x18\x02 \x01(\v2$.flint.doris.v1.ClinicalCommonFieldsB\a\xdaQ\x04R\x020\x01R\x06common\x12+\n" +
@@ -6328,8 +6328,8 @@ const file_proto_flint_doris_v1_core_tables_proto_rawDesc = "" +
 	"\x13ARRAY<VARCHAR(256)>\x12\fLIST<STRING>R\x15healthcareServiceRefs\x12<\n" +
 	"\rphone_primary\x18\n" +
 	" \x01(\tB\x12\xdaQ\x0fR\r\n" +
-	"\vVARCHAR(64)H\x03R\fphonePrimary\x88\x01\x01:m\xdaQj\x12h\n" +
-	"\x16fhir_practitioner_role\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_idB\t\n" +
+	"\vVARCHAR(64)H\x03R\fphonePrimary\x88\x01\x01:\x85\x01\xdaQ\x81\x01\x12\x7f\n" +
+	"\x16fhir_practitioner_role\x12\x06TENANT\x1a\vWHOLE_TABLE\"\x06res_id\"\ttenant_id:\x16publication_generationR\x06res_idZ\x06res_id\xda\x02\x14TENANT_SMALL_BUCKETSB\t\n" +
 	"\a_activeB\x13\n" +
 	"\x11_practitioner_refB\x13\n" +
 	"\x11_organization_refB\x10\n" +

@@ -610,3 +610,42 @@ PROPERTIES ("replication_num" = "1");`,
 		})
 	}
 }
+
+func TestDirectoryTables_BucketTier(t *testing.T) {
+	directoryDescriptors := map[string]dorisschema.DorisTableDescriptor{
+		"Practitioner":     dorisschema.FhirPractitionerRowDorisTable(),
+		"Organization":     dorisschema.FhirOrganizationRowDorisTable(),
+		"Location":         dorisschema.FhirLocationRowDorisTable(),
+		"Medication":       dorisschema.FhirMedicationRowDorisTable(),
+		"PractitionerRole": dorisschema.FhirPractitionerRoleRowDorisTable(),
+	}
+
+	assert.Equal(t, 1, doris.DefaultConfigBuckets)
+	assert.Equal(t, 2, doris.DefaultDirectoryBuckets)
+
+	for resType, desc := range directoryDescriptors {
+		t.Run(resType, func(t *testing.T) {
+			assert.Equal(t, "TENANT_SMALL_BUCKETS", desc.BucketTier)
+
+			defaultDDL, ok := doris.CoreResourceTableDDLWithOptions(resType, doris.SchemaOptions{})
+			require.True(t, ok)
+			assert.Contains(t, defaultDDL, "BUCKETS 2")
+			require.NoError(t, validateDorisCreateTableDDL(defaultDDL))
+
+			customDDL, ok := doris.CoreResourceTableDDLWithOptions(resType, doris.SchemaOptions{
+				DirectoryBuckets: 4,
+				TenantBuckets:    8,
+			})
+			require.True(t, ok)
+			assert.Contains(t, customDDL, "BUCKETS 4")
+			require.NoError(t, validateDorisCreateTableDDL(customDDL))
+		})
+	}
+
+	patientDDL, ok := doris.CoreResourceTableDDLWithOptions("Patient", doris.SchemaOptions{
+		DirectoryBuckets: 4,
+		TenantBuckets:    8,
+	})
+	require.True(t, ok)
+	assert.Contains(t, patientDDL, "BUCKETS 8")
+}
